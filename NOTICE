@@ -1,0 +1,24 @@
+Alstead Open Source (Alstead Workshop)
+Copyright 2026 ASV Labs LLC (https://asv-labs.com)
+
+This product includes original software, architecture, and interface design
+developed by ASV Labs LLC, including:
+- JEV Task-Aware Local Model Auto-Switching & 1-Click Lane Auto-Tuner
+- Local-Only Nightly Dreaming & Morning Desk Brief
+- Apple Silicon Unified Memory & NVIDIA CUDA VRAM Telemetry + 1-Click Unload
+- Quick Runs, Effort Presets, Frosted-Glass Theme/Scene Studio & Custom Colors
+- Agent Board, Foldable Mobile Companion & Wear OS Companion
+- Self-Hostable Relay Infrastructure (infra/relay)
+
+Under Section 4(d) of the Apache License, Version 2.0, any redistribution of
+this software or derivative works must include a readable copy of the
+attribution notices contained within this NOTICE file, excluding those notices
+that do not pertain to any part of the derivative works.
+
+-------------------------------------------------------------------------------
+Upstream Attribution
+-------------------------------------------------------------------------------
+
+Alstead Open Source incorporates and builds upon foundational code from
+T3 Code, Copyright (c) 2026 T3 Tools Inc., licensed under the MIT License.
+Full third-party license notices are maintained in ./third-party-licenses/.

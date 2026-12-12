@@ -1,0 +1,29 @@
+title = "Alstead Open Source gitleaks configuration (narrow literal & test-fixture allowlist)"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Public Crockford pairing alphabet literal in PairingGrantStore.ts"
+paths = ['''^apps/server/src/auth/PairingGrantStore\.ts$''']
+regexes = ['''23456789ABCDEFGHJKLMNPQRSTUVWXYZ''']
+
+[[allowlists]]
+description = "Keyboard shortcut literals in keybindings.ts"
+paths = ['''^packages/shared/src/keybindings\.ts$''']
+regexes = ['''mod\+shift\+(enter|arrowup|arrowdown)''']
+
+[[allowlists]]
+description = "Audited synthetic unit-test and redaction-eval fixtures"
+paths = [
+  '''^apps/server/src/cloud/publicConfig\.test\.ts$''',
+  '''^apps/server/src/httpResponseErrorGuard\.test\.ts$''',
+  '''^apps/server/src/htmlRender/HtmlRender\.test\.ts$''',
+  '''^apps/web/src/components/settings/KeybindingsSettings\.logic\.test\.ts$''',
+  '''^evals/mcp-tool-use/cases/secrets\.ndjson$''',
+  '''^infra/relay/src/hooks/HeldHooks\.test\.ts$''',
+  '''^infra/relay/src/hooks/HookForwarder\.test\.ts$''',
+  '''^infra/relay/src/http/Api\.test\.ts$''',
+  '''^packages/effect-codex-app-server/src/protocol\.test\.ts$''',
+  '''^scripts/lib/public-config\.test\.ts$''',
+]

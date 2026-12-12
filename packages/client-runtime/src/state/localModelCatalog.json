@@ -1,0 +1,110 @@
+{
+  "about": "Coding-capable models Use a local model suggests when a computer has no model server with models yet. Every figure is copied from the ollama.com/library pages in each entry's sources on the date checked: downloadBytes is the download size the tag's page shows (rounded there, e.g. 19GB), contextWindow its context window, and attention the model blob's metadata (block_count, or the layers that keep a KV cache for hybrid models; head_count_kv; key_length; value_length; and for models whose layers alternate with sliding-window ones, how many slide and over what window, sliding_window, with the layer pattern from the model card). Memory needed is not stored: clients work it out from these with modelFit at the context they state.",
+  "models": [
+    {
+      "tag": "qwen3:8b",
+      "name": "Qwen3 8B",
+      "note": "Small general model that writes code and calls tools; runs on most computers.",
+      "downloadBytes": 5200000000,
+      "contextWindow": 40960,
+      "attention": { "kvLayers": 36, "kvHeads": 8, "keyLength": 128, "valueLength": 128 },
+      "sources": [
+        "https://ollama.com/library/qwen3/tags",
+        "https://ollama.com/library/qwen3:8b/blobs/a3de86cd1c13"
+      ],
+      "checked": "2026-11-09"
+    },
+    {
+      "tag": "qwen3:14b",
+      "name": "Qwen3 14B",
+      "note": "Steadier than Qwen3 8B on multi-step coding work, for 16 GB and up.",
+      "downloadBytes": 9300000000,
+      "contextWindow": 40960,
+      "attention": { "kvLayers": 40, "kvHeads": 8, "keyLength": 128, "valueLength": 128 },
+      "sources": [
+        "https://ollama.com/library/qwen3/tags",
+        "https://ollama.com/library/qwen3:14b/blobs/a8cc1361f314"
+      ],
+      "checked": "2026-11-09"
+    },
+    {
+      "tag": "gpt-oss:20b",
+      "name": "gpt-oss 20B",
+      "note": "OpenAI's open-weight reasoning model; strong tool use for its size.",
+      "downloadBytes": 14000000000,
+      "contextWindow": 131072,
+      "attention": {
+        "kvLayers": 24,
+        "kvHeads": 8,
+        "keyLength": 64,
+        "valueLength": 64,
+        "slidingLayers": 12,
+        "slidingWindow": 128
+      },
+      "sources": [
+        "https://ollama.com/library/gpt-oss/tags",
+        "https://ollama.com/library/gpt-oss:20b/blobs/8ecb5d4ad617"
+      ],
+      "checked": "2026-11-09"
+    },
+    {
+      "tag": "devstral-small-2:24b",
+      "name": "Devstral Small 2",
+      "note": "Mistral's agentic coding model, made for exploring codebases and editing many files.",
+      "downloadBytes": 15000000000,
+      "contextWindow": 393216,
+      "attention": { "kvLayers": 40, "kvHeads": 8, "keyLength": 128, "valueLength": 128 },
+      "sources": [
+        "https://ollama.com/library/devstral-small-2/tags",
+        "https://ollama.com/library/devstral-small-2:24b/blobs/c580819bed79"
+      ],
+      "checked": "2026-11-09"
+    },
+    {
+      "tag": "qwen3-coder:30b",
+      "name": "Qwen3 Coder 30B",
+      "note": "Long-context coding model; quick, as 3B of its 30B parameters run per token.",
+      "downloadBytes": 19000000000,
+      "contextWindow": 262144,
+      "attention": { "kvLayers": 48, "kvHeads": 4, "keyLength": 128, "valueLength": 128 },
+      "sources": [
+        "https://ollama.com/library/qwen3-coder/tags",
+        "https://ollama.com/library/qwen3-coder:30b/blobs/1194192cf2a1"
+      ],
+      "checked": "2026-11-09"
+    },
+    {
+      "tag": "qwen3-coder-next",
+      "name": "Qwen3 Coder Next",
+      "note": "80B coding model with 3B active per token, for 64 GB computers and up.",
+      "downloadBytes": 52000000000,
+      "contextWindow": 262144,
+      "attention": { "kvLayers": 12, "kvHeads": 2, "keyLength": 256, "valueLength": 256 },
+      "sources": [
+        "https://ollama.com/library/qwen3-coder-next/tags",
+        "https://ollama.com/library/qwen3-coder-next:latest/blobs/30e51a7cb1cf"
+      ],
+      "checked": "2026-11-09"
+    },
+    {
+      "tag": "gpt-oss:120b",
+      "name": "gpt-oss 120B",
+      "note": "The larger gpt-oss, for 96 GB and 128 GB computers.",
+      "downloadBytes": 65000000000,
+      "contextWindow": 131072,
+      "attention": {
+        "kvLayers": 36,
+        "kvHeads": 8,
+        "keyLength": 64,
+        "valueLength": 64,
+        "slidingLayers": 18,
+        "slidingWindow": 128
+      },
+      "sources": [
+        "https://ollama.com/library/gpt-oss/tags",
+        "https://ollama.com/library/gpt-oss:120b/blobs/a5b03e4c678e"
+      ],
+      "checked": "2026-11-09"
+    }
+  ]
+}

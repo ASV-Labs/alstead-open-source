@@ -1,0 +1,70 @@
+name: Feature request
+description: Propose a new capability, workflow improvement, or provider integration for Alstead Workshop.
+title: "[Feature]: "
+labels:
+  - enhancement
+  - needs-triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to propose enhancements for **Alstead Workshop**.
+        Keep proposals aligned with Workshop's local-first, zero-mandatory-account, zero-telemetry, and `approval-required` security principles.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues to make sure this feature has not already been requested.
+          required: true
+        - label: This proposal respects Alstead Workshop's zero-telemetry and local-first defaults.
+          required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of Alstead Workshop does this affect?
+      options:
+        - Local inference / JEV router / VRAM telemetry
+        - apps/web (Web UI)
+        - apps/desktop (Electron Desktop)
+        - apps/server (Server / Orchestration / MCP)
+        - apps/mobile (Mobile / Foldable / Wear OS)
+        - infra/relay (Self-hosted Relay / Remote Access)
+        - Providers / Git hosts
+        - Docs / Developer experience
+        - Cross-cutting / Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the workflow gap or friction you are experiencing today.
+      placeholder: When running large local models alongside builds, I want to ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, UI, CLI flag, or API you would like to see.
+      placeholder: Add a setting or control that ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Describe any workarounds or alternative designs you considered.
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add mockups, links, hardware details, or examples that help illustrate the request.

@@ -1,0 +1,45 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+  <queries>
+    <intent>
+      <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+    </intent>
+  </queries>
+
+  <application>
+    <receiver
+      android:name="expo.modules.t3voiceambient.ProjectTalkWidgetProvider"
+      android:label="Talk to Alstead"
+      android:exported="true">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/project_talk_widget_info" />
+    </receiver>
+
+    <activity
+      android:name="expo.modules.t3voiceambient.ProjectTalkWidgetConfigActivity"
+      android:label="Choose Alstead project"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar"
+      android:exported="true">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+      </intent-filter>
+    </activity>
+
+    <service
+      android:name="expo.modules.t3voiceambient.AlsteadWearableListenerService"
+      android:exported="true">
+      <intent-filter>
+        <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+        <data
+          android:scheme="wear"
+          android:host="*"
+          android:pathPrefix="/alstead/" />
+      </intent-filter>
+    </service>
+  </application>
+</manifest>

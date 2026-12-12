@@ -1,0 +1,732 @@
+import {
+  DEFAULT_MORNING_BRIEF_POLICY,
+  MORNING_BRIEF_WS_METHODS,
+  type EnvironmentId,
+  type MorningBriefAction,
+  type MorningBriefDismissInput,
+  type MorningBriefGenerateNowInput,
+  type MorningBriefSchedulePolicy,
+  type MorningBriefSchedulePolicyPatch,
+  type MorningBriefSnapshot,
+  type MorningBriefStateResponse,
+  type TaskLane,
+} from "@t3tools/contracts";
+import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  ArrowUpRightIcon,
+  CpuIcon,
+  GitBranchIcon,
+  Loader2Icon,
+  MoonIcon,
+  PowerOffIcon,
+  RefreshCwIcon,
+  SparklesIcon,
+  SunriseIcon,
+  XIcon,
+} from "lucide-react";
+import { memo, useCallback, useEffect, useId, useMemo, useState } from "react";
+
+import { cn } from "~/lib/utils";
+import { connectionAtomRuntime } from "../../connection/runtime";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Switch } from "../ui/switch";
+import { toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import type { EffortPreset } from "./EffortPresetPills";
+
+const morningBriefGetLatestCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "morning-brief:get-latest",
+  tag: MORNING_BRIEF_WS_METHODS.morningBriefGetLatest,
+  concurrency: {
+    mode: "singleFlight",
+    key: ({ environmentId }) => environmentId,
+  },
+});
+
+const morningBriefGenerateNowCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "morning-brief:generate-now",
+  tag: MORNING_BRIEF_WS_METHODS.morningBriefGenerateNow,
+});
+
+const morningBriefUpdatePolicyCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "morning-brief:update-policy",
+  tag: MORNING_BRIEF_WS_METHODS.morningBriefUpdatePolicy,
+});
+
+const morningBriefDismissCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "morning-brief:dismiss",
+  tag: MORNING_BRIEF_WS_METHODS.morningBriefDismiss,
+});
+
+const INITIAL_MORNING_BRIEF_STATE: MorningBriefStateResponse = {
+  policy: DEFAULT_MORNING_BRIEF_POLICY,
+  latest: null,
+};
+
+const MAX_VISIBLE_ACTIONS = 4;
+
+export interface MorningBriefRpcClient {
+  readonly getLatest: () => Promise<MorningBriefStateResponse | null>;
+  readonly generateNow: (
+    input?: MorningBriefGenerateNowInput,
+  ) => Promise<MorningBriefStateResponse | null>;
+  readonly updatePolicy: (
+    patch: MorningBriefSchedulePolicyPatch,
+  ) => Promise<MorningBriefStateResponse | null>;
+  readonly dismiss: (input: MorningBriefDismissInput) => Promise<MorningBriefStateResponse | null>;
+}
+
+export interface MorningDeskBriefController {
+  readonly state: MorningBriefStateResponse;
+  readonly busy?: boolean;
+  readonly generating?: boolean;
+  readonly errorMessage?: string | null;
+  readonly onGenerate: (force?: boolean) => void | Promise<void>;
+  readonly onUpdatePolicy: (patch: MorningBriefSchedulePolicyPatch) => void | Promise<void>;
+  readonly onDismiss: (briefId: string) => void | Promise<void>;
+}
+
+export interface MorningDeskBriefCardProps {
+  readonly environmentId?: EnvironmentId | null;
+  /** Optional injected controller for deterministic testing or custom transports. */
+  readonly controller?: MorningDeskBriefController;
+  /** Optional injected live RPC client override for deterministic testing. */
+  readonly rpcClient?: MorningBriefRpcClient;
+  /** Invoked when a user clicks one of the brief's 1-click actions to prefill the composer. */
+  readonly onSelectAction: (action: MorningBriefAction) => void;
+  /** Controls visibility; returns `null` when `false`. Defaults to `true`. */
+  readonly visible?: boolean;
+  readonly disabled?: boolean;
+  readonly className?: string;
+}
+
+export function mapMorningBriefLaneToEffort(lane: TaskLane): EffortPreset {
+  switch (lane) {
+    case "quick":
+      return "QUICK";
+    case "deep":
+      return "DEEP";
+    case "code":
+    case "vision":
+      return "THINK";
+  }
+}
+
+export function formatRunHourLabel(hour: number): string {
+  const normalized = ((Math.trunc(hour) % 24) + 24) % 24;
+  if (normalized === 0) return "12 AM";
+  if (normalized < 12) return `${normalized} AM`;
+  if (normalized === 12) return "12 PM";
+  return `${normalized - 12} PM`;
+}
+
+type MorningBriefSnapshotWithFallback = MorningBriefSnapshot & {
+  readonly fallbackReason?: string | null;
+};
+
+function resolveModelBadgeLabel(brief: MorningBriefSnapshot): string {
+  if (brief.mode === "local-llm" && brief.modelUsed) {
+    return brief.modelUsed;
+  }
+  return "Offline deterministic";
+}
+
+function resolveFallbackReason(brief: MorningBriefSnapshot): string | null {
+  if (brief.mode !== "deterministic-offline") {
+    return null;
+  }
+  const raw = (brief as MorningBriefSnapshotWithFallback).fallbackReason;
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function mergeMorningBriefPolicyPatch(
+  current: MorningBriefSchedulePolicy,
+  patch: MorningBriefSchedulePolicyPatch,
+): MorningBriefSchedulePolicy {
+  return {
+    enabled: patch.enabled ?? current.enabled,
+    runHourLocal: patch.runHourLocal ?? current.runHourLocal,
+    maxProjects: patch.maxProjects ?? current.maxProjects,
+    localOnly: patch.localOnly ?? current.localOnly,
+    autoUnloadAfterRun: patch.autoUnloadAfterRun ?? current.autoUnloadAfterRun,
+  };
+}
+
+/** Pure presentational Morning Desk Brief bar/card used by both live and controlled modes. */
+export const MorningDeskBriefCardView = memo(function MorningDeskBriefCardView({
+  controller,
+  onSelectAction,
+  disabled = false,
+  className,
+}: {
+  readonly controller: MorningDeskBriefController;
+  readonly onSelectAction: (action: MorningBriefAction) => void;
+  readonly disabled?: boolean;
+  readonly className?: string;
+}) {
+  const headingId = useId();
+  const nightlyToggleId = useId();
+  const { state, busy = false, generating = false, errorMessage = null } = controller;
+  const { policy, latest } = state;
+  const activeBrief = latest !== null && latest.dismissedAt === null ? latest : null;
+  const runHourLabel = formatRunHourLabel(policy.runHourLocal);
+
+  if (activeBrief === null) {
+    return (
+      <section
+        aria-label="Morning Desk Brief"
+        data-morning-brief-card="true"
+        data-morning-brief-state="collapsed"
+        className={cn("mx-auto w-full max-w-(--chat-content-max-width)", className)}
+      >
+        <div
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-card/85 px-3 py-2 text-card-foreground backdrop-blur-xs transition-colors",
+          )}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <SunriseIcon aria-hidden="true" className="size-3.5 shrink-0 text-warning-foreground" />
+            <span className="truncate font-sans font-medium text-xs tracking-tight">
+              Morning Desk Brief
+            </span>
+            <span className="text-muted-foreground/50" aria-hidden="true">
+              ·
+            </span>
+            <span
+              data-morning-brief-cost="true"
+              className="inline-flex shrink-0 items-center rounded-full border border-success/35 bg-success/12 px-1.5 py-0.5 font-mono font-medium text-3xs leading-none text-success-foreground"
+            >
+              $0 Local
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <label
+              htmlFor={nightlyToggleId}
+              className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-3xs text-muted-foreground"
+            >
+              <MoonIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
+              <span>Nightly {runHourLabel}</span>
+              <Switch
+                id={nightlyToggleId}
+                size="sm"
+                data-morning-brief-nightly-toggle="true"
+                aria-label={`Nightly ${runHourLabel} dreaming schedule`}
+                checked={policy.enabled}
+                disabled={busy}
+                onCheckedChange={(checked) => {
+                  void controller.onUpdatePolicy({ enabled: checked });
+                }}
+              />
+            </label>
+
+            <button
+              type="button"
+              data-morning-brief-generate="true"
+              disabled={busy || disabled}
+              onClick={() => {
+                if (busy || disabled) return;
+                void controller.onGenerate(true);
+              }}
+              className={cn(
+                "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-foreground/15 bg-foreground px-2.5 py-1 font-sans font-medium text-2xs leading-none text-background transition-colors hover:bg-foreground/90",
+                "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                "disabled:pointer-events-none disabled:opacity-50",
+              )}
+            >
+              {generating ? (
+                <Loader2Icon aria-hidden="true" className="size-3 shrink-0 animate-spin" />
+              ) : (
+                <SparklesIcon aria-hidden="true" className="size-3 shrink-0" />
+              )}
+              <span>{generating ? "Generating…" : "Generate Brief"}</span>
+            </button>
+          </div>
+        </div>
+
+        {errorMessage ? (
+          <p
+            role="status"
+            data-morning-brief-error="true"
+            className="mt-1 px-1 font-mono text-3xs text-error-foreground"
+          >
+            {errorMessage}
+          </p>
+        ) : null}
+      </section>
+    );
+  }
+
+  const modelBadgeLabel = resolveModelBadgeLabel(activeBrief);
+  const fallbackReason = resolveFallbackReason(activeBrief);
+  const visibleActions = activeBrief.actions.slice(0, MAX_VISIBLE_ACTIONS);
+
+  return (
+    <section
+      aria-labelledby={headingId}
+      data-morning-brief-card="true"
+      data-morning-brief-state="expanded"
+      data-morning-brief-id={activeBrief.briefId}
+      className={cn("mx-auto w-full max-w-(--chat-content-max-width)", className)}
+    >
+      <div
+        className={cn(
+          "space-y-3 rounded-xl border border-border/80 bg-card/90 p-3.5 text-card-foreground backdrop-blur-xs transition-colors",
+        )}
+      >
+        {/* Header */}
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <SunriseIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-warning-foreground"
+              />
+              <span
+                data-morning-brief-cost="true"
+                className="inline-flex items-center rounded-full border border-success/35 bg-success/12 px-1.5 py-0.5 font-mono font-medium text-3xs leading-none text-success-foreground"
+              >
+                $0 Local
+              </span>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span
+                      data-morning-brief-model="true"
+                      className="inline-flex max-w-56 items-center gap-1 truncate rounded-full border border-border bg-muted/70 px-2 py-0.5 font-mono text-3xs leading-none text-muted-foreground"
+                    >
+                      <CpuIcon aria-hidden="true" className="size-2.5 shrink-0 opacity-75" />
+                      <span className="truncate">{modelBadgeLabel}</span>
+                    </span>
+                  }
+                />
+                <TooltipPopup>{activeBrief.engine ?? modelBadgeLabel}</TooltipPopup>
+              </Tooltip>
+              {activeBrief.unloadedAfterRun ? (
+                <span
+                  data-morning-brief-unloaded="true"
+                  className="inline-flex items-center gap-1 rounded-full border border-info/30 bg-info/12 px-1.5 py-0.5 font-mono text-3xs leading-none text-info-foreground"
+                >
+                  <PowerOffIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                  <span>RAM Unloaded</span>
+                </span>
+              ) : null}
+            </div>
+            <h3
+              id={headingId}
+              data-morning-brief-headline="true"
+              className="font-sans font-semibold text-sm leading-snug tracking-tight"
+            >
+              {activeBrief.headline}
+            </h3>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <label
+                    htmlFor={nightlyToggleId}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border/80 px-2 py-1 font-mono text-3xs text-muted-foreground"
+                  >
+                    <MoonIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
+                    <span>Nightly</span>
+                    <Switch
+                      id={nightlyToggleId}
+                      size="sm"
+                      data-morning-brief-nightly-toggle="true"
+                      aria-label={`Nightly ${runHourLabel} dreaming schedule`}
+                      checked={policy.enabled}
+                      disabled={busy}
+                      onCheckedChange={(checked) => {
+                        void controller.onUpdatePolicy({ enabled: checked });
+                      }}
+                    />
+                  </label>
+                }
+              />
+              <TooltipPopup>{`Nightly ${runHourLabel} ($0 Local)`}</TooltipPopup>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    data-morning-brief-refresh="true"
+                    aria-label="Refresh Morning Desk Brief"
+                    disabled={busy || disabled}
+                    onClick={() => {
+                      if (busy || disabled) return;
+                      void controller.onGenerate(true);
+                    }}
+                    className={cn(
+                      "inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border/80 text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground",
+                      "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                      "disabled:pointer-events-none disabled:opacity-50",
+                    )}
+                  >
+                    <RefreshCwIcon
+                      aria-hidden="true"
+                      className={cn("size-3.5", generating && "animate-spin")}
+                    />
+                  </button>
+                }
+              />
+              <TooltipPopup>Refresh Morning Desk Brief</TooltipPopup>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    data-morning-brief-dismiss="true"
+                    aria-label="Dismiss Morning Desk Brief"
+                    disabled={busy}
+                    onClick={() => {
+                      if (busy) return;
+                      void controller.onDismiss(activeBrief.briefId);
+                    }}
+                    className={cn(
+                      "inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border/80 text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground",
+                      "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                      "disabled:pointer-events-none disabled:opacity-50",
+                    )}
+                  >
+                    <XIcon aria-hidden="true" className="size-3.5" />
+                  </button>
+                }
+              />
+              <TooltipPopup>Dismiss Morning Desk Brief</TooltipPopup>
+            </Tooltip>
+          </div>
+        </div>
+
+        {/* Summary */}
+        <div className="space-y-1">
+          <p
+            data-morning-brief-summary="true"
+            className="font-sans text-xs leading-relaxed text-card-foreground/85"
+          >
+            {activeBrief.summary}
+          </p>
+          {fallbackReason ? (
+            <p
+              data-morning-brief-fallback-reason="true"
+              className="font-mono text-3xs leading-snug text-muted-foreground"
+            >
+              Offline fallback: {fallbackReason}
+            </p>
+          ) : null}
+        </div>
+
+        {/* Project Pulses */}
+        {activeBrief.projects.length > 0 ? (
+          <ul
+            role="list"
+            aria-label="Project pulses"
+            data-morning-brief-pulses="true"
+            className="flex flex-wrap gap-1.5"
+          >
+            {activeBrief.projects.map((project) => (
+              <li
+                key={project.projectId}
+                data-morning-brief-project={project.projectId}
+                className={cn(
+                  "inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-border/80 bg-muted/60 px-2 py-1 font-mono text-3xs leading-none text-muted-foreground",
+                )}
+              >
+                <span className="font-sans font-medium text-2xs text-foreground">
+                  {project.projectName}
+                </span>
+                {project.branch ? (
+                  <span className="inline-flex items-center gap-0.5 text-muted-foreground">
+                    <GitBranchIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                    <span className="max-w-30 truncate">{project.branch}</span>
+                  </span>
+                ) : null}
+                <span className="opacity-35" aria-hidden="true">
+                  ·
+                </span>
+                <span>
+                  {project.commitsLast24h} {project.commitsLast24h === 1 ? "commit" : "commits"}
+                </span>
+                <span className="opacity-35" aria-hidden="true">
+                  ·
+                </span>
+                <span>{project.dirtyFileCount} modified</span>
+                <span className="opacity-35" aria-hidden="true">
+                  ·
+                </span>
+                <span>{project.openBoardCards} board</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        {/* 1-click Actions */}
+        {visibleActions.length > 0 ? (
+          <ul
+            role="list"
+            aria-label="Morning Desk Brief actions"
+            className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+          >
+            {visibleActions.map((action) => (
+              <li key={action.id} className="min-w-0">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-morning-brief-action={action.id}
+                  data-morning-brief-action-lane={action.lane}
+                  onClick={() => {
+                    if (disabled) return;
+                    onSelectAction(action);
+                  }}
+                  className={cn(
+                    "group flex min-h-14 w-full cursor-pointer flex-col justify-between rounded-lg border border-border/80 bg-surface-raised/80 px-3 py-2 text-left text-foreground transition-colors duration-150 hover:border-border hover:bg-accent/70",
+                    "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                    "disabled:pointer-events-none disabled:opacity-50",
+                  )}
+                >
+                  <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                    <span className="truncate font-sans font-medium text-xs leading-tight tracking-tight">
+                      {action.title}
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-1">
+                      <span className="rounded border border-border px-1.5 py-0.5 font-mono text-3xs leading-none uppercase tracking-wide text-muted-foreground">
+                        {action.lane}
+                      </span>
+                      <ArrowUpRightIcon
+                        aria-hidden="true"
+                        className="size-3 shrink-0 opacity-50 transition-opacity group-hover:opacity-100"
+                      />
+                    </span>
+                  </div>
+                  <span className="mt-1 line-clamp-1 font-sans text-2xs leading-snug text-muted-foreground">
+                    {action.description}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        {errorMessage ? (
+          <p
+            role="status"
+            data-morning-brief-error="true"
+            className="font-mono text-3xs text-error-foreground"
+          >
+            {errorMessage}
+          </p>
+        ) : null}
+      </div>
+    </section>
+  );
+});
+
+function ConnectedMorningDeskBriefCard({
+  environmentId,
+  rpcClient,
+  onSelectAction,
+  disabled = false,
+  className,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly rpcClient?: MorningBriefRpcClient;
+  readonly onSelectAction: (action: MorningBriefAction) => void;
+  readonly disabled?: boolean;
+  readonly className?: string;
+}) {
+  const rpcGetLatest = useAtomCommand(morningBriefGetLatestCommand, {
+    label: "read morning desk brief",
+    reportFailure: false,
+  });
+  const rpcGenerateNow = useAtomCommand(morningBriefGenerateNowCommand, {
+    label: "generate morning desk brief",
+    reportFailure: false,
+  });
+  const rpcUpdatePolicy = useAtomCommand(morningBriefUpdatePolicyCommand, {
+    label: "update morning desk brief policy",
+    reportFailure: false,
+  });
+  const rpcDismiss = useAtomCommand(morningBriefDismissCommand, {
+    label: "dismiss morning desk brief",
+    reportFailure: false,
+  });
+
+  const liveRpc = useMemo<MorningBriefRpcClient>(
+    () =>
+      rpcClient ?? {
+        getLatest: async () => {
+          const res = await rpcGetLatest({ environmentId, input: {} }).catch(() => null);
+          return res && res._tag === "Success" ? res.value : null;
+        },
+        generateNow: async (input = {}) => {
+          const res = await rpcGenerateNow({ environmentId, input }).catch(() => null);
+          return res && res._tag === "Success" ? res.value : null;
+        },
+        updatePolicy: async (patch) => {
+          const res = await rpcUpdatePolicy({ environmentId, input: patch }).catch(() => null);
+          return res && res._tag === "Success" ? res.value : null;
+        },
+        dismiss: async (input) => {
+          const res = await rpcDismiss({ environmentId, input }).catch(() => null);
+          return res && res._tag === "Success" ? res.value : null;
+        },
+      },
+    [environmentId, rpcClient, rpcDismiss, rpcGenerateNow, rpcGetLatest, rpcUpdatePolicy],
+  );
+
+  const [state, setState] = useState<MorningBriefStateResponse>(INITIAL_MORNING_BRIEF_STATE);
+  const [busy, setBusy] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void liveRpc.getLatest().then((remote) => {
+      if (cancelled || remote === null) return;
+      setState(remote);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [liveRpc]);
+
+  const handleGenerate = useCallback(
+    async (force = true) => {
+      setBusy(true);
+      setGenerating(true);
+      setErrorMessage(null);
+      try {
+        const remote = await liveRpc.generateNow({ force });
+        if (remote !== null) {
+          setState(remote);
+        } else {
+          setErrorMessage("Unable to generate Morning Desk Brief.");
+          toastManager.add({
+            type: "warning",
+            title: "Unable to generate Morning Desk Brief",
+          });
+        }
+      } finally {
+        setBusy(false);
+        setGenerating(false);
+      }
+    },
+    [liveRpc],
+  );
+
+  const handleUpdatePolicy = useCallback(
+    async (patch: MorningBriefSchedulePolicyPatch) => {
+      let previousPolicy = state.policy;
+      setState((prev) => {
+        previousPolicy = prev.policy;
+        return {
+          ...prev,
+          policy: mergeMorningBriefPolicyPatch(prev.policy, patch),
+        };
+      });
+      setBusy(true);
+      setErrorMessage(null);
+      try {
+        const remote = await liveRpc.updatePolicy(patch);
+        if (remote !== null) {
+          setState(remote);
+        } else {
+          setState((prev) => ({ ...prev, policy: previousPolicy }));
+          setErrorMessage("Unable to update nightly schedule.");
+          toastManager.add({
+            type: "warning",
+            title: "Unable to update nightly schedule",
+          });
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [liveRpc, state.policy],
+  );
+
+  const handleDismiss = useCallback(
+    async (briefId: string) => {
+      setBusy(true);
+      setErrorMessage(null);
+      try {
+        const remote = await liveRpc.dismiss({ briefId });
+        if (remote !== null) {
+          setState(remote);
+        } else {
+          setErrorMessage("Unable to dismiss Morning Desk Brief.");
+          toastManager.add({
+            type: "warning",
+            title: "Unable to dismiss Morning Desk Brief",
+          });
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [liveRpc],
+  );
+
+  const controller = useMemo<MorningDeskBriefController>(
+    () => ({
+      state,
+      busy,
+      generating,
+      errorMessage,
+      onGenerate: handleGenerate,
+      onUpdatePolicy: handleUpdatePolicy,
+      onDismiss: handleDismiss,
+    }),
+    [busy, errorMessage, generating, handleDismiss, handleGenerate, handleUpdatePolicy, state],
+  );
+
+  return (
+    <MorningDeskBriefCardView
+      controller={controller}
+      onSelectAction={onSelectAction}
+      disabled={disabled}
+      {...(className ? { className } : {})}
+    />
+  );
+}
+
+export const MorningDeskBriefCard = memo(function MorningDeskBriefCard({
+  environmentId,
+  controller,
+  rpcClient,
+  onSelectAction,
+  visible = true,
+  disabled = false,
+  className,
+}: MorningDeskBriefCardProps) {
+  if (!visible) return null;
+  if (controller !== undefined) {
+    return (
+      <MorningDeskBriefCardView
+        controller={controller}
+        onSelectAction={onSelectAction}
+        disabled={disabled}
+        {...(className ? { className } : {})}
+      />
+    );
+  }
+  if (!environmentId) return null;
+  return (
+    <ConnectedMorningDeskBriefCard
+      environmentId={environmentId}
+      onSelectAction={onSelectAction}
+      disabled={disabled}
+      {...(rpcClient ? { rpcClient } : {})}
+      {...(className ? { className } : {})}
+    />
+  );
+});

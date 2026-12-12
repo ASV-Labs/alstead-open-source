@@ -1,0 +1,569 @@
+// @vitest-environment jsdom
+import {
+  DEFAULT_MORNING_BRIEF_POLICY,
+  EnvironmentId,
+  ProjectId,
+  type MorningBriefAction,
+  type MorningBriefSnapshot,
+  type MorningBriefStateResponse,
+} from "@t3tools/contracts";
+import { RegistryProvider } from "@effect/atom-react";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import {
+  MorningDeskBriefCard,
+  formatRunHourLabel,
+  mapMorningBriefLaneToEffort,
+  type MorningBriefRpcClient,
+  type MorningDeskBriefController,
+} from "./MorningDeskBriefCard";
+
+const envId = EnvironmentId.make("env-morning-brief-test");
+const flagshipProjectId = ProjectId.make("proj-flagship");
+const ledgerProjectId = ProjectId.make("proj-ledger");
+
+const sampleActions: readonly MorningBriefAction[] = [
+  {
+    id: "act-review-auth",
+    title: "Review auth diff before merge",
+    description: "Inspect 3 uncommitted files on alstead/flagship-v1.3-dreaming.",
+    prompt:
+      "Review the uncommitted auth changes on alstead/flagship-v1.3-dreaming and verify tests.",
+    projectId: flagshipProjectId,
+    lane: "code",
+  },
+  {
+    id: "act-triage-board",
+    title: "Triage 4 open board cards",
+    description: "Prioritize today's high-impact cards in Alstead Flagship.",
+    prompt:
+      "Review the 4 open board cards in Alstead Flagship and suggest today's execution order.",
+    projectId: flagshipProjectId,
+    lane: "deep",
+  },
+  {
+    id: "act-sync-ledger",
+    title: "Summarize Ledger overnight commits",
+    description: "Quick local recap of the last 24h changes.",
+    prompt: "Summarize the last 24 hours of commits in Ledger concisely.",
+    projectId: ledgerProjectId,
+    lane: "quick",
+  },
+  {
+    id: "act-ui-audit",
+    title: "Check screenshot regressions",
+    description: "Inspect recent UI captures for layout regressions.",
+    prompt: "Inspect the latest UI screenshots for regressions.",
+    projectId: flagshipProjectId,
+    lane: "vision",
+  },
+  {
+    id: "act-overflow-fifth",
+    title: "Fifth action should be truncated",
+    description: "Only the top 4 actions should render.",
+    prompt: "This fifth action should not be shown.",
+    lane: "quick",
+  },
+];
+
+const sampleBrief: MorningBriefSnapshot = {
+  briefId: "brief_2026_12_12_01",
+  generatedAt: "2026-12-12T08:00:00.000Z",
+  dismissedAt: null,
+  mode: "local-llm",
+  modelUsed: "qwen3.5-9b-quick:q4km",
+  engine: "Ollama",
+  costUsd: 0,
+  headline: "Flagship v1.3 ready for morning review across 2 active repos",
+  summary:
+    "Overnight local synthesis found 5 commits and 3 uncommitted files in Alstead Flagship plus 1 commit in Ledger. Start by reviewing the auth diff and prioritizing open board cards.",
+  projects: [
+    {
+      projectId: flagshipProjectId,
+      projectName: "Alstead Flagship",
+      cwd: "/workspace/alstead-flagship",
+      branch: "alstead/flagship-v1.3-dreaming",
+      commitsLast24h: 5,
+      dirtyFileCount: 3,
+      recentSubjects: ["feat: morning brief rpc", "test: add contract suite"],
+      openBoardCards: 4,
+    },
+    {
+      projectId: ledgerProjectId,
+      projectName: "Ledger",
+      cwd: "/workspace/ledger",
+      branch: "main",
+      commitsLast24h: 1,
+      dirtyFileCount: 0,
+      recentSubjects: ["chore: tidy export"],
+      openBoardCards: 2,
+    },
+  ],
+  actions: [...sampleActions],
+  durationMs: 1420,
+  unloadedAfterRun: true,
+};
+
+function makeState(overrides: Partial<MorningBriefStateResponse> = {}): MorningBriefStateResponse {
+  return {
+    policy: DEFAULT_MORNING_BRIEF_POLICY,
+    latest: null,
+    ...overrides,
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe("MorningDeskBriefCard", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders the compact collapsed bar when no brief exists and generates a brief via RPC on click", async () => {
+    const getLatest = vi.fn<MorningBriefRpcClient["getLatest"]>(async () => makeState());
+    const generateNow = vi.fn<MorningBriefRpcClient["generateNow"]>(async () =>
+      makeState({ latest: sampleBrief }),
+    );
+    const rpcClient: MorningBriefRpcClient = {
+      getLatest,
+      generateNow,
+      updatePolicy: vi.fn(async () => null),
+      dismiss: vi.fn(async () => null),
+    };
+
+    await act(async () => {
+      root.render(
+        <RegistryProvider>
+          <MorningDeskBriefCard
+            environmentId={envId}
+            rpcClient={rpcClient}
+            onSelectAction={vi.fn()}
+          />
+        </RegistryProvider>,
+      );
+      await flushMicrotasks();
+    });
+
+    expect(getLatest).toHaveBeenCalledTimes(1);
+    const section = container.querySelector<HTMLElement>('[data-morning-brief-card="true"]');
+    expect(section?.dataset.morningBriefState).toBe("collapsed");
+    expect(section?.textContent).toContain("Morning Desk Brief");
+    expect(section?.textContent).toContain("$0 Local");
+    expect(section?.textContent).toContain("Nightly 3 AM");
+    expect(section?.textContent).toContain("Generate Brief");
+
+    const generateButton = container.querySelector<HTMLButtonElement>(
+      '[data-morning-brief-generate="true"]',
+    );
+    expect(generateButton).not.toBeNull();
+
+    await act(async () => {
+      generateButton?.click();
+      await flushMicrotasks();
+    });
+
+    expect(generateNow).toHaveBeenCalledTimes(1);
+    expect(generateNow).toHaveBeenCalledWith({ force: true });
+
+    const expanded = container.querySelector<HTMLElement>('[data-morning-brief-card="true"]');
+    expect(expanded?.dataset.morningBriefState).toBe("expanded");
+    expect(expanded?.textContent).toContain(sampleBrief.headline);
+  });
+
+  it("renders collapsed bar when latest brief has already been dismissed", async () => {
+    const dismissedBrief: MorningBriefSnapshot = {
+      ...sampleBrief,
+      dismissedAt: "2026-12-12T08:15:00.000Z",
+    };
+    const controller: MorningDeskBriefController = {
+      state: makeState({ latest: dismissedBrief }),
+      onGenerate: vi.fn(),
+      onUpdatePolicy: vi.fn(),
+      onDismiss: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(<MorningDeskBriefCard controller={controller} onSelectAction={vi.fn()} />);
+    });
+
+    const section = container.querySelector<HTMLElement>('[data-morning-brief-card="true"]');
+    expect(section?.dataset.morningBriefState).toBe("collapsed");
+    expect(container.querySelector('[data-morning-brief-headline="true"]')).toBeNull();
+  });
+
+  it("renders expanded brief details including $0 Local, model badge, RAM Unloaded, summary, and project pulses", async () => {
+    const controller: MorningDeskBriefController = {
+      state: makeState({ latest: sampleBrief }),
+      onGenerate: vi.fn(),
+      onUpdatePolicy: vi.fn(),
+      onDismiss: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(<MorningDeskBriefCard controller={controller} onSelectAction={vi.fn()} />);
+    });
+
+    const section = container.querySelector<HTMLElement>('[data-morning-brief-card="true"]');
+    expect(section?.dataset.morningBriefState).toBe("expanded");
+    expect(container.querySelector('[data-morning-brief-cost="true"]')?.textContent).toBe(
+      "$0 Local",
+    );
+    expect(container.querySelector('[data-morning-brief-model="true"]')?.textContent).toContain(
+      "qwen3.5-9b-quick:q4km",
+    );
+    expect(container.querySelector('[data-morning-brief-unloaded="true"]')?.textContent).toContain(
+      "RAM Unloaded",
+    );
+    expect(container.querySelector('[data-morning-brief-headline="true"]')?.textContent).toBe(
+      sampleBrief.headline,
+    );
+    expect(container.querySelector('[data-morning-brief-summary="true"]')?.textContent).toBe(
+      sampleBrief.summary,
+    );
+
+    const flagshipPulse = container.querySelector(
+      `[data-morning-brief-project="${flagshipProjectId}"]`,
+    );
+    expect(flagshipPulse?.textContent).toContain("Alstead Flagship");
+    expect(flagshipPulse?.textContent).toContain("alstead/flagship-v1.3-dreaming");
+    expect(flagshipPulse?.textContent).toContain("5 commits");
+    expect(flagshipPulse?.textContent).toContain("3 modified");
+    expect(flagshipPulse?.textContent).toContain("4 board");
+
+    const ledgerPulse = container.querySelector(
+      `[data-morning-brief-project="${ledgerProjectId}"]`,
+    );
+    expect(ledgerPulse?.textContent).toContain("Ledger");
+    expect(ledgerPulse?.textContent).toContain("main");
+    expect(ledgerPulse?.textContent).toContain("1 commit");
+    expect(ledgerPulse?.textContent).toContain("0 modified");
+    expect(ledgerPulse?.textContent).toContain("2 board");
+  });
+
+  it("renders Offline deterministic badge and omits RAM Unloaded when deterministic fallback ran", async () => {
+    const offlineBrief: MorningBriefSnapshot = {
+      ...sampleBrief,
+      mode: "deterministic-offline",
+      modelUsed: null,
+      engine: null,
+      unloadedAfterRun: false,
+    };
+    const controller: MorningDeskBriefController = {
+      state: makeState({ latest: offlineBrief }),
+      onGenerate: vi.fn(),
+      onUpdatePolicy: vi.fn(),
+      onDismiss: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(<MorningDeskBriefCard controller={controller} onSelectAction={vi.fn()} />);
+    });
+
+    expect(container.querySelector('[data-morning-brief-model="true"]')?.textContent).toContain(
+      "Offline deterministic",
+    );
+    expect(container.querySelector('[data-morning-brief-unloaded="true"]')).toBeNull();
+    expect(container.querySelector('[data-morning-brief-fallback-reason="true"]')).toBeNull();
+  });
+
+  it("displays fallbackReason caption when deterministic-offline includes a fallbackReason", async () => {
+    const offlineWithReason = {
+      ...sampleBrief,
+      mode: "deterministic-offline" as const,
+      modelUsed: null,
+      engine: null,
+      unloadedAfterRun: false,
+      fallbackReason:
+        "No ready loopback Ollama model found; synthesized locally from git & board state.",
+    } as MorningBriefSnapshot;
+    const controller: MorningDeskBriefController = {
+      state: makeState({ latest: offlineWithReason }),
+      onGenerate: vi.fn(),
+      onUpdatePolicy: vi.fn(),
+      onDismiss: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(<MorningDeskBriefCard controller={controller} onSelectAction={vi.fn()} />);
+    });
+
+    const reasonNode = container.querySelector('[data-morning-brief-fallback-reason="true"]');
+    expect(reasonNode).not.toBeNull();
+    expect(reasonNode?.textContent).toContain("Offline fallback:");
+    expect(reasonNode?.textContent).toContain("No ready loopback Ollama model found");
+  });
+
+  it("invokes onSelectAction with exact prompt and lane on click and caps visible actions at 4", async () => {
+    const onSelectAction = vi.fn<(action: MorningBriefAction) => void>();
+    const controller: MorningDeskBriefController = {
+      state: makeState({ latest: sampleBrief }),
+      onGenerate: vi.fn(),
+      onUpdatePolicy: vi.fn(),
+      onDismiss: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(<MorningDeskBriefCard controller={controller} onSelectAction={onSelectAction} />);
+    });
+
+    const actionButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>("[data-morning-brief-action]"),
+    );
+    expect(actionButtons).toHaveLength(4);
+    expect(container.querySelector('[data-morning-brief-action="act-overflow-fifth"]')).toBeNull();
+
+    await act(async () => {
+      actionButtons[0]?.click();
+      actionButtons[1]?.click();
+    });
+
+    expect(onSelectAction).toHaveBeenCalledTimes(2);
+    expect(onSelectAction).toHaveBeenNthCalledWith(1, sampleActions[0]);
+    expect(onSelectAction).toHaveBeenNthCalledWith(2, sampleActions[1]);
+  });
+
+  it("toggles opt-in Nightly schedule via updatePolicy({ enabled: true }) and back off", async () => {
+    const updatePolicy = vi.fn<MorningBriefRpcClient["updatePolicy"]>(async (patch) =>
+      makeState({
+        policy: {
+          enabled: patch.enabled ?? DEFAULT_MORNING_BRIEF_POLICY.enabled,
+          runHourLocal: patch.runHourLocal ?? DEFAULT_MORNING_BRIEF_POLICY.runHourLocal,
+          maxProjects: patch.maxProjects ?? DEFAULT_MORNING_BRIEF_POLICY.maxProjects,
+          localOnly: patch.localOnly ?? DEFAULT_MORNING_BRIEF_POLICY.localOnly,
+          autoUnloadAfterRun:
+            patch.autoUnloadAfterRun ?? DEFAULT_MORNING_BRIEF_POLICY.autoUnloadAfterRun,
+        },
+      }),
+    );
+    const rpcClient: MorningBriefRpcClient = {
+      getLatest: vi.fn(async () => makeState()),
+      generateNow: vi.fn(async () => null),
+      updatePolicy,
+      dismiss: vi.fn(async () => null),
+    };
+
+    await act(async () => {
+      root.render(
+        <RegistryProvider>
+          <MorningDeskBriefCard
+            environmentId={envId}
+            rpcClient={rpcClient}
+            onSelectAction={vi.fn()}
+          />
+        </RegistryProvider>,
+      );
+      await flushMicrotasks();
+    });
+
+    const toggle = container.querySelector<HTMLElement>(
+      '[data-morning-brief-nightly-toggle="true"]',
+    );
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute("aria-checked")).toBe("false");
+
+    await act(async () => {
+      toggle?.click();
+      await flushMicrotasks();
+    });
+
+    expect(updatePolicy).toHaveBeenNthCalledWith(1, { enabled: true });
+    expect(
+      container
+        .querySelector('[data-morning-brief-nightly-toggle="true"]')
+        ?.getAttribute("aria-checked"),
+    ).toBe("true");
+
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-morning-brief-nightly-toggle="true"]')?.click();
+      await flushMicrotasks();
+    });
+
+    expect(updatePolicy).toHaveBeenNthCalledWith(2, { enabled: false });
+  });
+
+  it("calls dismiss({ briefId }) and collapses to the compact bar", async () => {
+    const dismiss = vi.fn<MorningBriefRpcClient["dismiss"]>(async ({ briefId }) =>
+      makeState({
+        latest: {
+          ...sampleBrief,
+          briefId: briefId ?? sampleBrief.briefId,
+          dismissedAt: "2026-12-12T08:30:00.000Z",
+        },
+      }),
+    );
+    const rpcClient: MorningBriefRpcClient = {
+      getLatest: vi.fn(async () => makeState({ latest: sampleBrief })),
+      generateNow: vi.fn(async () => null),
+      updatePolicy: vi.fn(async () => null),
+      dismiss,
+    };
+
+    await act(async () => {
+      root.render(
+        <RegistryProvider>
+          <MorningDeskBriefCard
+            environmentId={envId}
+            rpcClient={rpcClient}
+            onSelectAction={vi.fn()}
+          />
+        </RegistryProvider>,
+      );
+      await flushMicrotasks();
+    });
+
+    expect(
+      container.querySelector<HTMLElement>('[data-morning-brief-card="true"]')?.dataset
+        .morningBriefState,
+    ).toBe("expanded");
+
+    const dismissButton = container.querySelector<HTMLButtonElement>(
+      '[data-morning-brief-dismiss="true"]',
+    );
+    expect(dismissButton).not.toBeNull();
+
+    await act(async () => {
+      dismissButton?.click();
+      await flushMicrotasks();
+    });
+
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(dismiss).toHaveBeenCalledWith({ briefId: sampleBrief.briefId });
+    expect(
+      container.querySelector<HTMLElement>('[data-morning-brief-card="true"]')?.dataset
+        .morningBriefState,
+    ).toBe("collapsed");
+  });
+
+  it("calls generateNow({ force: true }) when clicking Refresh on an expanded brief", async () => {
+    const onGenerate = vi.fn();
+    const controller: MorningDeskBriefController = {
+      state: makeState({ latest: sampleBrief }),
+      onGenerate,
+      onUpdatePolicy: vi.fn(),
+      onDismiss: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(<MorningDeskBriefCard controller={controller} onSelectAction={vi.fn()} />);
+    });
+
+    const refreshButton = container.querySelector<HTMLButtonElement>(
+      '[data-morning-brief-refresh="true"]',
+    );
+    expect(refreshButton).not.toBeNull();
+
+    await act(async () => {
+      refreshButton?.click();
+    });
+
+    expect(onGenerate).toHaveBeenCalledTimes(1);
+    expect(onGenerate).toHaveBeenCalledWith(true);
+  });
+
+  it("reverts optimistic policy toggle and shows status feedback when updatePolicy RPC fails", async () => {
+    const rpcClient: MorningBriefRpcClient = {
+      getLatest: vi.fn(async () => makeState()),
+      generateNow: vi.fn(async () => null),
+      updatePolicy: vi.fn(async () => null),
+      dismiss: vi.fn(async () => null),
+    };
+
+    await act(async () => {
+      root.render(
+        <RegistryProvider>
+          <MorningDeskBriefCard
+            environmentId={envId}
+            rpcClient={rpcClient}
+            onSelectAction={vi.fn()}
+          />
+        </RegistryProvider>,
+      );
+      await flushMicrotasks();
+    });
+
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-morning-brief-nightly-toggle="true"]')?.click();
+      await flushMicrotasks();
+    });
+
+    expect(
+      container
+        .querySelector('[data-morning-brief-nightly-toggle="true"]')
+        ?.getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(container.querySelector('[data-morning-brief-error="true"]')?.textContent).toContain(
+      "Unable to update nightly schedule",
+    );
+  });
+
+  it("respects visible={false} and disabled={true}", async () => {
+    const onSelectAction = vi.fn();
+    const controller: MorningDeskBriefController = {
+      state: makeState({ latest: sampleBrief }),
+      onGenerate: vi.fn(),
+      onUpdatePolicy: vi.fn(),
+      onDismiss: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(
+        <MorningDeskBriefCard
+          visible={false}
+          controller={controller}
+          onSelectAction={onSelectAction}
+        />,
+      );
+    });
+    expect(container.innerHTML).toBe("");
+
+    await act(async () => {
+      root.render(
+        <MorningDeskBriefCard
+          visible
+          disabled
+          controller={controller}
+          onSelectAction={onSelectAction}
+        />,
+      );
+    });
+
+    const firstAction = container.querySelector<HTMLButtonElement>("[data-morning-brief-action]");
+    expect(firstAction?.disabled).toBe(true);
+    await act(async () => {
+      firstAction?.click();
+    });
+    expect(onSelectAction).not.toHaveBeenCalled();
+  });
+
+  it("maps brief action lanes to effort presets and formats local run hours", () => {
+    expect(mapMorningBriefLaneToEffort("quick")).toBe("QUICK");
+    expect(mapMorningBriefLaneToEffort("code")).toBe("THINK");
+    expect(mapMorningBriefLaneToEffort("deep")).toBe("DEEP");
+    expect(mapMorningBriefLaneToEffort("vision")).toBe("THINK");
+
+    expect(formatRunHourLabel(0)).toBe("12 AM");
+    expect(formatRunHourLabel(3)).toBe("3 AM");
+    expect(formatRunHourLabel(12)).toBe("12 PM");
+    expect(formatRunHourLabel(19)).toBe("7 PM");
+  });
+});

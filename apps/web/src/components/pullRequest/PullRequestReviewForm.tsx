@@ -1,0 +1,215 @@
+import { useAtomCommand } from "~/state/use-atom-command";
+/**
+ * The review half of the floating composer: the summary and the verdict that sends it, together
+ * with whatever line comments the review is holding. The count of those lives on the composer's
+ * trigger and mode toggle, and each pending card can be dropped from the diff, so neither is
+ * repeated here. The popover around it belongs to PullRequestComposer.
+ */
+import type { EnvironmentId, PullRequestRef, PullRequestReviewVerdict } from "@t3tools/contracts";
+import { CheckIcon, MessageSquareIcon, XCircleIcon } from "lucide-react";
+import { useEffect, useState, type ReactNode, type RefObject } from "react";
+
+import { TextFieldSpeechControls, useTextFieldSpeech } from "~/speech/useTextFieldSpeech";
+import { pullRequestEnvironment } from "~/state/pullRequests";
+
+import { isCommentSubmitShortcut } from "../diffs/commentSubmitShortcut";
+import { Button } from "../ui/button";
+import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
+import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
+import {
+  pullRequestReviewKey,
+  usePendingReviewComments,
+  usePullRequestReviewStore,
+} from "./pullRequestReviewStore";
+
+const VERDICTS: ReadonlyArray<{
+  readonly value: PullRequestReviewVerdict;
+  readonly label: string;
+  readonly sent: string;
+  readonly icon: ReactNode;
+}> = [
+  {
+    value: "comment",
+    label: "Comment",
+    sent: "Review submitted",
+    icon: <MessageSquareIcon className="size-3" />,
+  },
+  {
+    value: "approve",
+    label: "Approve",
+    sent: "Pull request approved",
+    icon: <CheckIcon className="size-3" />,
+  },
+  {
+    value: "request-changes",
+    label: "Request changes",
+    sent: "Changes requested",
+    icon: <XCircleIcon className="size-3" />,
+  },
+];
+
+export function PullRequestReviewForm({
+  environmentId,
+  active,
+  reference,
+  verdicts,
+  requestChangesSummaryRequired,
+  textareaRef,
+  pending,
+  onPendingChange,
+  onSubmitted,
+}: {
+  environmentId: EnvironmentId;
+  /** False while the form stays mounted but hidden; dictation is cancelled then. */
+  active: boolean;
+  reference: PullRequestRef;
+  verdicts: ReadonlyArray<PullRequestReviewVerdict>;
+  requestChangesSummaryRequired: boolean;
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
+  pending: boolean;
+  onPendingChange: (pending: boolean) => void;
+  onSubmitted: () => void;
+}) {
+  const [requestedVerdict, setRequestedVerdict] = useState<PullRequestReviewVerdict>("comment");
+  const comments = usePendingReviewComments(reference);
+  const reviewKey = pullRequestReviewKey(reference);
+  // The panel stays mounted while the selected pull request changes. Keeping summaries beside
+  // the keyed line-comment drafts makes the selected pull request's body correct on the first
+  // render, before an effect could reset state left behind by the previous one.
+  const body = usePullRequestReviewStore((store) => store.summaries[reviewKey] ?? "");
+  const removeComments = usePullRequestReviewStore((store) => store.removeComments);
+  const setSummary = usePullRequestReviewStore((store) => store.setSummary);
+  const speech = useTextFieldSpeech({
+    environmentId,
+    projectId: reference.projectId,
+    ownerKey: JSON.stringify(["pr-review", environmentId, reviewKey]),
+    text: body,
+    textareaRef,
+    onTextChange: (text) => setSummary(reviewKey, text),
+    disabled: !active || pending,
+  });
+  const { cancel } = speech;
+  // discards a recording when the hidden form can no longer be submitted
+  useEffect(() => {
+    if (!active) cancel();
+  }, [active, cancel]);
+  const clearSummary = usePullRequestReviewStore((store) => store.clearSummary);
+  const submitReview = useAtomCommand(pullRequestEnvironment.submitReview, {
+    reportFailure: false,
+  });
+
+  const offered = VERDICTS.filter((verdict) => verdicts.includes(verdict.value));
+  const selectedVerdict =
+    offered.find((verdict) => verdict.value === requestedVerdict) ?? offered[0];
+
+  const submit = async (verdict: (typeof VERDICTS)[number], text: string) => {
+    const submittedComments = usePullRequestReviewStore.getState().drafts[reviewKey] ?? [];
+    if (pending || !canSubmit(verdict.value, text, submittedComments.length)) return;
+    const submittedBody = text;
+    onPendingChange(true);
+    const result = await submitReview({
+      environmentId,
+      input: {
+        ...reference,
+        verdict: verdict.value,
+        body: submittedBody,
+        comments: submittedComments,
+      },
+    });
+    onPendingChange(false);
+    if (result._tag === "Failure") {
+      // The draft is kept: whatever went wrong, retyping the review is not the answer.
+      toastManager.add({ type: "error", title: "The review could not be submitted" });
+      return;
+    }
+    // More remarks may have been added while the host was accepting this snapshot. Leave those,
+    // and any summary revised in the meantime, ready for the next review.
+    removeComments(
+      reviewKey,
+      submittedComments.map((comment) => comment.id),
+    );
+    clearSummary(reviewKey, submittedBody);
+    toastManager.add({ type: "success", title: verdict.sent });
+    onSubmitted();
+  };
+
+  // Forgejo requires a summary when requesting changes, even with inline comments.
+  const canSubmit = (verdict: PullRequestReviewVerdict, summary: string, commentCount: number) =>
+    verdict === "request-changes" && requestChangesSummaryRequired
+      ? summary.trim().length > 0
+      : verdict === "approve" || summary.trim().length > 0 || commentCount > 0;
+
+  return (
+    <>
+      <Textarea
+        ref={textareaRef}
+        rows={3}
+        readOnly={speech.freezesEditor}
+        value={body}
+        placeholder={
+          requestChangesSummaryRequired && verdicts.includes("request-changes")
+            ? "Summarize your review (required to request changes)"
+            : "Summarize your review (optional)"
+        }
+        aria-label="Review summary"
+        onChange={(event) => setSummary(reviewKey, event.target.value)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
+          if (
+            selectedVerdict !== undefined &&
+            isCommentSubmitShortcut(event, body, pending || speech.preparing, true)
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            speech.submitAfterDictation((text) => void submit(selectedVerdict, text));
+          }
+        }}
+      />
+      <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+        <div className="mr-auto flex min-w-0 flex-wrap items-center gap-1">
+          <TextFieldSpeechControls speech={speech} disabled={pending} />
+        </div>
+        <Select
+          value={selectedVerdict?.value ?? null}
+          disabled={pending}
+          onValueChange={(value) => {
+            if (value !== null) setRequestedVerdict(value);
+          }}
+        >
+          <SelectTrigger size="xs" className="w-auto min-w-0" aria-label="Review verdict">
+            <span className="flex items-center gap-1.5">
+              {selectedVerdict?.icon}
+              {selectedVerdict?.label}
+            </span>
+          </SelectTrigger>
+          <SelectPopup side="top" alignItemWithTrigger={false}>
+            {offered.map((verdict) => (
+              <SelectItem key={verdict.value} value={verdict.value}>
+                <span className="flex items-center gap-1.5">
+                  {verdict.icon}
+                  {verdict.label}
+                </span>
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+        <Button
+          size="xs"
+          disabled={
+            speech.preparing ||
+            pending ||
+            selectedVerdict === undefined ||
+            (!canSubmit(selectedVerdict.value, body, comments.length) && !speech.blocksSubmission)
+          }
+          onClick={() => {
+            if (selectedVerdict !== undefined)
+              speech.submitAfterDictation((text) => void submit(selectedVerdict, text));
+          }}
+        >
+          {pending ? "Submitting..." : "Submit review"}
+        </Button>
+      </div>
+    </>
+  );
+}

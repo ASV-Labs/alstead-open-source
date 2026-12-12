@@ -1,0 +1,13 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+  android:minWidth="250dp"
+  android:minHeight="110dp"
+  android:targetCellWidth="4"
+  android:targetCellHeight="2"
+  android:minResizeWidth="180dp"
+  android:minResizeHeight="100dp"
+  android:updatePeriodMillis="1800000"
+  android:initialLayout="@layout/widget_project_talk"
+  android:configure="expo.modules.t3voiceambient.ProjectTalkWidgetConfigActivity"
+  android:widgetFeatures="reconfigurable"
+  android:resizeMode="horizontal|vertical"
+  android:widgetCategory="home_screen" />

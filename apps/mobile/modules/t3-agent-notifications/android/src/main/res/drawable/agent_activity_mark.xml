@@ -1,0 +1,10 @@
+<!-- The brand mark, full bleed, so it renders as large as other apps' status bar icons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="100" android:viewportHeight="100">
+    <group android:translateX="-14" android:translateY="-14">
+        <path android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M20 60L64 28L108 60V100H20V60ZM41 58H52V74H76V58H87V100H76V83H52V100H41V58Z" />
+    </group>
+</vector>

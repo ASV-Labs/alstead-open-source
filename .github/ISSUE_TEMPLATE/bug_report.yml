@@ -1,0 +1,121 @@
+name: Bug report
+description: Report broken behavior, regressions, crashes, or reliability issues in Alstead Workshop.
+title: "[Bug]: "
+labels:
+  - bug
+  - needs-triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for broken behavior, regressions, crashes, or reliability problems in **Alstead Workshop**.
+        Search existing issues first and keep the report focused on one problem.
+
+        **Reporting a security vulnerability?** Do **not** open a public issue — please use [GitHub Security Advisories](https://github.com/ASV-Labs/alstead-workshop/security/advisories/new) instead (see `.github/SECURITY.md`).
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I verified this is not a security vulnerability (security reports go to GitHub Security Advisories).
+          required: true
+        - label: I redacted all secrets, tokens, pairing URLs, and personal paths from logs and screenshots.
+          required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of Alstead Workshop is affected?
+      options:
+        - apps/web (Web UI)
+        - apps/desktop (Electron Desktop)
+        - apps/server (Server / Orchestration / MCP)
+        - Local inference / JEV router / VRAM telemetry
+        - apps/mobile (Mobile / Foldable / Wear OS)
+        - infra/relay (Self-hosted Relay / Remote Access)
+        - Providers / Git hosts (packages/provider-* or packages/source-control-*)
+        - packages/contracts or packages/shared or packages/client-runtime
+        - Build, packaging, or docs
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Provide a minimal, deterministic set of steps to reproduce the issue.
+      placeholder: |
+        1. Start Alstead Workshop with ...
+        2. Open ...
+        3. Trigger ...
+        4. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      placeholder: The thread should resume normally and route the turn to the selected local tier.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      placeholder: The composer clears, no new turn starts, and the session stays pending.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: impact
+    attributes:
+      label: Impact
+      description: How severe is this in practice?
+      options:
+        - Blocks work completely
+        - Major degradation or frequent failure
+        - Minor bug or occasional failure
+        - Cosmetic issue
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Alstead Workshop release version (e.g. 1.3.0) or commit SHA.
+      placeholder: "1.3.0 (or commit SHA)"
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, desktop/browser/mobile client, Node version, hardware/GPU (if local inference), and provider/model if relevant.
+      placeholder: "macOS 15.x (Apple Silicon M4), Node 24.13.1, Desktop 1.3.0, Ollama + Qwen2.5-Coder"
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or stack traces
+      description: Paste only the most relevant output. Redact secrets, tokens, and personal paths.
+      render: shell
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Screenshots, recordings, or supporting context
+      description: Drag and drop screenshots or short recordings here. Redact any sensitive information before uploading.
+
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Workaround
+      description: If you found a temporary workaround, describe it here.
+      placeholder: Unloading the local model or restarting the provider session clears the stuck state.

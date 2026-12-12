@@ -1,0 +1,452 @@
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+function createStorage(overrides: Partial<Storage> = {}): Storage {
+  const store = new Map<string, string>();
+  return {
+    clear: () => store.clear(),
+    getItem: (key) => store.get(key) ?? null,
+    key: (index) => [...store.keys()][index] ?? null,
+    get length() {
+      return store.size;
+    },
+    removeItem: (key) => {
+      store.delete(key);
+    },
+    setItem: (key, value) => {
+      store.set(key, value);
+    },
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  vi.doUnmock("react");
+  vi.resetModules();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("theme failure handling", () => {
+  it("preserves exact storage causes and operation context", async () => {
+    const readCause = new Error("storage read blocked");
+    const writeCause = new Error("storage quota exceeded");
+    vi.stubGlobal("window", {
+      localStorage: createStorage({
+        getItem: () => {
+          throw readCause;
+        },
+        setItem: () => {
+          throw writeCause;
+        },
+      }),
+    });
+
+    const { readThemePreference, ThemeStorageError, writeThemePreference } =
+      await import("./useTheme");
+
+    try {
+      readThemePreference();
+      expect.unreachable("expected the theme read to fail");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ThemeStorageError);
+      expect(error).toMatchObject({
+        operation: "read",
+        storageKey: "t3code:theme",
+        cause: readCause,
+      });
+    }
+
+    try {
+      writeThemePreference("dark");
+      expect.unreachable("expected the theme write to fail");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ThemeStorageError);
+      expect(error).toMatchObject({
+        operation: "write",
+        storageKey: "t3code:theme",
+        theme: "dark",
+        cause: writeCause,
+      });
+    }
+  });
+
+  it("reads the persisted Orchid theme preference", async () => {
+    vi.stubGlobal("window", {
+      localStorage: createStorage({
+        getItem: () => "t3-chat",
+      }),
+    });
+
+    const { readThemePreference } = await import("./useTheme");
+
+    expect(readThemePreference()).toBe("t3-chat");
+  });
+
+  it("falls back during initial theme application and logs only safe attributes", async () => {
+    const cause = new Error("private browsing storage failure");
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("window", {
+      localStorage: createStorage({
+        getItem: () => {
+          throw cause;
+        },
+      }),
+      matchMedia: () => ({ matches: false }),
+    });
+    vi.stubGlobal("document", {
+      documentElement: {
+        classList: { toggle: vi.fn() },
+      },
+    });
+
+    await expect(import("./useTheme")).resolves.toBeDefined();
+
+    expect(errorLog).toHaveBeenCalledWith(
+      "Failed to read theme preference for t3code:theme.",
+      expect.objectContaining({
+        operation: "read",
+        storageKey: "t3code:theme",
+        errorTag: "ThemeStorageError",
+      }),
+    );
+    const attributes = errorLog.mock.calls[0]?.[1];
+    expect(attributes).not.toHaveProperty("cause");
+    expect(JSON.stringify(attributes)).not.toContain(cause.message);
+  });
+
+  it("retries a failed storage read only after a relevant storage event", async () => {
+    const cause = new Error("persistent storage failure");
+    const themeGetItem = vi.fn((): string | null => {
+      throw cause;
+    });
+    const getItem = vi.fn((key: string) => (key === "t3code:theme" ? themeGetItem() : null));
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    let readSnapshot: (() => unknown) | undefined;
+    let subscribeToTheme: ((listener: () => void) => () => void) | undefined;
+    let storageHandler: ((event: StorageEvent) => void) | undefined;
+    vi.doMock("react", () => ({
+      useCallback: <A>(callback: A) => callback,
+      useEffect: () => undefined,
+      useSyncExternalStore: (
+        subscribe: (listener: () => void) => () => void,
+        getSnapshot: () => unknown,
+      ) => {
+        subscribeToTheme = subscribe;
+        readSnapshot = getSnapshot;
+        return getSnapshot();
+      },
+    }));
+    vi.stubGlobal("window", {
+      addEventListener: (type: string, listener: (event: StorageEvent) => void) => {
+        if (type === "storage") storageHandler = listener;
+      },
+      localStorage: createStorage({ getItem }),
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }),
+      removeEventListener: () => undefined,
+    });
+
+    const { useTheme } = await import("./useTheme");
+    useTheme();
+    readSnapshot?.();
+    readSnapshot?.();
+
+    expect(themeGetItem).toHaveBeenCalledTimes(1);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+
+    const unsubscribe = subscribeToTheme?.(() => undefined);
+    storageHandler?.({ key: "t3code:theme" } as StorageEvent);
+    readSnapshot?.();
+
+    expect(themeGetItem).toHaveBeenCalledTimes(2);
+    expect(errorLog).toHaveBeenCalledTimes(2);
+    unsubscribe?.();
+  });
+
+  it("preserves desktop sync causes and retries after a failed cosmetic sync", async () => {
+    const cause = new Error("desktop IPC unavailable");
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const setTheme = vi.fn().mockRejectedValue(cause);
+    vi.stubGlobal("window", { desktopBridge: { setTheme } });
+
+    const { DesktopThemeSyncError, syncDesktopTheme, syncDesktopThemePreference } =
+      await import("./useTheme");
+
+    const error = await syncDesktopThemePreference({ setTheme }, "dark").then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    expect(error).toBeInstanceOf(DesktopThemeSyncError);
+    expect(error).toMatchObject({ theme: "dark", cause });
+
+    setTheme.mockClear();
+    syncDesktopTheme("dark");
+    await Promise.resolve();
+    await Promise.resolve();
+    syncDesktopTheme("dark");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(setTheme).toHaveBeenCalledTimes(2);
+    expect(errorLog).toHaveBeenCalledWith(
+      "Failed to sync the dark theme to the desktop shell.",
+      expect.objectContaining({
+        theme: "dark",
+        errorTag: "DesktopThemeSyncError",
+      }),
+    );
+    for (const [, attributes] of errorLog.mock.calls) {
+      expect(attributes).not.toHaveProperty("cause");
+      expect(JSON.stringify(attributes)).not.toContain(cause.message);
+    }
+  });
+});
+
+/** A page whose root records what the theme module paints, without a DOM. */
+function stubThemePage(options: {
+  readonly storage?: Record<string, string>;
+  readonly prefersDark: boolean;
+  readonly host?: "alstead";
+  readonly desktopBridge?: Record<string, unknown>;
+}) {
+  const properties = new Map<string, string>();
+  const classes = new Set<string>();
+  const dataset: Record<string, string | undefined> =
+    options.host === undefined ? {} : { host: options.host };
+  const localStorage = createStorage();
+  for (const [key, value] of Object.entries(options.storage ?? {})) {
+    localStorage.setItem(key, value);
+  }
+  vi.stubGlobal("window", {
+    localStorage,
+    matchMedia: () => ({ matches: options.prefersDark }),
+    ...(options.desktopBridge ? { desktopBridge: options.desktopBridge } : {}),
+  });
+  vi.stubGlobal("document", {
+    documentElement: {
+      dataset,
+      style: {
+        setProperty: (name: string, value: string) => void properties.set(name, value),
+        removeProperty: (name: string) => void properties.delete(name),
+      },
+      classList: {
+        add: (name: string) => void classes.add(name),
+        remove: (name: string) => void classes.delete(name),
+        toggle: (name: string, force?: boolean) => {
+          const next = force ?? !classes.has(name);
+          if (next) classes.add(name);
+          else classes.delete(name);
+          return next;
+        },
+      },
+    },
+  });
+  return {
+    themeId: () => dataset.themeId,
+    canvas: () => properties.get("--app-theme-canvas"),
+    isDark: () => classes.has("dark"),
+  };
+}
+
+describe("default theme", () => {
+  it("wears Alstead, following the system appearance, when nothing is saved", async () => {
+    const { ALSTEAD_THEME } = await import("../themePalette");
+    for (const prefersDark of [true, false]) {
+      vi.resetModules();
+      const page = stubThemePage({ prefersDark });
+      const { readAppearanceModePreference, readThemePreference } = await import("./useTheme");
+
+      expect(readThemePreference()).toBe("alstead");
+      expect(readAppearanceModePreference(readThemePreference())).toBe("system");
+      expect(page.themeId()).toBe("alstead");
+      expect(page.isDark()).toBe(prefersDark);
+      expect(page.canvas()).toBe(
+        prefersDark ? ALSTEAD_THEME.colors.canvas : ALSTEAD_THEME.variants?.light?.canvas,
+      );
+    }
+  });
+
+  it("keeps Workshop Classic light for a legacy follow-system-off preference", async () => {
+    // Older builds saved only this flag when follow-system was turned off before any theme was
+    // picked, and wore stock light; it must not become dark Alstead.
+    for (const prefersDark of [true, false]) {
+      vi.resetModules();
+      const page = stubThemePage({
+        storage: { "t3code:theme-follow-system": "false" },
+        prefersDark,
+      });
+      const { readAppearanceModePreference, readThemePreference } = await import("./useTheme");
+
+      expect(readThemePreference()).toBe("system");
+      expect(readAppearanceModePreference(readThemePreference())).toBe("light");
+      expect(page.themeId()).toBeUndefined();
+      expect(page.isDark()).toBe(false);
+    }
+
+    // A theme picked since then still wins over the flag.
+    vi.resetModules();
+    stubThemePage({
+      storage: { "t3code:theme-follow-system": "false", "t3code:theme": "alstead" },
+      prefersDark: true,
+    });
+    const { readThemePreference } = await import("./useTheme");
+    expect(readThemePreference()).toBe("alstead");
+  });
+
+  it('keeps a saved "alstead" choice on the built-in when an old custom Alstead is stored', async () => {
+    const page = stubThemePage({
+      storage: {
+        "t3code:theme": "alstead",
+        "t3code:theme-appearance-mode": "dark",
+        "t3code:themes:v1": JSON.stringify([
+          { id: "alstead", label: "Alstead", appearance: "dark", colors: { canvas: "#ff0000" } },
+        ]),
+      },
+      prefersDark: false,
+    });
+    const { ALSTEAD_THEME, getCustomThemes } = await import("../themePalette");
+    const { readThemePreference } = await import("./useTheme");
+
+    expect(readThemePreference()).toBe("alstead");
+    expect(page.themeId()).toBe("alstead");
+    expect(page.canvas()).toBe(ALSTEAD_THEME.colors.canvas);
+    expect(getCustomThemes().map((theme) => theme.id)).toEqual(["alstead-custom"]);
+  });
+
+  it("wears Alstead when the saved theme no longer exists", async () => {
+    const page = stubThemePage({ storage: { "t3code:theme": "gone-theme" }, prefersDark: true });
+    const { readThemePreference } = await import("./useTheme");
+
+    expect(readThemePreference()).toBe("alstead");
+    expect(page.themeId()).toBe("alstead");
+  });
+
+  it("keeps a saved choice, including the stock Workshop Classic look", async () => {
+    const stock = stubThemePage({ storage: { "t3code:theme": "system" }, prefersDark: true });
+    await import("./useTheme");
+    expect(stock.themeId()).toBeUndefined();
+    expect(stock.canvas()).toBeUndefined();
+    expect(stock.isDark()).toBe(true);
+
+    vi.resetModules();
+    const { OCEAN_THEME } = await import("../themePalette");
+    const ocean = stubThemePage({
+      storage: { "t3code:theme": "ocean", "t3code:theme-appearance-mode": "light" },
+      prefersDark: true,
+    });
+    await import("./useTheme");
+    expect(ocean.themeId()).toBe("ocean");
+    expect(ocean.isDark()).toBe(false);
+    expect(ocean.canvas()).toBe(OCEAN_THEME.colors.canvas);
+
+    vi.resetModules();
+    const alsteadLight = stubThemePage({
+      storage: { "t3code:theme": "alstead", "t3code:theme-appearance-mode": "light" },
+      prefersDark: true,
+    });
+    await import("./useTheme");
+    expect(alsteadLight.themeId()).toBe("alstead");
+    expect(alsteadLight.isDark()).toBe(false);
+  });
+
+  it("lets Alstead's frame override a saved theme, in the host's appearance", async () => {
+    const { ALSTEAD_THEME } = await import("../themePalette");
+    const page = stubThemePage({
+      storage: { "t3code:theme": "ocean", "t3code:theme-appearance-mode": "light" },
+      prefersDark: false,
+      host: "alstead",
+    });
+    vi.stubGlobal("requestAnimationFrame", (callback: () => void) => callback());
+    const { setHostAppearance } = await import("../hostAppearance");
+    await import("./useTheme");
+
+    expect(page.themeId()).toBe("alstead");
+    expect(page.isDark()).toBe(true);
+    expect(page.canvas()).toBe(ALSTEAD_THEME.colors.canvas);
+
+    setHostAppearance("light");
+    expect(page.isDark()).toBe(false);
+    expect(page.canvas()).toBe(ALSTEAD_THEME.variants?.light?.canvas);
+  });
+});
+
+describe("desktop window background", () => {
+  it("reports the chrome it paints once, and again only when it changes", async () => {
+    const setWindowBackground = vi.fn().mockResolvedValue(undefined);
+    stubThemePage({
+      storage: { "t3code:theme": "system" },
+      prefersDark: true,
+      desktopBridge: { setTheme: vi.fn().mockResolvedValue(undefined), setWindowBackground },
+    });
+    const { syncDesktopWindowBackground } = await import("./useTheme");
+
+    // Workshop Classic opens in its own stock chrome, never Alstead's.
+    expect(setWindowBackground).toHaveBeenCalledExactlyOnceWith({
+      light: "#fcfcfc",
+      dark: "#0a0a0a",
+    });
+
+    syncDesktopWindowBackground("system", "system", null);
+    expect(setWindowBackground).toHaveBeenCalledTimes(1);
+
+    syncDesktopWindowBackground("system", "light", null);
+    expect(setWindowBackground).toHaveBeenLastCalledWith({ light: "#fcfcfc", dark: "#fcfcfc" });
+    expect(setWindowBackground).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for an environment theme to arrive before reporting its chrome", async () => {
+    vi.doMock("react", () => ({
+      useCallback: <A>(callback: A) => callback,
+      useEffect: () => undefined,
+      useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
+    }));
+    const setWindowBackground = vi.fn().mockResolvedValue(undefined);
+    stubThemePage({
+      storage: { "t3code:theme": "nightfall", "t3code:theme-appearance-mode": "dark" },
+      prefersDark: false,
+      desktopBridge: { setTheme: vi.fn().mockResolvedValue(undefined), setWindowBackground },
+    });
+    vi.stubGlobal("requestAnimationFrame", (callback: () => void) => callback());
+    const { OCEAN_THEME, resolveWindowBackground, setEnvironmentThemes } =
+      await import("../themePalette");
+    const { useTheme } = await import("./useTheme");
+
+    // The page wears Alstead as a stand-in; reporting it would overwrite the colour the shell
+    // kept from the last session.
+    expect(setWindowBackground).not.toHaveBeenCalled();
+    useTheme().refreshTheme();
+    expect(setWindowBackground).not.toHaveBeenCalled();
+
+    setEnvironmentThemes([{ ...OCEAN_THEME, id: "nightfall", label: "Nightfall" }]);
+    useTheme().refreshTheme();
+    expect(setWindowBackground).toHaveBeenCalledExactlyOnceWith(
+      resolveWindowBackground("nightfall", "dark", null),
+    );
+    expect(setWindowBackground.mock.calls[0]?.[0]).not.toEqual(
+      resolveWindowBackground("alstead", "dark", null),
+    );
+    setEnvironmentThemes([]);
+  });
+
+  it("retries after a failed report and skips shells without the method", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const setWindowBackground = vi.fn().mockRejectedValue(new Error("desktop IPC unavailable"));
+    stubThemePage({ prefersDark: false });
+    const { syncDesktopWindowBackground } = await import("./useTheme");
+
+    syncDesktopWindowBackground("alstead", "system", null, null, { setWindowBackground });
+    await Promise.resolve();
+    await Promise.resolve();
+    syncDesktopWindowBackground("alstead", "system", null, null, { setWindowBackground });
+    expect(setWindowBackground).toHaveBeenCalledTimes(2);
+    expect(errorLog).toHaveBeenCalledWith(
+      "Failed to sync the window background to the desktop shell.",
+      expect.any(Object),
+    );
+
+    expect(() => syncDesktopWindowBackground("system", "system", null, null, {})).not.toThrow();
+  });
+});

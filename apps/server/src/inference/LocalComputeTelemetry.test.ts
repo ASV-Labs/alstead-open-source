@@ -1,0 +1,1409 @@
+// @effect-diagnostics nodeBuiltinImport:off - Tests run against loopback HTTP stubs for Ollama /api/ps and /api/generate.
+import * as NodeHttp from "node:http";
+
+import { describe, expect, it } from "@effect/vitest";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  BenchmarkLocalModelsResult,
+  INTEL_MAC_COMPUTE_ADVISORY,
+  InferenceServerId,
+  type InferenceServerSnapshot,
+  LocalComputeTelemetrySnapshot,
+  TASK_ROUTING_WS_METHODS,
+  WsWorkshopRpcGroup,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import type * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcTest from "effect/rpc/RpcTest";
+import * as Schema from "effect/Schema";
+import { FetchHttpClient, HttpClient } from "effect/http";
+
+import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
+import * as InferenceRequests from "../persistence/InferenceRequests.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as ComputerHardware from "../resourceTelemetry/ComputerHardware.ts";
+import * as Settings from "../serverSettings.ts";
+import * as InferenceServerRegistry from "./InferenceServerRegistry.ts";
+import { clearRecentDecodeSpeeds, recordRecentDecodeSpeed } from "./inferenceUsage.ts";
+import * as LocalComputeTelemetry from "./LocalComputeTelemetry.ts";
+import * as TaskModelRouter from "./TaskModelRouter.ts";
+
+const GIB = 1024 ** 3;
+const ollamaId = InferenceServerId.make("ollama");
+const decodeSnapshot = Schema.decodeUnknownSync(LocalComputeTelemetrySnapshot);
+
+const SAMPLE_VM_STAT = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               1000000.
+Pages active:                             1500000.
+Pages inactive:                            800000.
+Pages speculative:                          50000.
+Pages throttled:                                0.
+Pages wired down:                          600000.
+Pages purgeable:                           200000.
+Pages occupied by compressor:              400000.
+`;
+
+describe("LocalComputeTelemetry pure parsers", () => {
+  it("parses macOS vm_stat output accurately with 16KB Apple Silicon pages", () => {
+    const result = LocalComputeTelemetry.parseVmStatOutput(SAMPLE_VM_STAT, 128 * GIB);
+    expect(result).toBeDefined();
+    // (1_500_000 + 600_000 + 400_000) * 16_384 = 40_960_000_000 bytes ~= 38.1 GB
+    expect(result!.totalGb).toBe(128);
+    expect(result!.usedGb).toBeCloseTo(38.1, 1);
+    expect(result!.availableGb).toBeCloseTo(89.9, 1);
+  });
+
+  it("parses macOS memory_pressure levels", () => {
+    expect(
+      LocalComputeTelemetry.parseMemoryPressureOutput("System-wide memory free percentage: 62%"),
+    ).toBe("normal");
+    expect(
+      LocalComputeTelemetry.parseMemoryPressureOutput("System-wide memory free percentage: 18%"),
+    ).toBe("warn");
+    expect(
+      LocalComputeTelemetry.parseMemoryPressureOutput("System-wide memory free percentage: 7%"),
+    ).toBe("critical");
+    expect(
+      LocalComputeTelemetry.parseMemoryPressureOutput("The system has critical memory pressure."),
+    ).toBe("critical");
+  });
+
+  it("parses Ollama /api/ps active loaded models", () => {
+    const models = LocalComputeTelemetry.parseOllamaPs(
+      {
+        models: [
+          {
+            name: "qwen3-coder:30b",
+            size: 18_500_000_000,
+            size_vram: 18_500_000_000,
+            expires_at: "2026-12-11T16:00:00Z",
+          },
+        ],
+      },
+      ollamaId,
+      "Ollama",
+    );
+    expect(models).toEqual([
+      {
+        serverId: ollamaId,
+        modelId: "qwen3-coder:30b",
+        sizeBytes: 18_500_000_000,
+        sizeVramBytes: 18_500_000_000,
+        expiresAt: "2026-12-11T16:00:00Z",
+        engine: "Ollama",
+      },
+    ]);
+  });
+
+  it("parses NVIDIA nvidia-smi CSV output for RTX 3080 Ti accurately", () => {
+    const parsed = LocalComputeTelemetry.parseNvidiaSmiOutput(
+      "NVIDIA GeForce RTX 3080 Ti, 6144, 12288, 42",
+    );
+    expect(parsed).toBeDefined();
+    expect(parsed!.primaryName).toBe("NVIDIA GeForce RTX 3080 Ti");
+    expect(parsed!.acceleratorLabel).toBe("NVIDIA GeForce RTX 3080 Ti");
+    expect(parsed!.vramUsedGb).toBe(6);
+    expect(parsed!.vramTotalGb).toBe(12);
+    expect(parsed!.vramAvailableGb).toBe(6);
+    expect(parsed!.utilizationPercent).toBe(42);
+    expect(parsed!.displaySummary).toBe("NVIDIA GeForce RTX 3080 Ti · 6.0 / 12.0 GB VRAM");
+    expect(parsed!.gpus).toEqual([
+      {
+        name: "NVIDIA GeForce RTX 3080 Ti",
+        vramUsedGb: 6,
+        vramTotalGb: 12,
+        vramAvailableGb: 6,
+        utilizationPercent: 42,
+      },
+    ]);
+
+    expect(LocalComputeTelemetry.parseNvidiaSmiOutput("")).toBeUndefined();
+    const naUtil = LocalComputeTelemetry.parseNvidiaSmiOutput(
+      "NVIDIA GeForce RTX 3080 Ti, 8397, 12288, [N/A]",
+    );
+    expect(naUtil).toBeDefined();
+    expect(naUtil!.vramUsedGb).toBe(8.2);
+    expect(naUtil!.vramTotalGb).toBe(12);
+    expect(naUtil!.utilizationPercent).toBeUndefined();
+    expect(naUtil!.displaySummary).toBe("NVIDIA GeForce RTX 3080 Ti · 8.2 / 12.0 GB VRAM");
+  });
+});
+
+describe("LocalComputeTelemetry service", () => {
+  it.effect(
+    "aggregates Unified RAM, Ollama /api/ps, live tok/s, JEV routing, model switching, and model unload",
+    () =>
+      Effect.gen(function* () {
+        clearRecentDecodeSpeeds();
+        const unloadBodies: Array<Record<string, unknown>> = [];
+        let loaded = true;
+
+        const ollamaStub = yield* Effect.acquireRelease(
+          Effect.promise(
+            () =>
+              new Promise<{ readonly port: number; readonly close: () => void }>((resolve) => {
+                const srv = NodeHttp.createServer((req, res) => {
+                  let body = "";
+                  req.on("data", (chunk) => {
+                    body += String(chunk);
+                  });
+                  req.on("end", () => {
+                    if (req.method === "GET" && req.url === "/api/ps") {
+                      res.writeHead(200, { "content-type": "application/json" });
+                      res.end(
+                        JSON.stringify({
+                          models: loaded
+                            ? [
+                                {
+                                  name: "qwen3-coder:30b",
+                                  size: 18_500_000_000,
+                                  size_vram: 18_500_000_000,
+                                  expires_at: "2026-12-11T16:00:00Z",
+                                },
+                              ]
+                            : [],
+                        }),
+                      );
+                      return;
+                    }
+                    if (req.method === "POST" && req.url === "/api/generate") {
+                      const parsed = JSON.parse(body) as Record<string, unknown>;
+                      unloadBodies.push(parsed);
+                      if (parsed.keep_alive === 0) loaded = false;
+                      res.writeHead(200, { "content-type": "application/json" });
+                      res.end(JSON.stringify({ done: true, done_reason: "unload" }));
+                      return;
+                    }
+                    res.writeHead(404).end();
+                  });
+                });
+                srv.listen(0, "127.0.0.1", () => {
+                  const addr = srv.address();
+                  if (addr === null || typeof addr === "string") throw new Error("no port");
+                  resolve({
+                    port: addr.port,
+                    close: () => {
+                      srv.closeAllConnections();
+                      srv.close();
+                    },
+                  });
+                });
+              }),
+          ),
+          (srv) => Effect.sync(srv.close),
+        );
+
+        const baseUrl = `http://127.0.0.1:${ollamaStub.port}/v1`;
+        const snapshots: ReadonlyArray<InferenceServerSnapshot> = [
+          {
+            id: ollamaId,
+            displayName: "Local Ollama",
+            baseUrl,
+            enabled: true,
+            status: "ready",
+            checkedAt: "2026-12-11T15:10:00.000Z",
+            engine: "Ollama",
+            onThisComputer: true,
+            models: [
+              { id: "qwen3:8b", sizeBytes: 5_200_000_000, quantization: "Q4_K_M" },
+              { id: "qwen3-coder:30b", sizeBytes: 18_500_000_000, quantization: "Q4_K_M" },
+            ],
+          },
+        ];
+
+        recordRecentDecodeSpeed({
+          serverId: ollamaId,
+          model: "qwen3-coder:30b",
+          completionTokens: 256,
+          decodeMs: 4_000,
+        });
+
+        const telemetryLayer = Layer.effect(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          LocalComputeTelemetry.makeWith({
+            totalMemory: () => 128 * GIB,
+            freeMemory: () => 80 * GIB,
+            arch: () => "arm64",
+            nowIso: () => "2026-12-11T15:15:40.000Z",
+          }),
+        ).pipe(
+          Layer.provide([
+            FetchHttpClient.layer,
+            TaskModelRouter.layer,
+            Settings.layerTest({
+              inferenceServers: {
+                [ollamaId]: { baseUrl, apiKey: "", enabled: true },
+              },
+            }),
+            Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+              current: Effect.succeed(snapshots),
+              unloadModel: (serverId, modelId) =>
+                Effect.flatMap(Effect.service(HttpClient.HttpClient), (httpClient) =>
+                  InferenceServerRegistry.unloadOllamaModel(
+                    httpClient,
+                    `http://127.0.0.1:${ollamaStub.port}`,
+                    "",
+                    serverId,
+                    modelId,
+                  ),
+                ).pipe(Effect.provide(FetchHttpClient.layer)),
+            }),
+            Layer.succeed(InferenceRequests.InferenceRequestLog, {
+              record: () => Effect.void,
+              summarize: () =>
+                Effect.succeed({
+                  window: "24h",
+                  generatedAt: "2026-12-11T15:15:40.000Z",
+                  rows: [],
+                }),
+              latestForThread: () => Effect.succeed(null),
+            }),
+            Layer.succeed(ComputerHardware.ComputerHardware, {
+              read: Effect.succeed({
+                totalMemoryBytes: 128 * GIB,
+                unifiedMemory: true,
+                chip: "Apple M3 Max",
+                gpus: [],
+              }),
+            }),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: (input) =>
+                Effect.succeed({
+                  code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                  signal: null,
+                  timedOut: false,
+                  stdout:
+                    input.command === "/usr/bin/vm_stat"
+                      ? SAMPLE_VM_STAT
+                      : "System-wide memory free percentage: 68%",
+                  stderr: "",
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                }),
+            }),
+          ]),
+        );
+
+        const program = Effect.gen(function* () {
+          const telemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
+
+          const snap = yield* telemetry.getSnapshot();
+          expect(decodeSnapshot(snap)).toEqual(snap);
+          expect(snap.engine).toBe("Apple Silicon · Ollama");
+          expect(snap.isLocal).toBe(true);
+          expect(snap.memory.platformKind).toBe("apple-silicon");
+          expect(snap.memory.acceleratorLabel).toBe("Apple Silicon (Metal)");
+          expect(snap.memory.totalGb).toBe(128);
+          expect(snap.memory.usedGb).toBeCloseTo(38.1, 1);
+          expect(snap.memory.pressure).toBe("normal");
+          expect(snap.loadedModels).toHaveLength(1);
+          expect(snap.loadedModels[0]?.modelId).toBe("qwen3-coder:30b");
+          expect(snap.tokensPerSecond).toBe(64);
+
+          // Route a coding task via JEV
+          const routed = yield* telemetry.routeTask({
+            prompt: "Refactor this TypeScript module and fix the diff",
+          });
+          expect(routed.receipt.decidedLane).toBe("code");
+          expect(routed.receipt.selectedModel).toBe("qwen3-coder:30b");
+          expect(routed.receipt.unifiedRamGb).toBeCloseTo(38.1, 1);
+
+          // Switch active model + assign quick lane
+          const switched = yield* telemetry.switchLocalModel({
+            serverId: ollamaId,
+            modelId: "qwen3:8b",
+            lane: "quick",
+          });
+          expect(switched.activeModel.modelId).toBe("qwen3:8b");
+          expect(switched.policy.laneModels.quick?.modelId).toBe("qwen3:8b");
+
+          // Unload model from Unified RAM
+          const unloaded = yield* telemetry.unloadModel({
+            serverId: ollamaId,
+            modelId: "qwen3-coder:30b",
+          });
+          expect(unloaded.unloaded).toBe(true);
+          expect(unloadBodies).toEqual([{ model: "qwen3-coder:30b", keep_alive: 0 }]);
+
+          const afterUnload = yield* telemetry.getSnapshot();
+          expect(afterUnload.loadedModels).toHaveLength(0);
+        });
+
+        yield* program.pipe(Effect.provide(telemetryLayer));
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "classifies Windows NVIDIA CUDA (RTX 3080 Ti) via nvidia-smi with 1500ms timeout and falls back gracefully when absent",
+    () =>
+      Effect.gen(function* () {
+        const seenCommands: Array<ProcessRunner.ProcessRunInput> = [];
+        let nvidiaAvailable = true;
+
+        const winSnapshots: ReadonlyArray<InferenceServerSnapshot> = [
+          {
+            id: ollamaId,
+            displayName: "Local Ollama",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            enabled: true,
+            status: "ready",
+            checkedAt: "2026-12-11T15:10:00.000Z",
+            engine: "Ollama",
+            onThisComputer: true,
+            models: [{ id: "qwen3:8b", sizeBytes: 5_200_000_000, quantization: "Q4_K_M" }],
+          },
+        ];
+
+        const makeWinLayer = () =>
+          Layer.effect(
+            LocalComputeTelemetry.LocalComputeTelemetry,
+            LocalComputeTelemetry.makeWith({
+              totalMemory: () => 32 * GIB,
+              freeMemory: () => 18 * GIB,
+              arch: () => "x64",
+              nowIso: () => "2026-12-11T15:15:40.000Z",
+            }),
+          ).pipe(
+            Layer.provide([
+              FetchHttpClient.layer,
+              TaskModelRouter.layer,
+              Settings.layerTest({ inferenceServers: {} }),
+              Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+                current: Effect.succeed(winSnapshots),
+              }),
+              Layer.succeed(InferenceRequests.InferenceRequestLog, {
+                record: () => Effect.void,
+                summarize: () =>
+                  Effect.succeed({
+                    window: "24h",
+                    generatedAt: "2026-12-11T15:15:40.000Z",
+                    rows: [],
+                  }),
+                latestForThread: () => Effect.succeed(null),
+              }),
+              Layer.succeed(ComputerHardware.ComputerHardware, {
+                read: Effect.succeed({
+                  totalMemoryBytes: 32 * GIB,
+                  unifiedMemory: false,
+                  gpus: [],
+                }),
+              }),
+              Layer.succeed(HostProcess.Platform, "win32"),
+              Layer.succeed(ProcessRunner.ProcessRunner, {
+                run: (input) => {
+                  seenCommands.push(input);
+                  if (!nvidiaAvailable) {
+                    return Effect.succeed({
+                      code: 1 as ProcessRunner.ProcessRunOutput["code"],
+                      signal: null,
+                      timedOut: false,
+                      stdout: "",
+                      stderr: "nvidia-smi not found",
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                      stdoutInvalidUtf8: false,
+                      stderrInvalidUtf8: false,
+                    });
+                  }
+                  return Effect.succeed({
+                    code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                    signal: null,
+                    timedOut: false,
+                    stdout: "NVIDIA GeForce RTX 3080 Ti, 6144, 12288, 42\n",
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  });
+                },
+              }),
+            ]),
+          );
+
+        const cudaSnap = yield* Effect.flatMap(LocalComputeTelemetry.LocalComputeTelemetry, (t) =>
+          t.getSnapshot(),
+        ).pipe(Effect.provide(makeWinLayer()));
+
+        expect(decodeSnapshot(cudaSnap)).toEqual(cudaSnap);
+        expect(cudaSnap.memory.platformKind).toBe("nvidia-cuda");
+        expect(cudaSnap.memory.acceleratorLabel).toBe("NVIDIA GeForce RTX 3080 Ti");
+        expect(cudaSnap.memory.memoryLabel).toBe("VRAM");
+        expect(cudaSnap.memory.vramUsedGb).toBe(6);
+        expect(cudaSnap.memory.vramTotalGb).toBe(12);
+        expect(cudaSnap.memory.gpuUtilizationPercent).toBe(42);
+        expect(cudaSnap.memory.unifiedMemory).toBe(false);
+        expect(cudaSnap.engine).toBe("NVIDIA GeForce RTX 3080 Ti · Ollama");
+        expect(seenCommands[0]?.command).toBe("nvidia-smi");
+        expect(seenCommands[0]?.timeout).toEqual(Duration.millis(1500));
+
+        nvidiaAvailable = false;
+        const cpuFallbackSnap = yield* Effect.flatMap(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          (t) => t.getSnapshot(),
+        ).pipe(Effect.provide(makeWinLayer()));
+
+        expect(decodeSnapshot(cpuFallbackSnap)).toEqual(cpuFallbackSnap);
+        expect(cpuFallbackSnap.memory.platformKind).toBe("cpu-only");
+        expect(cpuFallbackSnap.memory.acceleratorLabel).toBe("Windows (CPU)");
+        expect(cpuFallbackSnap.memory.totalGb).toBe(32);
+        expect(cpuFallbackSnap.memory.usedGb).toBe(14);
+        expect(cpuFallbackSnap.memory.vramTotalGb).toBeUndefined();
+      }),
+  );
+
+  it.effect("classifies Intel Mac (darwin + x64) with CPU label and cloud advisory", () =>
+    Effect.gen(function* () {
+      const intelLayer = Layer.effect(
+        LocalComputeTelemetry.LocalComputeTelemetry,
+        LocalComputeTelemetry.makeWith({
+          totalMemory: () => 32 * GIB,
+          freeMemory: () => 16 * GIB,
+          arch: () => "x64",
+          nowIso: () => "2026-12-11T15:15:40.000Z",
+          defaultLoopbackOllamaUrl: null,
+        }),
+      ).pipe(
+        Layer.provide([
+          FetchHttpClient.layer,
+          TaskModelRouter.layer,
+          Settings.layerTest({ inferenceServers: {} }),
+          Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+            current: Effect.succeed([]),
+          }),
+          Layer.succeed(InferenceRequests.InferenceRequestLog, {
+            record: () => Effect.void,
+            summarize: () =>
+              Effect.succeed({
+                window: "24h",
+                generatedAt: "2026-12-11T15:15:40.000Z",
+                rows: [],
+              }),
+            latestForThread: () => Effect.succeed(null),
+          }),
+          Layer.succeed(ComputerHardware.ComputerHardware, {
+            read: Effect.succeed({
+              totalMemoryBytes: 32 * GIB,
+              unifiedMemory: false,
+              chip: "Intel(R) Core(TM) i9-9980HK",
+              gpus: [],
+            }),
+          }),
+          Layer.succeed(HostProcess.Platform, "darwin"),
+          Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (input) =>
+              Effect.succeed({
+                code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                signal: null,
+                timedOut: false,
+                stdout:
+                  input.command === "/usr/bin/vm_stat"
+                    ? `Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages active:                             2097152.
+Pages wired down:                         1048576.
+Pages occupied by compressor:             1048576.`
+                    : "System-wide memory free percentage: 50%",
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              }),
+          }),
+        ]),
+      );
+
+      const intelSnap = yield* Effect.flatMap(LocalComputeTelemetry.LocalComputeTelemetry, (t) =>
+        t.getSnapshot(),
+      ).pipe(Effect.provide(intelLayer));
+
+      expect(decodeSnapshot(intelSnap)).toEqual(intelSnap);
+      expect(intelSnap.memory.platformKind).toBe("intel-mac");
+      expect(intelSnap.memory.acceleratorLabel).toBe("Intel Mac (CPU)");
+      expect(intelSnap.memory.unifiedMemory).toBe(false);
+      expect(intelSnap.memory.advisory).toBe(INTEL_MAC_COMPUTE_ADVISORY);
+      expect(intelSnap.engine).toBe("Intel Mac (CPU) · Cloud");
+    }),
+  );
+});
+
+const decodeBenchmarkResult = Schema.decodeUnknownSync(BenchmarkLocalModelsResult);
+
+describe("LocalComputeTelemetry benchmark & JEV lane auto-tuner", () => {
+  it("enforces strict credential-free loopback URLs (127.0.0.1, localhost, ::1)", () => {
+    expect(LocalComputeTelemetry.isStrictLoopbackBaseUrl("http://127.0.0.1:11434/v1")).toBe(true);
+    expect(LocalComputeTelemetry.isStrictLoopbackBaseUrl("http://localhost:11434/v1")).toBe(true);
+    expect(LocalComputeTelemetry.isStrictLoopbackBaseUrl("http://[::1]:11434/v1")).toBe(true);
+    expect(LocalComputeTelemetry.isStrictLoopbackBaseUrl("https://localhost:8443/v1")).toBe(true);
+
+    // Reject remote cloud APIs, LAN hosts, embedded credentials, query strings, and non-HTTP schemes
+    expect(LocalComputeTelemetry.isStrictLoopbackBaseUrl("https://api.openai.com/v1")).toBe(false);
+    expect(LocalComputeTelemetry.isStrictLoopbackBaseUrl("http://192.168.1.42:11434/v1")).toBe(
+      false,
+    );
+    expect(
+      LocalComputeTelemetry.isStrictLoopbackBaseUrl("http://user:pass@127.0.0.1:11434/v1"),
+    ).toBe(false);
+    expect(LocalComputeTelemetry.isStrictLoopbackBaseUrl("http://127.0.0.1:11434/v1?x=1")).toBe(
+      false,
+    );
+    expect(LocalComputeTelemetry.isStrictLoopbackBaseUrl("file:///etc/passwd")).toBe(false);
+    expect(LocalComputeTelemetry.isStrictLoopbackBaseUrl("not-a-url")).toBe(false);
+  });
+
+  it("computeRecommendedLaneModels assigns optimal quick, code, deep, and vision lanes", () => {
+    const recommended = LocalComputeTelemetry.computeRecommendedLaneModels([
+      {
+        serverId: ollamaId,
+        modelId: "qwen3:4b",
+        status: "ok",
+        ttftMs: 110,
+        tokensPerSecond: 115.4,
+        sizeBytes: 2.6 * GIB,
+        vision: false,
+      },
+      {
+        serverId: ollamaId,
+        modelId: "qwen3-coder:30b",
+        status: "ok",
+        ttftMs: 320,
+        tokensPerSecond: 54.2,
+        sizeBytes: 18.5 * GIB,
+        vision: false,
+      },
+      {
+        serverId: ollamaId,
+        modelId: "deepseek-r1:70b",
+        status: "ok",
+        ttftMs: 920,
+        tokensPerSecond: 19.8,
+        sizeBytes: 42 * GIB,
+        vision: false,
+      },
+      {
+        serverId: ollamaId,
+        modelId: "gemma4:26b",
+        status: "ok",
+        ttftMs: 410,
+        tokensPerSecond: 44.0,
+        sizeBytes: 16 * GIB,
+        vision: true,
+      },
+      {
+        serverId: ollamaId,
+        modelId: "broken-coder:14b",
+        status: "error",
+        ttftMs: null,
+        tokensPerSecond: null,
+        sizeBytes: 9 * GIB,
+      },
+      {
+        serverId: InferenceServerId.make("cloud"),
+        modelId: "gpt-4o",
+        status: "skipped",
+        ttftMs: null,
+        tokensPerSecond: null,
+      },
+    ]);
+
+    expect(recommended.quick).toEqual({ serverId: ollamaId, modelId: "qwen3:4b" });
+    expect(recommended.code).toEqual({ serverId: ollamaId, modelId: "qwen3-coder:30b" });
+    expect(recommended.deep).toEqual({ serverId: ollamaId, modelId: "deepseek-r1:70b" });
+    expect(recommended.vision).toEqual({ serverId: ollamaId, modelId: "gemma4:26b" });
+
+    // Vision lane stays unassigned when no vision-capable model succeeded; recognizes devstral/llava patterns
+    const noVision = LocalComputeTelemetry.computeRecommendedLaneModels([
+      {
+        serverId: ollamaId,
+        modelId: "devstral:24b",
+        status: "ok",
+        ttftMs: 280,
+        tokensPerSecond: 48,
+        sizeBytes: 14 * GIB,
+        vision: false,
+      },
+      {
+        serverId: ollamaId,
+        modelId: "llama3.2:3b",
+        status: "ok",
+        ttftMs: 90,
+        tokensPerSecond: 130,
+        sizeBytes: 2 * GIB,
+        vision: false,
+      },
+    ]);
+    expect(noVision.quick?.modelId).toBe("llama3.2:3b");
+    expect(noVision.code?.modelId).toBe("devstral:24b");
+    expect(noVision.deep?.modelId).toBe("devstral:24b");
+    expect(noVision.vision).toBeUndefined();
+
+    // Name-based vision detection (vl / llava) when explicit vision flag is absent
+    const inferredVision = LocalComputeTelemetry.computeRecommendedLaneModels([
+      {
+        serverId: ollamaId,
+        modelId: "qwen2.5-vl:7b",
+        status: "ok",
+        ttftMs: 180,
+        tokensPerSecond: 72,
+        sizeBytes: 5 * GIB,
+      },
+    ]);
+    expect(inferredVision.vision?.modelId).toBe("qwen2.5-vl:7b");
+
+    // Empty when all entries failed/skipped
+    expect(
+      LocalComputeTelemetry.computeRecommendedLaneModels([
+        {
+          serverId: ollamaId,
+          modelId: "qwen3:8b",
+          status: "skipped",
+          ttftMs: null,
+          tokensPerSecond: null,
+        },
+      ]),
+    ).toEqual({});
+  });
+
+  it.effect(
+    "benchmarks loopback models sequentially 1-at-a-time, measures TTFT + tok/s, skips remote servers ($0), guarantees Effect.ensuring unload on error, and supports autoApplyLanes",
+    () =>
+      Effect.gen(function* () {
+        const events: Array<string> = [];
+        const seenBodies: Array<Record<string, unknown>> = [];
+        const seenAuthHeaders: Array<string | undefined> = [];
+        let activeInFlight = 0;
+        let maxInFlight = 0;
+
+        const stub = yield* Effect.acquireRelease(
+          Effect.promise(
+            () =>
+              new Promise<{ readonly port: number; readonly close: () => void }>((resolve) => {
+                const srv = NodeHttp.createServer((req, res) => {
+                  let rawBody = "";
+                  req.on("data", (chunk) => {
+                    rawBody += String(chunk);
+                  });
+                  req.on("end", () => {
+                    if (req.method === "POST" && req.url === "/v1/chat/completions") {
+                      const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+                      const model = String(parsed.model ?? "");
+                      seenBodies.push(parsed);
+                      seenAuthHeaders.push(req.headers.authorization);
+                      activeInFlight += 1;
+                      maxInFlight = Math.max(maxInFlight, activeInFlight);
+                      events.push(`start:${model}`);
+
+                      if (model === "broken-model:7b") {
+                        // @effect-diagnostics-next-line globalTimers:off -- Node http.createServer mock callback outside Effect runtime
+                        setTimeout(() => {
+                          events.push(`end:${model}`);
+                          activeInFlight -= 1;
+                          res.writeHead(500, { "content-type": "application/json" });
+                          res.end(JSON.stringify({ error: "oom" }));
+                        }, 15);
+                        return;
+                      }
+
+                      if (model === "redirect-model:7b") {
+                        events.push(`end:${model}`);
+                        activeInFlight -= 1;
+                        res.writeHead(302, {
+                          location: "https://api.openai.com/v1/chat/completions",
+                        });
+                        res.end();
+                        return;
+                      }
+
+                      res.writeHead(200, {
+                        "content-type": "text/event-stream",
+                        "cache-control": "no-cache",
+                      });
+                      const firstDelay = model === "qwen3:4b" ? 15 : 35;
+                      const secondDelay = model === "qwen3:4b" ? 40 : 120;
+                      const tokenCount = model === "qwen3:4b" ? 40 : 32;
+
+                      // @effect-diagnostics-next-line globalTimers:off -- Node http.createServer mock callback outside Effect runtime
+                      setTimeout(() => {
+                        res.write(
+                          `data: ${JSON.stringify({ choices: [{ delta: { content: "export " } }] })}\n\n`,
+                        );
+                        // @effect-diagnostics-next-line globalTimers:off -- Node http.createServer mock callback outside Effect runtime
+                        setTimeout(() => {
+                          res.write(
+                            `data: ${JSON.stringify({ choices: [{ delta: { content: "function sumNumbers(xs: number[]) { return xs.reduce((a, b) => a + b, 0); }" } }] })}\n\n`,
+                          );
+                          res.write(
+                            `data: ${JSON.stringify({ choices: [], usage: { completion_tokens: tokenCount } })}\n\n`,
+                          );
+                          res.write("data: [DONE]\n\n");
+                          events.push(`end:${model}`);
+                          activeInFlight -= 1;
+                          res.end();
+                        }, secondDelay);
+                      }, firstDelay);
+                      return;
+                    }
+                    res.writeHead(404).end();
+                  });
+                });
+                srv.listen(0, "127.0.0.1", () => {
+                  const addr = srv.address();
+                  if (addr === null || typeof addr === "string") throw new Error("no port");
+                  resolve({
+                    port: addr.port,
+                    close: () => {
+                      srv.closeAllConnections();
+                      srv.close();
+                    },
+                  });
+                });
+              }),
+          ),
+          (srv) => Effect.sync(srv.close),
+        );
+
+        const localBaseUrl = `http://127.0.0.1:${stub.port}/v1`;
+        const remoteId = InferenceServerId.make("remote-cloud");
+        const credLoopbackId = InferenceServerId.make("cred-loopback");
+        const snapshots: ReadonlyArray<InferenceServerSnapshot> = [
+          {
+            id: remoteId,
+            displayName: "Remote Cloud API",
+            baseUrl: "https://api.openai.com/v1",
+            enabled: true,
+            status: "ready",
+            checkedAt: "2026-12-12T02:00:00.000Z",
+            engine: "Cloud",
+            models: [{ id: "gpt-4o", sizeBytes: 100 * GIB }],
+          },
+          {
+            id: credLoopbackId,
+            displayName: "Credentialed Loopback",
+            baseUrl: "http://user:pass@127.0.0.1:11434/v1",
+            enabled: true,
+            status: "ready",
+            checkedAt: "2026-12-12T02:00:00.000Z",
+            engine: "Ollama",
+            models: [{ id: "secret-model:7b", sizeBytes: 4 * GIB }],
+          },
+          {
+            id: ollamaId,
+            displayName: "Local Ollama",
+            baseUrl: localBaseUrl,
+            enabled: true,
+            status: "ready",
+            checkedAt: "2026-12-12T02:00:00.000Z",
+            engine: "Ollama",
+            onThisComputer: true,
+            models: [
+              { id: "qwen3:4b", sizeBytes: Math.round(2.6 * GIB) },
+              { id: "qwen3-coder:30b", sizeBytes: Math.round(18.5 * GIB) },
+              { id: "broken-model:7b", sizeBytes: Math.round(4.5 * GIB) },
+              { id: "redirect-model:7b", sizeBytes: Math.round(4.5 * GIB) },
+            ],
+          },
+        ];
+
+        const unloadedModels: Array<string> = [];
+
+        const telemetryLayer = Layer.effect(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          LocalComputeTelemetry.makeWith({
+            nowIso: () => "2026-12-12T02:15:00.000Z",
+            benchmarkTimeoutMs: 5_000,
+          }),
+        ).pipe(
+          Layer.provide([
+            FetchHttpClient.layer,
+            TaskModelRouter.layer,
+            Settings.layerTest({
+              inferenceServers: {
+                [ollamaId]: { baseUrl: localBaseUrl, apiKey: "", enabled: true },
+                [remoteId]: { baseUrl: "https://api.openai.com/v1", apiKey: "", enabled: true },
+                [credLoopbackId]: {
+                  baseUrl: "http://user:pass@127.0.0.1:11434/v1",
+                  apiKey: "",
+                  enabled: true,
+                },
+              },
+            }),
+            Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+              current: Effect.succeed(snapshots),
+              unloadModel: (serverId, modelId) =>
+                Effect.sync(() => {
+                  events.push(`unload:${modelId}`);
+                  unloadedModels.push(`${serverId}:${modelId}`);
+                  return {
+                    unloaded: true,
+                    serverId,
+                    modelId,
+                    message: "Unloaded",
+                  };
+                }),
+            }),
+            Layer.succeed(InferenceRequests.InferenceRequestLog, {
+              record: () => Effect.void,
+              summarize: () =>
+                Effect.succeed({
+                  window: "24h",
+                  generatedAt: "2026-12-12T02:15:00.000Z",
+                  rows: [],
+                }),
+              latestForThread: () => Effect.succeed(null),
+            }),
+            Layer.succeed(ComputerHardware.ComputerHardware, {
+              read: Effect.succeed({
+                totalMemoryBytes: 128 * GIB,
+                unifiedMemory: true,
+                chip: "Apple M3 Max",
+                gpus: [],
+              }),
+            }),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: () =>
+                Effect.succeed({
+                  code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                  signal: null,
+                  timedOut: false,
+                  stdout: "",
+                  stderr: "",
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                }),
+            }),
+          ]),
+        );
+
+        const program = Effect.gen(function* () {
+          const telemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
+
+          const result = yield* telemetry.benchmarkLocalModels({
+            maxModels: 6,
+            autoApplyLanes: true,
+          });
+          expect(decodeBenchmarkResult(result)).toEqual(result);
+          expect(result.costUsd).toBe(0);
+          expect(result.entries).toHaveLength(6);
+
+          // Strictly sequential 1-at-a-time execution
+          expect(maxInFlight).toBe(1);
+          expect(events).toEqual([
+            "start:qwen3:4b",
+            "end:qwen3:4b",
+            "unload:qwen3:4b",
+            "start:qwen3-coder:30b",
+            "end:qwen3-coder:30b",
+            "unload:qwen3-coder:30b",
+            "start:broken-model:7b",
+            "end:broken-model:7b",
+            "unload:broken-model:7b",
+            "start:redirect-model:7b",
+            "end:redirect-model:7b",
+            "unload:redirect-model:7b",
+          ]);
+
+          // Verify streaming payload options and credential-free requests
+          expect(seenBodies).toHaveLength(4);
+          for (const body of seenBodies) {
+            expect(body.stream).toBe(true);
+            expect(body.max_tokens).toBe(48);
+            expect(body.temperature).toBe(0);
+            expect(body.reasoning_effort).toBe("none");
+            expect(body.stream_options).toEqual({ include_usage: true });
+          }
+          expect(seenAuthHeaders.every((header) => header === undefined)).toBe(true);
+
+          // Check individual entries
+          const byModel = new Map(result.entries.map((entry) => [entry.modelId, entry]));
+          const quickEntry = byModel.get("qwen3:4b")!;
+          expect(quickEntry.status).toBe("ok");
+          expect(quickEntry.ttftMs).not.toBeNull();
+          expect(quickEntry.ttftMs!).toBeGreaterThan(0);
+          expect(quickEntry.tokensPerSecond).not.toBeNull();
+          expect(quickEntry.tokensPerSecond!).toBeGreaterThan(0);
+          expect(quickEntry.outputTokens).toBe(40);
+          expect(quickEntry.recommendedLane).toBe("quick");
+          expect(quickEntry.unloadedAfterRun).toBe(true);
+
+          const codeEntry = byModel.get("qwen3-coder:30b")!;
+          expect(codeEntry.status).toBe("ok");
+          expect(codeEntry.outputTokens).toBe(32);
+          expect(codeEntry.recommendedLane).toBe("code");
+          expect(codeEntry.unloadedAfterRun).toBe(true);
+
+          // Error & redirect models still unloaded cleanly via Effect.ensuring
+          const brokenEntry = byModel.get("broken-model:7b")!;
+          expect(brokenEntry.status).toBe("error");
+          expect(brokenEntry.error).toContain("500");
+          expect(brokenEntry.unloadedAfterRun).toBe(true);
+
+          const redirectEntry = byModel.get("redirect-model:7b")!;
+          expect(redirectEntry.status).toBe("error");
+          expect(redirectEntry.error).toContain("redirect");
+          expect(redirectEntry.unloadedAfterRun).toBe(true);
+
+          // Non-loopback and credentialed servers skipped cleanly with zero network traffic
+          const remoteEntry = byModel.get("gpt-4o")!;
+          expect(remoteEntry.status).toBe("skipped");
+          expect(remoteEntry.unloadedAfterRun).toBe(false);
+          expect(remoteEntry.error).toContain("loopback");
+
+          const credEntry = byModel.get("secret-model:7b")!;
+          expect(credEntry.status).toBe("skipped");
+          expect(credEntry.unloadedAfterRun).toBe(false);
+
+          // Only the 4 loopback models were unloaded (never remote servers)
+          expect(unloadedModels).toEqual([
+            "ollama:qwen3:4b",
+            "ollama:qwen3-coder:30b",
+            "ollama:broken-model:7b",
+            "ollama:redirect-model:7b",
+          ]);
+
+          // Recommended lanes & autoApplyLanes persistence
+          expect(result.recommendedLaneModels.quick).toEqual({
+            serverId: ollamaId,
+            modelId: "qwen3:4b",
+          });
+          expect(result.recommendedLaneModels.code).toEqual({
+            serverId: ollamaId,
+            modelId: "qwen3-coder:30b",
+          });
+          expect(result.appliedPolicy).toBeDefined();
+          expect(result.appliedPolicy?.enabled).toBe(true);
+          expect(result.appliedPolicy?.mode).toBe("auto-jev");
+          expect(result.appliedPolicy?.laneModels.quick?.modelId).toBe("qwen3:4b");
+          expect(result.appliedPolicy?.laneModels.code?.modelId).toBe("qwen3-coder:30b");
+
+          const persisted = yield* telemetry.getPolicy();
+          expect(persisted).toEqual(result.appliedPolicy);
+        });
+
+        yield* program.pipe(Effect.provide(telemetryLayer));
+      }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "enforces bounded timeout per model and still runs Effect.ensuring unload on timeout",
+    () =>
+      Effect.gen(function* () {
+        let unloadCalled = false;
+        const slowFetch: typeof fetch = (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+
+        const snapshots: ReadonlyArray<InferenceServerSnapshot> = [
+          {
+            id: ollamaId,
+            displayName: "Local Ollama",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            enabled: true,
+            status: "ready",
+            checkedAt: "2026-12-12T02:00:00.000Z",
+            engine: "Ollama",
+            models: [{ id: "stalled-model:70b", sizeBytes: 40 * GIB }],
+          },
+        ];
+
+        const layer = Layer.effect(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          LocalComputeTelemetry.makeWith({
+            nowIso: () => "2026-12-12T02:15:00.000Z",
+            fetchImpl: slowFetch,
+            benchmarkTimeoutMs: 40,
+          }),
+        ).pipe(
+          Layer.provide([
+            FetchHttpClient.layer,
+            TaskModelRouter.layer,
+            Settings.layerTest({
+              inferenceServers: {
+                [ollamaId]: { baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", enabled: true },
+              },
+            }),
+            Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+              current: Effect.succeed(snapshots),
+              unloadModel: (serverId, modelId) =>
+                Effect.sync(() => {
+                  unloadCalled = true;
+                  return { unloaded: true, serverId, modelId, message: "Unloaded" };
+                }),
+            }),
+            Layer.succeed(InferenceRequests.InferenceRequestLog, {
+              record: () => Effect.void,
+              summarize: () =>
+                Effect.succeed({
+                  window: "24h",
+                  generatedAt: "2026-12-12T02:15:00.000Z",
+                  rows: [],
+                }),
+              latestForThread: () => Effect.succeed(null),
+            }),
+            Layer.succeed(ComputerHardware.ComputerHardware, {
+              read: Effect.succeed({
+                totalMemoryBytes: 64 * GIB,
+                unifiedMemory: true,
+                gpus: [],
+              }),
+            }),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: () =>
+                Effect.succeed({
+                  code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                  signal: null,
+                  timedOut: false,
+                  stdout: "",
+                  stderr: "",
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                }),
+            }),
+          ]),
+        );
+
+        const result = yield* Effect.flatMap(LocalComputeTelemetry.LocalComputeTelemetry, (t) =>
+          t.benchmarkLocalModels({}),
+        ).pipe(Effect.provide(layer));
+
+        expect(unloadCalled).toBe(true);
+        expect(result.entries).toHaveLength(1);
+        expect(result.entries[0]?.status).toBe("error");
+        expect(result.entries[0]?.error).toContain("timed out");
+        expect(result.entries[0]?.unloadedAfterRun).toBe(true);
+        expect(result.recommendedLaneModels).toEqual({});
+        expect(result.appliedPolicy).toBeUndefined();
+      }),
+  );
+
+  it.effect(
+    "enforces RpcScopeAuthorization (orchestration:operate) for localCompute.benchmarkModels in WsWorkshopRpcGroup",
+    () =>
+      Effect.gen(function* () {
+        type WorkshopRpcTag = RpcGroup.Rpcs<typeof WsWorkshopRpcGroup>["_tag"];
+        const target = TASK_ROUTING_WS_METHODS.localComputeBenchmarkModels;
+        const group = WsWorkshopRpcGroup.omit(
+          ...[...WsWorkshopRpcGroup.requests.keys()].filter(
+            (tag): tag is Exclude<WorkshopRpcTag, typeof target> => tag !== target,
+          ),
+        );
+
+        let handled = 0;
+        const handler = group.toLayerHandler(target, () =>
+          Effect.sync(() => {
+            handled += 1;
+            return {
+              startedAt: "2026-12-12T02:00:00.000Z",
+              completedAt: "2026-12-12T02:00:01.000Z",
+              totalDurationMs: 1_000,
+              costUsd: 0 as const,
+              entries: [],
+              recommendedLaneModels: {},
+            };
+          }),
+        );
+
+        const readOnlyClient = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.mergeAll(handler, RpcAuthorization.layer([AuthOrchestrationReadScope])),
+          ),
+        );
+        const denied = yield* readOnlyClient[target]({}).pipe(Effect.flip);
+        expect(denied).toMatchObject({
+          _tag: "EnvironmentAuthorizationError",
+          requiredPermission: AuthOrchestrationOperateScope,
+        });
+        expect(handled).toBe(0);
+
+        const operateClient = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.mergeAll(handler, RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+          ),
+        );
+        const ok = yield* operateClient[target]({});
+        expect(ok.costUsd).toBe(0);
+        expect(handled).toBe(1);
+      }).pipe(Effect.scoped),
+  );
+
+  it("picks compact quick models over heavy fast-decoding MoE coders for the quick lane", () => {
+    const recommended = LocalComputeTelemetry.computeRecommendedLaneModels([
+      {
+        serverId: ollamaId,
+        modelId: "qwen3.5-9b-quick:q4km",
+        status: "ok",
+        ttftMs: 1_910,
+        tokensPerSecond: 85.7,
+        sizeBytes: Math.round(5.29 * GIB),
+      },
+      {
+        serverId: ollamaId,
+        modelId: "qwen3-coder:30b",
+        status: "ok",
+        ttftMs: 3_308,
+        tokensPerSecond: 150.6,
+        sizeBytes: Math.round(17.3 * GIB),
+      },
+      {
+        serverId: ollamaId,
+        modelId: "orcarouter/Qwen4-35B-A3B-abliterated:latest",
+        status: "ok",
+        ttftMs: 1_792,
+        tokensPerSecond: 87.9,
+        sizeBytes: Math.round(30.8 * GIB),
+      },
+    ]);
+
+    expect(recommended.quick?.modelId).toBe("qwen3.5-9b-quick:q4km");
+    expect(recommended.code?.modelId).toBe("qwen3-coder:30b");
+    expect(recommended.deep?.modelId).toBe("orcarouter/Qwen4-35B-A3B-abliterated:latest");
+  });
+
+  it.live(
+    "F-12: auto-discovers native loopback Ollama on fresh install (empty registry) and benchmarks + unloads cleanly in 1 click",
+    () =>
+      Effect.gen(function* () {
+        const unloadedModels: Array<string> = [];
+        const stub = yield* Effect.promise(
+          () =>
+            new Promise<{ readonly origin: string; readonly close: () => Promise<void> }>(
+              (resolve) => {
+                const server = NodeHttp.createServer((req, res) => {
+                  let rawBody = "";
+                  req.on("data", (chunk) => {
+                    rawBody += String(chunk);
+                  });
+                  req.on("end", () => {
+                    if (req.url === "/api/tags" && req.method === "GET") {
+                      res.writeHead(200, { "content-type": "application/json" });
+                      res.end(
+                        JSON.stringify({
+                          models: [
+                            {
+                              name: "qwen3:4b",
+                              size: Math.round(2.6 * GIB),
+                              details: { quantization_level: "Q4_K_M" },
+                            },
+                            {
+                              name: "qwen3-coder:30b",
+                              size: Math.round(18.5 * GIB),
+                              details: { quantization_level: "Q4_K_M" },
+                            },
+                          ],
+                        }),
+                      );
+                      return;
+                    }
+                    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+                      res.writeHead(200, {
+                        "content-type": "text/event-stream",
+                        "cache-control": "no-cache",
+                      });
+                      res.write(
+                        `data: ${JSON.stringify({ choices: [{ delta: { content: "export " } }] })}\n\n`,
+                      );
+                      res.write(
+                        `data: ${JSON.stringify({
+                          choices: [{ delta: { content: "const sum = () => 0;" } }],
+                          usage: { completion_tokens: 24 },
+                        })}\n\n`,
+                      );
+                      res.write("data: [DONE]\n\n");
+                      res.end();
+                      return;
+                    }
+                    if (req.url === "/api/generate" && req.method === "POST") {
+                      const parsed = JSON.parse(rawBody || "{}") as {
+                        model?: string;
+                        keep_alive?: number;
+                      };
+                      if (parsed.keep_alive === 0 && parsed.model) {
+                        unloadedModels.push(parsed.model);
+                      }
+                      res.writeHead(200, { "content-type": "application/json" });
+                      res.end(JSON.stringify({ done: true }));
+                      return;
+                    }
+                    res.writeHead(404);
+                    res.end();
+                  });
+                });
+                server.listen(0, "127.0.0.1", () => {
+                  const addr = server.address();
+                  if (addr === null || typeof addr === "string") throw new Error("no addr");
+                  resolve({
+                    origin: `http://127.0.0.1:${addr.port}`,
+                    close: () =>
+                      new Promise<void>((done) => {
+                        server.closeAllConnections();
+                        server.close(() => done());
+                      }),
+                  });
+                });
+              },
+            ),
+        );
+
+        try {
+          const layer = Layer.effect(
+            LocalComputeTelemetry.LocalComputeTelemetry,
+            LocalComputeTelemetry.makeWith({
+              nowIso: () => "2026-12-12T03:00:00.000Z",
+              benchmarkTimeoutMs: 5_000,
+              defaultLoopbackOllamaUrl: stub.origin,
+            }),
+          ).pipe(
+            Layer.provide([
+              FetchHttpClient.layer,
+              TaskModelRouter.layer,
+              Settings.layerTest({ inferenceServers: {} }),
+              // Fresh install: zero registered servers in InferenceServerRegistry!
+              Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+                current: Effect.succeed([]),
+                unloadModel: () => {
+                  throw new Error(
+                    "Should unload auto-discovered Ollama via loopback /api/generate",
+                  );
+                },
+              }),
+              Layer.succeed(InferenceRequests.InferenceRequestLog, {
+                record: () => Effect.void,
+                summarize: () =>
+                  Effect.succeed({
+                    window: "24h",
+                    generatedAt: "2026-12-12T03:00:00.000Z",
+                    rows: [],
+                  }),
+                latestForThread: () => Effect.succeed(null),
+              }),
+              Layer.succeed(ComputerHardware.ComputerHardware, {
+                read: Effect.succeed({
+                  totalMemoryBytes: 64 * GIB,
+                  unifiedMemory: true,
+                  chip: "Apple M3 Max",
+                  gpus: [],
+                }),
+              }),
+              Layer.succeed(HostProcess.Platform, "darwin"),
+              Layer.succeed(ProcessRunner.ProcessRunner, {
+                run: () =>
+                  Effect.succeed({
+                    code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                    signal: null,
+                    timedOut: false,
+                    stdout: "",
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  }),
+              }),
+            ]),
+          );
+
+          const result = yield* Effect.flatMap(LocalComputeTelemetry.LocalComputeTelemetry, (t) =>
+            t.benchmarkLocalModels({ autoApplyLanes: true }),
+          ).pipe(Effect.provide(layer));
+
+          expect(result.costUsd).toBe(0);
+          expect(result.entries).toHaveLength(2);
+          expect(result.entries.every((e) => e.status === "ok")).toBe(true);
+          expect(result.entries.every((e) => e.unloadedAfterRun === true)).toBe(true);
+          expect(unloadedModels).toEqual(["qwen3:4b", "qwen3-coder:30b"]);
+          expect(result.recommendedLaneModels.quick?.modelId).toBe("qwen3:4b");
+          expect(result.recommendedLaneModels.code?.modelId).toBe("qwen3-coder:30b");
+          expect(result.appliedPolicy?.laneModels.quick?.modelId).toBe("qwen3:4b");
+          expect(result.appliedPolicy?.laneModels.code?.modelId).toBe("qwen3-coder:30b");
+        } finally {
+          yield* Effect.promise(() => stub.close());
+        }
+      }),
+  );
+
+  it.effect(
+    "F-12/F-23: fresh-install loopback discovery strictly refuses non-loopback and IPv4-mapped IPv6 origins",
+    () =>
+      Effect.gen(function* () {
+        let called = false;
+        const rejectingFetch = (async () => {
+          called = true;
+          throw new Error("Should never probe non-loopback origin");
+        }) as typeof fetch;
+
+        const layer = Layer.effect(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          LocalComputeTelemetry.makeWith({
+            fetchImpl: rejectingFetch,
+            defaultLoopbackOllamaUrl: "http://[::ffff:169.254.169.254]:11434",
+          }),
+        ).pipe(
+          Layer.provide([
+            FetchHttpClient.layer,
+            TaskModelRouter.layer,
+            Settings.layerTest({ inferenceServers: {} }),
+            Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+              current: Effect.succeed([]),
+              unloadModel: (serverId, modelId) =>
+                Effect.succeed({ unloaded: false, serverId, modelId, message: "none" }),
+            }),
+            Layer.succeed(InferenceRequests.InferenceRequestLog, {
+              record: () => Effect.void,
+              summarize: () =>
+                Effect.succeed({
+                  window: "24h",
+                  generatedAt: "2026-12-12T03:00:00.000Z",
+                  rows: [],
+                }),
+              latestForThread: () => Effect.succeed(null),
+            }),
+            Layer.succeed(ComputerHardware.ComputerHardware, {
+              read: Effect.succeed({
+                totalMemoryBytes: 64 * GIB,
+                unifiedMemory: true,
+                gpus: [],
+              }),
+            }),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: () =>
+                Effect.succeed({
+                  code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                  signal: null,
+                  timedOut: false,
+                  stdout: "",
+                  stderr: "",
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                }),
+            }),
+          ]),
+        );
+
+        const result = yield* Effect.flatMap(LocalComputeTelemetry.LocalComputeTelemetry, (t) =>
+          t.benchmarkLocalModels({}),
+        ).pipe(Effect.provide(layer));
+
+        expect(called).toBe(false);
+        expect(result.entries).toEqual([]);
+        expect(result.costUsd).toBe(0);
+      }),
+  );
+});

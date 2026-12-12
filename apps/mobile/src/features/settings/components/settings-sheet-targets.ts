@@ -1,0 +1,25 @@
+export type SettingsSheetTarget =
+  | "SettingsEnvironments"
+  | "SettingsNotifications"
+  | "SettingsThreads"
+  | "SettingsAbout"
+  | "SettingsArchive"
+  | "SettingsAppearance"
+  | "SettingsOrganization"
+  | "SettingsProjectOverview"
+  | "SettingsEnvironmentNewThreads"
+  | "SettingsEnvironmentSourceControl"
+  | "SettingsEnvironmentAgentBehavior"
+  | "SettingsEnvironmentMaintenance"
+  | "SettingsEnvironmentLocalCompute"
+  | "SettingsProviderAccounts"
+  | "SettingsKeyboard"
+  | "SettingsMicrophone"
+  | "SettingsFollowUp"
+  | "SettingsScheduledTasks"
+  | "SettingsClientStorage"
+  | "SettingsDiagnostics"
+  | "SettingsOpenSourceLicenses"
+  | "SettingsUsage";
+
+export type SettingsLegalDocumentTarget = "SettingsLegal";

@@ -1,0 +1,1 @@
+ALTER TABLE "relay_environment_links" ADD COLUMN "last_seen_at" varchar(64);
