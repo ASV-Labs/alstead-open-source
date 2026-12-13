@@ -469,7 +469,6 @@ jobs:
         mobile_native_static_analysis,
       ]
     runs-on: ubuntu-latest
-    if: ${{ !github.event.repository.private }}
     timeout-minutes: 5
     steps:
       - name: Require every job to pass
