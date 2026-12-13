@@ -56,9 +56,9 @@ export type BuiltInDriversEnv =
 declare const __T3CODE_BUILD_ANTIGRAVITY__: boolean | undefined;
 
 /**
- * Antigravity is only in source runs and owner builds (T3CODE_BUILD_ANTIGRAVITY=1).
- * Google's terms treat third-party access to Antigravity as a breach that can
- * suspend the user's Google account, so packaged builds leave it out.
+ * Antigravity is included in source runs and packaged builds by default (disabled
+ * in fresh user settings until opted in via Settings -> Providers). Set
+ * `T3CODE_BUILD_ANTIGRAVITY=0` at build time to strip it.
  */
 export const ANTIGRAVITY_INCLUDED: boolean =
   typeof __T3CODE_BUILD_ANTIGRAVITY__ === "undefined" ? true : __T3CODE_BUILD_ANTIGRAVITY__;

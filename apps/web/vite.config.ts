@@ -201,9 +201,10 @@ export default defineConfig(({ command }) => {
       "import.meta.env.VITE_HOSTED_APP_URL": JSON.stringify(configuredHostedAppUrl ?? ""),
       "import.meta.env.VITE_HOSTED_APP_CHANNEL": JSON.stringify(configuredHostedAppChannel),
       "import.meta.env.APP_VERSION": JSON.stringify(configuredAppVersion),
-      // Matches the server: Antigravity only in dev and owner builds.
+      // Matches the server: Antigravity is included by default (users enable or
+      // disable it at runtime in Settings -> Providers; T3CODE_BUILD_ANTIGRAVITY=0 strips it).
       "import.meta.env.VITE_INCLUDE_ANTIGRAVITY": JSON.stringify(
-        command === "serve" || repoEnv.T3CODE_BUILD_ANTIGRAVITY === "1",
+        command === "serve" || repoEnv.T3CODE_BUILD_ANTIGRAVITY !== "0",
       ),
     },
     resolve: {

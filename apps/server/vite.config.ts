@@ -135,10 +135,10 @@ export default mergeConfig(
         __T3CODE_BUILD_RELEASE_SIGNING_PUBLIC_KEY__: JSON.stringify(
           resolveRuntimeReleaseBuildConfig(repoEnv).signingPublicKey,
         ),
-        // Antigravity is left out of packaged builds: Google's terms treat
-        // third-party access as a breach that can suspend the user's account.
-        // An owner build opts in with T3CODE_BUILD_ANTIGRAVITY=1.
-        __T3CODE_BUILD_ANTIGRAVITY__: JSON.stringify(repoEnv.T3CODE_BUILD_ANTIGRAVITY === "1"),
+        // Antigravity is included in packaged builds by default (disabled in fresh
+        // user settings until opted in via Settings -> Providers). Set
+        // T3CODE_BUILD_ANTIGRAVITY=0 to strip it at build time.
+        __T3CODE_BUILD_ANTIGRAVITY__: JSON.stringify(repoEnv.T3CODE_BUILD_ANTIGRAVITY !== "0"),
       },
     },
     test: {
