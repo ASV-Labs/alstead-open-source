@@ -28,6 +28,7 @@ vi.mock("react", async (importOriginal) => ({
   useState: (initial: unknown) => [typeof initial === "function" ? initial() : initial, () => {}],
   useRef: (current: unknown) => ({ current }),
   useEffect: () => {},
+  useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
   useEffectEvent: (callback: typeof state.run) => {
     state.run = callback;
     return callback;
@@ -169,6 +170,16 @@ vi.mock("~/components/ui/spinner", () => ({ Spinner: "Spinner" }));
 vi.mock("~/components/ui/textarea", () => ({ Textarea: "Textarea" }));
 vi.mock("~/components/ui/toggle", () => ({ toggleVariants: () => "" }));
 vi.mock("./AnimatedHeight", () => ({ AnimatedHeight: "AnimatedHeight" }));
+vi.mock("./SecurityScanDialog", () => ({ SecurityScanDialog: "SecurityScanDialog" }));
+vi.mock("~/lib/securityScanPrefs", () => ({
+  securityScanRunCommand: "security-scan:run",
+  useSecurityScanPreferences: () => ({
+    policy: "off",
+    includePatchline: false,
+    includeBuiltInDictionary: true,
+    customKeywords: [],
+  }),
+}));
 
 import GitActionsControl from "./GitActionsControl";
 

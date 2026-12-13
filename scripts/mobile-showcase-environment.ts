@@ -124,7 +124,7 @@ export const SHOWCASE_PROJECTS = [
     id: "alstead",
     title: "Alstead",
     directory: "alstead",
-    repositoryUrl: "https://github.com/ASV-Labs/alstead-workshop.git",
+    repositoryUrl: "https://github.com/ASV-Labs/alstead-open-source.git",
     favicon: PROJECT_FAVICONS.alstead,
   },
   {
@@ -312,7 +312,7 @@ async function seedT3CodeWorkspace(workspaceRoot: string): Promise<void> {
   );
   await initializeRepository({
     workspaceRoot,
-    repositoryUrl: "https://github.com/ASV-Labs/alstead-workshop.git",
+    repositoryUrl: "https://github.com/ASV-Labs/alstead-open-source.git",
     commitMessage: "Show connected environments",
   });
   await runGit(workspaceRoot, ["checkout", "-b", "feat/remote-command-center"]);

@@ -1,10 +1,10 @@
 {
   "name": "t3",
   "version": "1.3.2",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ASV-Labs/alstead-workshop",
+    "url": "https://github.com/ASV-Labs/alstead-open-source",
     "directory": "apps/server"
   },
   "bin": {

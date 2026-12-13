@@ -1,11 +1,14 @@
 import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput } from "./git.ts";
 import {
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
+  AuthTerminalOperateScope,
   type AuthEnvironmentScope,
 } from "./auth.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
@@ -24,7 +27,7 @@ export const MORNING_BRIEF_RPC_SCOPES = {
 
 /** Scopes for `securityScan.*` endpoints in `WsWorkshopRpcGroup`. */
 export const SECURITY_SCAN_RPC_SCOPES = {
-  [SECURITY_SCAN_WS_METHODS.securityScanRun]: AuthOrchestrationReadScope,
+  [SECURITY_SCAN_WS_METHODS.securityScanRun]: AuthFilesystemReadScope,
   [SECURITY_SCAN_WS_METHODS.securityScanUnstageAndIgnore]: AuthSourceControlWriteScope,
   [SECURITY_SCAN_WS_METHODS.securityScanAllowlistFinding]: AuthSourceControlWriteScope,
 } as const;
@@ -118,6 +121,22 @@ export function clientRpcRequiredScopes(
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)
       return [AuthSourceControlWriteScope, AuthOrchestrationOperateScope];
+  }
+  if (
+    method === WS_METHODS.scheduledTasksUpsert &&
+    input !== null &&
+    typeof input === "object" &&
+    "gateScript" in input &&
+    typeof (input as { readonly gateScript?: unknown }).gateScript === "string" &&
+    (input as { readonly gateScript: string }).gateScript.trim().length > 0
+  ) {
+    return [AuthOrchestrationOperateScope, AuthTerminalOperateScope];
+  }
+  if (
+    method === SECURITY_SCAN_WS_METHODS.securityScanUnstageAndIgnore ||
+    method === SECURITY_SCAN_WS_METHODS.securityScanAllowlistFinding
+  ) {
+    return [AuthSourceControlWriteScope, AuthFilesystemWriteScope];
   }
   if (Object.hasOwn(TASK_ROUTING_RPC_SCOPES, method)) {
     return [TASK_ROUTING_RPC_SCOPES[method as keyof typeof TASK_ROUTING_RPC_SCOPES]];

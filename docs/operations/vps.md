@@ -31,7 +31,7 @@ As `alstead`:
 
 1. Create a deploy key (`ssh-keygen -t ed25519 -f ~/.ssh/alstead_deploy`), add the public half to the repository as a read-only deploy key, and point `github.com` at it in `~/.ssh/config`.
 2. Install Vite+ (`curl -fsSL https://vite.plus | bash`), then run `vp env on` so `node` resolves to the repository's Node version.
-3. `git clone git@github.com:ASV-Labs/alstead-workshop.git ~/src/alstead-workshop`.
+3. `git clone git@github.com:ASV-Labs/alstead-open-source.git ~/src/alstead-workshop`.
 4. Build the web client and server and restart the service once the units below exist.
 
 The CLI wrapper, `~/.local/bin/alstead`:

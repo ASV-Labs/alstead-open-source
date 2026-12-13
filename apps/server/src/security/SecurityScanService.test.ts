@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import { PatchlineClient } from "./PatchlineClient.ts";
-import { makeSecurityScanService } from "./SecurityScanService.ts";
+import { isCwdWithinAllowedRoots, makeSecurityScanService } from "./SecurityScanService.ts";
 
 const tempDirs: string[] = [];
 
@@ -226,5 +226,48 @@ describe("SecurityScanService", () => {
         expect(scanAfterAllowlist.findings).toHaveLength(0);
         expect(scanAfterAllowlist.ignoredCount).toBe(2);
       }),
+  );
+
+  it.effect("defaults includePatchline to false for strict zero-egress scanning", () =>
+    Effect.gen(function* () {
+      const repo = yield* Effect.promise(() => makeTempGitRepo());
+      let fetchCalls = 0;
+      const service = makeSecurityScanService({
+        patchlineClient: new PatchlineClient({
+          baseUrl: "https://patchline.test/data",
+          fetchImpl: async () => {
+            fetchCalls += 1;
+            return new Response("{}", { status: 200 });
+          },
+        }),
+      });
+      const result = yield* service.run({ cwd: repo, scope: "changes" });
+      expect(result.patchline.enabled).toBe(false);
+      expect(result.patchline.source).toBe("disabled");
+      expect(fetchCalls).toBe(0);
+    }),
+  );
+
+  it.effect("confines security scan roots to registered projects and rejects escapes", () =>
+    Effect.gen(function* () {
+      const repo = yield* Effect.promise(() => makeTempGitRepo());
+      const outside = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "alstead-sec-outside-")),
+      );
+      tempDirs.push(outside);
+      const subDir = NodePath.join(repo, "packages", "web");
+      yield* Effect.promise(() => NodeFSP.mkdir(subDir, { recursive: true }));
+      const symlinkPath = NodePath.join(repo, "escape-link");
+      yield* Effect.promise(() => NodeFSP.symlink(outside, symlinkPath));
+
+      expect(yield* Effect.promise(() => isCwdWithinAllowedRoots(repo, [repo]))).toBe(true);
+      expect(yield* Effect.promise(() => isCwdWithinAllowedRoots(subDir, [repo]))).toBe(true);
+      expect(yield* Effect.promise(() => isCwdWithinAllowedRoots(outside, [repo]))).toBe(false);
+      expect(yield* Effect.promise(() => isCwdWithinAllowedRoots(`${repo}-sibling`, [repo]))).toBe(
+        false,
+      );
+      expect(yield* Effect.promise(() => isCwdWithinAllowedRoots(symlinkPath, [repo]))).toBe(false);
+      expect(yield* Effect.promise(() => isCwdWithinAllowedRoots("/etc", [repo]))).toBe(false);
+    }),
   );
 });

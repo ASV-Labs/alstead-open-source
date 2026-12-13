@@ -2,12 +2,14 @@ import {
   AuthEnvironmentMaintainScope,
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   DEFAULT_SERVER_SETTINGS,
   InferenceServerId,
   ProviderDriverKind,
   ProviderInstanceId,
+  SECURITY_SCAN_WS_METHODS,
   ThreadId,
   AuthOrchestrationOperateScope,
   ORCHESTRATION_V2_WS_METHODS,
@@ -20,6 +22,7 @@ import {
   AuthTerminalOperateScope,
   WS_METHODS,
   WsRpcGroup,
+  clientRpcRequiredScopes,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -584,3 +587,40 @@ it.effect("denies manual cleanup before the handler without settings permission"
     expect(handled).toBe(false);
   }).pipe(Effect.scoped),
 );
+
+describe("Security Scan & Scheduled Task gateScript RBAC hardening", () => {
+  it("requires filesystem:read for securityScan.run and both source-control:write + filesystem:write for remediations", () => {
+    expect(requiredScopeForRpcMethod(SECURITY_SCAN_WS_METHODS.securityScanRun)).toBe(
+      AuthFilesystemReadScope,
+    );
+    expect(clientRpcRequiredScopes(SECURITY_SCAN_WS_METHODS.securityScanRun, undefined)).toEqual([
+      AuthFilesystemReadScope,
+    ]);
+    expect(
+      clientRpcRequiredScopes(SECURITY_SCAN_WS_METHODS.securityScanUnstageAndIgnore, undefined),
+    ).toEqual([AuthSourceControlWriteScope, AuthFilesystemWriteScope]);
+    expect(
+      clientRpcRequiredScopes(SECURITY_SCAN_WS_METHODS.securityScanAllowlistFinding, undefined),
+    ).toEqual([AuthSourceControlWriteScope, AuthFilesystemWriteScope]);
+  });
+
+  it("requires terminal:operate in addition to orchestration:operate when scheduledTasks.upsert supplies a gateScript", () => {
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.scheduledTasksUpsert, {
+        name: "Daily digest",
+      }),
+    ).toEqual([AuthOrchestrationOperateScope]);
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.scheduledTasksUpsert, {
+        name: "Daily digest",
+        gateScript: "   ",
+      }),
+    ).toEqual([AuthOrchestrationOperateScope]);
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.scheduledTasksUpsert, {
+        name: "Gated digest",
+        gateScript: "git status --porcelain | grep -q .",
+      }),
+    ).toEqual([AuthOrchestrationOperateScope, AuthTerminalOperateScope]);
+  });
+});

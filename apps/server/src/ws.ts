@@ -97,6 +97,7 @@ import {
   type PullRequestRef,
   MORNING_BRIEF_WS_METHODS,
   SECURITY_SCAN_WS_METHODS,
+  SecurityScanError,
   TASK_ROUTING_WS_METHODS,
   WS_METHODS,
   WsCoreRpcGroup,
@@ -3155,7 +3156,37 @@ const layerWsWorkshopRpc = ServerWsWorkshopRpcGroup.toLayer(
     const localModels = yield* LocalModels.LocalModels;
     const morningBrief = yield* MorningBriefService.MorningBriefService;
     const securityScan = yield* SecurityScanService.SecurityScanService;
+    const projects = yield* ProjectStore.ProjectStoreV2;
+    const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const localComputeTelemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
+
+    const assertRegisteredScanCwd = (cwd: string) =>
+      Effect.gen(function* () {
+        const [projectShells, threadSnapshot] = yield* Effect.all([
+          projects.listShells().pipe(Effect.orElseSucceed(() => [])),
+          threadManagement.readShellSnapshot({ location: "active" }).pipe(
+            Effect.flatten,
+            Effect.orElseSucceed(() => null),
+          ),
+        ]);
+        const allowedRoots: string[] = [];
+        for (const project of projectShells) {
+          if (project.workspaceRoot) allowedRoots.push(project.workspaceRoot);
+        }
+        for (const thread of threadSnapshot?.threads ?? []) {
+          if (thread.worktreePath) allowedRoots.push(thread.worktreePath);
+        }
+        const allowed = yield* Effect.promise(() =>
+          SecurityScanService.isCwdWithinAllowedRoots(cwd, allowedRoots),
+        );
+        if (!allowed) {
+          return yield* new SecurityScanError({
+            code: "forbidden_cwd",
+            message: "Security scan target must be inside a registered project or active worktree.",
+          });
+        }
+      });
+
     return ServerWsWorkshopRpcGroup.of({
       [WS_METHODS.agentBoardSubscribe]: (_input) => agentBoard.subscribe(),
       [WS_METHODS.agentBoardMutate]: (input) => agentBoard.mutate(input),
@@ -3173,11 +3204,16 @@ const layerWsWorkshopRpc = ServerWsWorkshopRpcGroup.toLayer(
       [MORNING_BRIEF_WS_METHODS.morningBriefUpdatePolicy]: (input) =>
         morningBrief.updatePolicy(input),
       [MORNING_BRIEF_WS_METHODS.morningBriefDismiss]: (input) => morningBrief.dismiss(input),
-      [SECURITY_SCAN_WS_METHODS.securityScanRun]: (input) => securityScan.run(input),
+      [SECURITY_SCAN_WS_METHODS.securityScanRun]: (input) =>
+        assertRegisteredScanCwd(input.cwd).pipe(Effect.andThen(securityScan.run(input))),
       [SECURITY_SCAN_WS_METHODS.securityScanUnstageAndIgnore]: (input) =>
-        securityScan.unstageAndIgnore(input),
+        assertRegisteredScanCwd(input.cwd).pipe(
+          Effect.andThen(securityScan.unstageAndIgnore(input)),
+        ),
       [SECURITY_SCAN_WS_METHODS.securityScanAllowlistFinding]: (input) =>
-        securityScan.allowlistFinding(input),
+        assertRegisteredScanCwd(input.cwd).pipe(
+          Effect.andThen(securityScan.allowlistFinding(input)),
+        ),
       [TASK_ROUTING_WS_METHODS.localComputeBenchmarkModels]: (input) =>
         localComputeTelemetry.benchmarkLocalModels(input),
     });

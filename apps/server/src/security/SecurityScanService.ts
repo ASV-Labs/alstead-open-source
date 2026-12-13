@@ -103,6 +103,29 @@ async function isGitleaksInstalled(): Promise<boolean> {
   }
 }
 
+export async function isCwdWithinAllowedRoots(
+  cwd: string,
+  allowedRoots: ReadonlyArray<string>,
+): Promise<boolean> {
+  if (!cwd || cwd.includes("\0") || allowedRoots.length === 0) return false;
+  const resolvedTarget = await NodeFSP.realpath(NodePath.resolve(cwd)).catch(() =>
+    NodePath.resolve(cwd),
+  );
+  for (const root of allowedRoots) {
+    if (!root || root.includes("\0")) continue;
+    const resolvedRoot = await NodeFSP.realpath(NodePath.resolve(root)).catch(() =>
+      NodePath.resolve(root),
+    );
+    if (
+      resolvedTarget === resolvedRoot ||
+      resolvedTarget.startsWith(`${resolvedRoot}${NodePath.sep}`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function confineRelativePath(cwd: string, relPath: string): string | null {
   const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
   if (!normalized || normalized.includes("\0")) return null;
@@ -241,7 +264,7 @@ export function makeSecurityScanService(options?: {
           }
 
           const scope = input.scope ?? "changes";
-          const includePatchline = input.includePatchline ?? true;
+          const includePatchline = input.includePatchline ?? false;
           const includeBuiltInDictionary = input.includeBuiltInDictionary ?? true;
           const customKeywords = input.customKeywords ?? [];
 

@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [1.3.0] — 2026-12-11 (Alstead Workshop OSS Flagship)
 
-First public open-source flagship release of **Alstead Workshop** (`ASV-Labs/alstead-workshop`, MIT License), derived from **T3 Code** (`Copyright (c) 2026 T3 Tools Inc.`).
+First public open-source flagship release of **Alstead Workshop** (`ASV-Labs/alstead-open-source`, Apache-2.0 License), derived from **T3 Code** (`Copyright (c) 2026 T3 Tools Inc.`).
 
 ### Added
 

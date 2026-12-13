@@ -21,7 +21,7 @@ const STORAGE_KEY = "alstead:security-scan-prefs:v1";
 
 const DEFAULT_PREFS: SecurityScanPreferences = {
   policy: "block-high",
-  includePatchline: true,
+  includePatchline: false,
   includeBuiltInDictionary: true,
   customKeywords: [],
 };

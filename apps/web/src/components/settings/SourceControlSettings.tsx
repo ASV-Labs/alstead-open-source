@@ -798,8 +798,9 @@ function SecurityScanSettingsSection() {
               Patchline Security Desk advisories
             </div>
             <p className="text-xs text-muted-foreground">
-              Cross-check project dependencies against ASV Labs&apos; public Patchline advisory feed
-              and hardening checks (cached locally; gracefully offline when disconnected).
+              Opt-in (off by default for zero egress). Cross-checks project dependencies against ASV
+              Labs&apos; public read-only Patchline advisory feed and hardening checks without ever
+              sending source code or filenames outbound.
             </p>
           </div>
           <Switch

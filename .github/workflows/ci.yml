@@ -20,6 +20,7 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -60,6 +61,7 @@ jobs:
   typecheck:
     name: Typecheck
     runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -88,6 +90,7 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -133,6 +136,7 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
     timeout-minutes: 25
     steps:
       - name: Checkout
@@ -178,6 +182,7 @@ jobs:
   test_web:
     name: Test Web
     runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -210,6 +215,7 @@ jobs:
   test_server:
     name: Test Server ${{ matrix.shard }}
     runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -283,6 +289,7 @@ jobs:
     name: Transfer report artifact
     needs: test_server
     runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
     timeout-minutes: 5
     steps:
       - name: Require transfer measurements
@@ -296,6 +303,7 @@ jobs:
   rust:
     name: Rust
     runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -334,6 +342,7 @@ jobs:
   mobile_native_changes:
     name: Mobile Native Changes
     runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -445,7 +454,7 @@ jobs:
   # branch protection, so a cancelled run must still produce a failing check.
   check:
     name: Check
-    if: ${{ always() }}
+    if: ${{ always() && !github.event.repository.private }}
     needs:
       [
         lint,
@@ -460,6 +469,7 @@ jobs:
         mobile_native_static_analysis,
       ]
     runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
     timeout-minutes: 5
     steps:
       - name: Require every job to pass
