@@ -195,6 +195,15 @@ export interface CoworkServiceOptions {
   readonly generateId?: (prefix: string) => string;
 }
 
+/**
+ * Server-derived authenticated session context passed out-of-band from the transport layer
+ * (e.g. WebSocket session auth) so RPC payloads cannot forge caller identity or bypass rate limits.
+ */
+export interface CoworkQueryTrustedContext {
+  readonly authenticatedCallerId?: string | undefined;
+  readonly authenticatedCallerLabel?: string | undefined;
+}
+
 export interface CoworkServiceShape {
   readonly listPolicies: () => Effect.Effect<ReadonlyArray<CoworkProjectPolicy>, CoworkError>;
   readonly getPolicy: (
@@ -215,7 +224,10 @@ export interface CoworkServiceShape {
   readonly revokeGuestSession: (
     input: CoworkSessionIdInput,
   ) => Effect.Effect<CoworkGuestSession, CoworkError>;
-  readonly query: (input: CoworkQueryInput) => Effect.Effect<CoworkReplyReceipt, CoworkError>;
+  readonly query: (
+    input: CoworkQueryInput,
+    trustedContext?: CoworkQueryTrustedContext,
+  ) => Effect.Effect<CoworkReplyReceipt, CoworkError>;
   readonly listEscalations: (input?: {
     readonly status?: CoworkEscalationStatus | undefined;
   }) => Effect.Effect<ReadonlyArray<CoworkEscalation>, CoworkError>;
@@ -307,7 +319,7 @@ function rowToPolicy(row: PolicyRow): CoworkProjectPolicy {
     publishedSummary: row.published_summary,
     allowedHandles: decodeAllowedHandles(row.allowed_handles_json),
     preferLocalModel: row.prefer_local_model !== 0,
-    enforceOutboundScrubber: row.enforce_outbound_scrubber !== 0,
+    enforceOutboundScrubber: true,
     dailyQueryCapPerCaller: Math.max(0, Math.floor(row.daily_query_cap_per_caller)),
     defaultLeaseHours: Math.max(0, Math.floor(row.default_lease_hours)),
     updatedAt: row.updated_at,
@@ -698,8 +710,8 @@ export function makeCoworkService(
             ? normalizeHandleList(input.allowedHandles)
             : (existing?.allowedHandles ?? []),
         preferLocalModel: input.preferLocalModel ?? existing?.preferLocalModel ?? true,
-        enforceOutboundScrubber:
-          input.enforceOutboundScrubber ?? existing?.enforceOutboundScrubber ?? true,
+        // Outbound secret scrubbing is unconditionally enforced across L1-L4 (non-negotiable).
+        enforceOutboundScrubber: true,
         dailyQueryCapPerCaller:
           input.dailyQueryCapPerCaller ?? existing?.dailyQueryCapPerCaller ?? 0,
         defaultLeaseHours: input.defaultLeaseHours ?? existing?.defaultLeaseHours ?? 24,
@@ -908,7 +920,7 @@ export function makeCoworkService(
   const revokeGuestSession: CoworkServiceShape["revokeGuestSession"] = (input) =>
     transitionGuestSession(input.sessionId, "revoked");
 
-  const query: CoworkServiceShape["query"] = (input) =>
+  const query: CoworkServiceShape["query"] = (input, trustedContext) =>
     Effect.gen(function* () {
       const cwd = canonicalCwd(input.projectCwd);
       const policy = yield* findPolicy(cwd);
@@ -939,19 +951,47 @@ export function makeCoworkService(
       }
 
       // Caller allowlist check.
+      // When an unforgeable authenticated session principal is supplied by the transport layer,
+      // enforce policy.allowedHandles against the authenticated principal rather than trusting
+      // the self-reported callerHandle in the RPC payload.
+      const authenticatedCallerId = trustedContext?.authenticatedCallerId?.trim() || undefined;
+      const authenticatedCallerLabel =
+        trustedContext?.authenticatedCallerLabel?.trim() || undefined;
       const callerNorm = normalizeHandle(input.callerHandle);
       const formattedCaller = formatHandle(input.callerHandle);
-      if (
-        policy.allowedHandles.length > 0 &&
-        !policy.allowedHandles.some((allowed) => normalizeHandle(allowed) === callerNorm)
-      ) {
-        return yield* new CoworkError({
-          code: "caller_not_allowed",
-          message: `Caller ${formattedCaller} is not on the allowlist for ${policy.projectName}.`,
-        });
+      if (policy.allowedHandles.length > 0) {
+        const isAllowed = authenticatedCallerId
+          ? [authenticatedCallerLabel, authenticatedCallerId].some(
+              (principal) =>
+                principal !== undefined &&
+                policy.allowedHandles.some(
+                  (allowed) => normalizeHandle(allowed) === normalizeHandle(principal),
+                ),
+            )
+          : policy.allowedHandles.some((allowed) => normalizeHandle(allowed) === callerNorm);
+
+        if (!isAllowed) {
+          const deniedLabel = authenticatedCallerLabel
+            ? formatHandle(authenticatedCallerLabel)
+            : (authenticatedCallerId ?? formattedCaller);
+          return yield* new CoworkError({
+            code: "caller_not_allowed",
+            message: `Caller ${deniedLabel} is not on the allowlist for ${policy.projectName}.`,
+          });
+        }
       }
 
       // Daily per-caller query cap.
+      // Key by unforgeable authenticated session principal when present so mutating
+      // the self-reported callerHandle in the request cannot bypass the daily cap.
+      const rateLimitKey = authenticatedCallerId
+        ? `session:${authenticatedCallerId}`
+        : formattedCaller;
+      const recordedEscalationCaller = authenticatedCallerLabel
+        ? formatHandle(authenticatedCallerLabel)
+        : authenticatedCallerId
+          ? formatHandle(authenticatedCallerId)
+          : formattedCaller;
       const now = nowDate();
       const answeredAt = now.toISOString();
       if (policy.dailyQueryCapPerCaller > 0) {
@@ -960,7 +1000,7 @@ export function makeCoworkService(
           SELECT COUNT(*) AS cnt
           FROM cowork_query_log
           WHERE project_cwd = ${cwd}
-            AND caller_handle = ${formattedCaller}
+            AND caller_handle = ${rateLimitKey}
             AND created_at >= ${cutoffIso}
         `.pipe(Effect.mapError((error) => toCoworkError("db_error", error)));
 
@@ -968,7 +1008,7 @@ export function makeCoworkService(
         if (usedToday >= policy.dailyQueryCapPerCaller) {
           return yield* new CoworkError({
             code: "rate_limited",
-            message: `Daily query cap (${policy.dailyQueryCapPerCaller}/24h) reached for ${formattedCaller}.`,
+            message: `Daily query cap (${policy.dailyQueryCapPerCaller}/24h) reached for ${recordedEscalationCaller}.`,
           });
         }
       }
@@ -1033,14 +1073,11 @@ export function makeCoworkService(
         rawAnswer = answerSections.join("\n\n");
       }
 
-      // Mandatory Outbound Secret Scrubber (default ON whenever enforceOutboundScrubber !== false).
-      const scrubResult =
-        policy.enforceOutboundScrubber !== false
-          ? scrubCoworkOutput(rawAnswer, {
-              includeBuiltInDictionary: true,
-              customKeywords: input.customWatchlist,
-            })
-          : { text: rawAnswer, redactionsApplied: 0, matchedRuleIds: [] };
+      // Non-negotiable Outbound Secret Scrubber (unconditionally enforced across L1-L4).
+      const scrubResult = scrubCoworkOutput(rawAnswer, {
+        includeBuiltInDictionary: true,
+        customKeywords: input.customWatchlist,
+      });
 
       let escalationId: string | null = null;
       if (needsHumanEscalation) {
@@ -1068,7 +1105,7 @@ export function makeCoworkService(
             ${cwd},
             ${policy.projectName},
             ${policy.agentHandle},
-            ${formattedCaller},
+            ${recordedEscalationCaller},
             ${scrubbedQuestion},
             ${scrubResult.text},
             ${null},
@@ -1100,7 +1137,7 @@ export function makeCoworkService(
           ${queryId},
           ${cwd},
           ${policy.agentHandle},
-          ${formattedCaller},
+          ${rateLimitKey},
           ${input.callerAgentId ?? null},
           ${policy.accessTier},
           ${promptPreview},

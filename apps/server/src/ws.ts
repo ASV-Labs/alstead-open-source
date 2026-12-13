@@ -3152,104 +3152,113 @@ const layerWsRpc = (
  * `toLayer` over every RPC is more than the type checker will instantiate (see
  * `WsWorkshopRpcGroup`).
  */
-const layerWsWorkshopRpc = ServerWsWorkshopRpcGroup.toLayer(
-  Effect.gen(function* () {
-    const agentBoard = yield* AgentBoard.AgentBoardService;
-    const alsteadBoardSync = yield* AlsteadBoardSync.AlsteadBoardSync;
-    const localModels = yield* LocalModels.LocalModels;
-    const morningBrief = yield* MorningBriefService.MorningBriefService;
-    const securityScan = yield* SecurityScanService.SecurityScanService;
-    const cowork = yield* CoworkService.CoworkService;
-    const projects = yield* ProjectStore.ProjectStoreV2;
-    const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-    const localComputeTelemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
+const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
+  ServerWsWorkshopRpcGroup.toLayer(
+    Effect.gen(function* () {
+      const agentBoard = yield* AgentBoard.AgentBoardService;
+      const alsteadBoardSync = yield* AlsteadBoardSync.AlsteadBoardSync;
+      const localModels = yield* LocalModels.LocalModels;
+      const morningBrief = yield* MorningBriefService.MorningBriefService;
+      const securityScan = yield* SecurityScanService.SecurityScanService;
+      const cowork = yield* CoworkService.CoworkService;
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const localComputeTelemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
 
-    const assertRegisteredScanCwd = (cwd: string) =>
-      Effect.gen(function* () {
-        const [projectShells, threadSnapshot] = yield* Effect.all([
-          projects.listShells().pipe(Effect.orElseSucceed(() => [])),
-          threadManagement.readShellSnapshot({ location: "active" }).pipe(
-            Effect.flatten,
-            Effect.orElseSucceed(() => null),
-          ),
-        ]);
-        const allowedRoots: string[] = [];
-        for (const project of projectShells) {
-          if (project.workspaceRoot) allowedRoots.push(project.workspaceRoot);
-        }
-        for (const thread of threadSnapshot?.threads ?? []) {
-          if (thread.worktreePath) allowedRoots.push(thread.worktreePath);
-        }
-        const allowed = yield* Effect.promise(() =>
-          SecurityScanService.isCwdWithinAllowedRoots(cwd, allowedRoots),
-        );
-        if (!allowed) {
-          return yield* new SecurityScanError({
-            code: "forbidden_cwd",
-            message: "Security scan target must be inside a registered project or active worktree.",
-          });
-        }
-      });
-
-    const assertRegisteredCoworkCwd = (cwd: string) =>
-      assertRegisteredScanCwd(cwd).pipe(
-        Effect.mapError(
-          () =>
-            new CoworkError({
+      const assertRegisteredScanCwd = (cwd: string) =>
+        Effect.gen(function* () {
+          const [projectShells, threadSnapshot] = yield* Effect.all([
+            projects.listShells().pipe(Effect.orElseSucceed(() => [])),
+            threadManagement.readShellSnapshot({ location: "active" }).pipe(
+              Effect.flatten,
+              Effect.orElseSucceed(() => null),
+            ),
+          ]);
+          const allowedRoots: string[] = [];
+          for (const project of projectShells) {
+            if (project.workspaceRoot) allowedRoots.push(project.workspaceRoot);
+          }
+          for (const thread of threadSnapshot?.threads ?? []) {
+            if (thread.worktreePath) allowedRoots.push(thread.worktreePath);
+          }
+          const allowed = yield* Effect.promise(() =>
+            SecurityScanService.isCwdWithinAllowedRoots(cwd, allowedRoots),
+          );
+          if (!allowed) {
+            return yield* new SecurityScanError({
               code: "forbidden_cwd",
-              message: "Co-Work target must be inside a registered project or active worktree.",
-            }),
-        ),
-      );
+              message:
+                "Security scan target must be inside a registered project or active worktree.",
+            });
+          }
+        });
 
-    return ServerWsWorkshopRpcGroup.of({
-      [WS_METHODS.agentBoardSubscribe]: (_input) => agentBoard.subscribe(),
-      [WS_METHODS.agentBoardMutate]: (input) => agentBoard.mutate(input),
-      [WS_METHODS.alsteadBoardSyncStatus]: (_input) => alsteadBoardSync.status(),
-      [WS_METHODS.alsteadBoardSyncConfigure]: (input) => alsteadBoardSync.configure(input),
-      [WS_METHODS.alsteadBoardSyncClear]: (_input) => alsteadBoardSync.clear(),
-      [WS_METHODS.alsteadBoardSyncDecide]: (input) => alsteadBoardSync.decide(input),
-      [WS_METHODS.localModelsScan]: (_input) => localModels.scan,
-      [WS_METHODS.localModelsPull]: (input) => localModels.pull(input.tag),
-      [WS_METHODS.localModelsPullStatus]: (_input) => localModels.pullStatus,
-      [WS_METHODS.localModelsCheck]: (input) => localModels.check(input.tag),
-      [MORNING_BRIEF_WS_METHODS.morningBriefGetLatest]: (_input) => morningBrief.getLatest(),
-      [MORNING_BRIEF_WS_METHODS.morningBriefGenerateNow]: (input) =>
-        morningBrief.generateNow(input),
-      [MORNING_BRIEF_WS_METHODS.morningBriefUpdatePolicy]: (input) =>
-        morningBrief.updatePolicy(input),
-      [MORNING_BRIEF_WS_METHODS.morningBriefDismiss]: (input) => morningBrief.dismiss(input),
-      [SECURITY_SCAN_WS_METHODS.securityScanRun]: (input) =>
-        assertRegisteredScanCwd(input.cwd).pipe(Effect.andThen(securityScan.run(input))),
-      [SECURITY_SCAN_WS_METHODS.securityScanUnstageAndIgnore]: (input) =>
-        assertRegisteredScanCwd(input.cwd).pipe(
-          Effect.andThen(securityScan.unstageAndIgnore(input)),
-        ),
-      [SECURITY_SCAN_WS_METHODS.securityScanAllowlistFinding]: (input) =>
-        assertRegisteredScanCwd(input.cwd).pipe(
-          Effect.andThen(securityScan.allowlistFinding(input)),
-        ),
-      [COWORK_WS_METHODS.coworkListPolicies]: (_input) => cowork.listPolicies(),
-      [COWORK_WS_METHODS.coworkUpsertPolicy]: (input) =>
-        assertRegisteredCoworkCwd(input.projectCwd).pipe(
-          Effect.andThen(cowork.upsertPolicy(input)),
-        ),
-      [COWORK_WS_METHODS.coworkListGuestSessions]: (input) => cowork.listGuestSessions(input),
-      [COWORK_WS_METHODS.coworkCreateGuestSession]: (input) =>
-        assertRegisteredCoworkCwd(input.projectCwd).pipe(
-          Effect.andThen(cowork.createGuestSession(input)),
-        ),
-      [COWORK_WS_METHODS.coworkFreezeGuestSession]: (input) => cowork.freezeGuestSession(input),
-      [COWORK_WS_METHODS.coworkRevokeGuestSession]: (input) => cowork.revokeGuestSession(input),
-      [COWORK_WS_METHODS.coworkQuery]: (input) =>
-        assertRegisteredCoworkCwd(input.projectCwd).pipe(Effect.andThen(cowork.query(input))),
-      [COWORK_WS_METHODS.coworkListEscalations]: (input) => cowork.listEscalations(input),
-      [COWORK_WS_METHODS.coworkResolveEscalation]: (input) => cowork.resolveEscalation(input),
-      [TASK_ROUTING_WS_METHODS.localComputeBenchmarkModels]: (input) =>
-        localComputeTelemetry.benchmarkLocalModels(input),
-    });
-  }),
-);
+      const assertRegisteredCoworkCwd = (cwd: string) =>
+        assertRegisteredScanCwd(cwd).pipe(
+          Effect.mapError(
+            () =>
+              new CoworkError({
+                code: "forbidden_cwd",
+                message: "Co-Work target must be inside a registered project or active worktree.",
+              }),
+          ),
+        );
+
+      return ServerWsWorkshopRpcGroup.of({
+        [WS_METHODS.agentBoardSubscribe]: (_input) => agentBoard.subscribe(),
+        [WS_METHODS.agentBoardMutate]: (input) => agentBoard.mutate(input),
+        [WS_METHODS.alsteadBoardSyncStatus]: (_input) => alsteadBoardSync.status(),
+        [WS_METHODS.alsteadBoardSyncConfigure]: (input) => alsteadBoardSync.configure(input),
+        [WS_METHODS.alsteadBoardSyncClear]: (_input) => alsteadBoardSync.clear(),
+        [WS_METHODS.alsteadBoardSyncDecide]: (input) => alsteadBoardSync.decide(input),
+        [WS_METHODS.localModelsScan]: (_input) => localModels.scan,
+        [WS_METHODS.localModelsPull]: (input) => localModels.pull(input.tag),
+        [WS_METHODS.localModelsPullStatus]: (_input) => localModels.pullStatus,
+        [WS_METHODS.localModelsCheck]: (input) => localModels.check(input.tag),
+        [MORNING_BRIEF_WS_METHODS.morningBriefGetLatest]: (_input) => morningBrief.getLatest(),
+        [MORNING_BRIEF_WS_METHODS.morningBriefGenerateNow]: (input) =>
+          morningBrief.generateNow(input),
+        [MORNING_BRIEF_WS_METHODS.morningBriefUpdatePolicy]: (input) =>
+          morningBrief.updatePolicy(input),
+        [MORNING_BRIEF_WS_METHODS.morningBriefDismiss]: (input) => morningBrief.dismiss(input),
+        [SECURITY_SCAN_WS_METHODS.securityScanRun]: (input) =>
+          assertRegisteredScanCwd(input.cwd).pipe(Effect.andThen(securityScan.run(input))),
+        [SECURITY_SCAN_WS_METHODS.securityScanUnstageAndIgnore]: (input) =>
+          assertRegisteredScanCwd(input.cwd).pipe(
+            Effect.andThen(securityScan.unstageAndIgnore(input)),
+          ),
+        [SECURITY_SCAN_WS_METHODS.securityScanAllowlistFinding]: (input) =>
+          assertRegisteredScanCwd(input.cwd).pipe(
+            Effect.andThen(securityScan.allowlistFinding(input)),
+          ),
+        [COWORK_WS_METHODS.coworkListPolicies]: (_input) => cowork.listPolicies(),
+        [COWORK_WS_METHODS.coworkUpsertPolicy]: (input) =>
+          assertRegisteredCoworkCwd(input.projectCwd).pipe(
+            Effect.andThen(cowork.upsertPolicy(input)),
+          ),
+        [COWORK_WS_METHODS.coworkListGuestSessions]: (input) => cowork.listGuestSessions(input),
+        [COWORK_WS_METHODS.coworkCreateGuestSession]: (input) =>
+          assertRegisteredCoworkCwd(input.projectCwd).pipe(
+            Effect.andThen(cowork.createGuestSession(input)),
+          ),
+        [COWORK_WS_METHODS.coworkFreezeGuestSession]: (input) => cowork.freezeGuestSession(input),
+        [COWORK_WS_METHODS.coworkRevokeGuestSession]: (input) => cowork.revokeGuestSession(input),
+        [COWORK_WS_METHODS.coworkQuery]: (input) =>
+          assertRegisteredCoworkCwd(input.projectCwd).pipe(
+            Effect.andThen(
+              cowork.query(input, {
+                authenticatedCallerId: session.sessionId,
+                ...(session.subject.trim() ? { authenticatedCallerLabel: session.subject } : {}),
+              }),
+            ),
+          ),
+        [COWORK_WS_METHODS.coworkListEscalations]: (input) => cowork.listEscalations(input),
+        [COWORK_WS_METHODS.coworkResolveEscalation]: (input) => cowork.resolveEscalation(input),
+        [TASK_ROUTING_WS_METHODS.localComputeBenchmarkModels]: (input) =>
+          localComputeTelemetry.benchmarkLocalModels(input),
+      });
+    }),
+  );
 
 const layerWsTaskRoutingRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
@@ -3376,7 +3385,7 @@ export const layer = Layer.unwrap(
           Effect.provide(
             Layer.mergeAll(
               layerWsRpc(session, clientOrigin, previewAutomationBroker, serverBrowser),
-              layerWsWorkshopRpc,
+              layerWsWorkshopRpc(session),
               layerWsTaskRoutingRpc(session, localComputeTelemetry),
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),

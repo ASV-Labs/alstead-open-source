@@ -22,8 +22,13 @@ import {
   injectMcpAppThemeBootstrap,
   MCP_APP_MAX_HTML_BYTES,
 } from "@t3tools/shared/mcpApp";
-import { ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts";
+import {
+  AuthOrchestrationReadScope,
+  AuthSessionId,
+  ORCHESTRATION_PROTOCOL_HEADER,
+} from "@t3tools/contracts";
 
+import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerConfig from "./config.ts";
 import * as CoworkService from "./cowork/CoworkService.ts";
 import { runMigrations } from "./persistence/Migrations.ts";
@@ -838,13 +843,31 @@ describe("downloadContentDisposition", () => {
 
 describe("A2A Agent Card route (GET /.well-known/agent-card.json)", () => {
   it.effect(
-    "returns 404 when no project is opted into L1-L4 and returns zero-path/zero-secret A2A JSON when opted in",
+    "returns 401 when unauthenticated, 404 when authenticated with only L0 projects, and sanitized 200 JSON when opted into L1-L4",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const cowork = CoworkService.makeCoworkService(sql);
 
-        // Save an L0 (Off) project — MUST still return 404 (strict zero-leak default)
+        const testAuthLayer = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          authenticateHttpRequest: (request) => {
+            const authHeader = request.headers["authorization"];
+            if (!authHeader) {
+              return Effect.fail(new EnvironmentAuth.ServerAuthMissingCredentialError({}));
+            }
+            if (authHeader !== "Bearer test-agent-card-token") {
+              return Effect.fail(new EnvironmentAuth.ServerAuthInvalidCredentialError({}));
+            }
+            return Effect.succeed({
+              sessionId: AuthSessionId.make("sess_agent_card_test"),
+              subject: "test-user",
+              method: "bearer-access-token" as const,
+              scopes: [AuthOrchestrationReadScope],
+            });
+          },
+        });
+
+        // Save an L0 (Off) project — MUST still return 404 when authenticated (strict zero-leak default)
         yield* cowork.upsertPolicy({
           projectCwd: "/Users/private/secret-project",
           projectName: "PrivateRepo",
@@ -856,12 +879,29 @@ describe("A2A Agent Card route (GET /.well-known/agent-card.json)", () => {
         const services = yield* Layer.build(
           HttpRouter.serve(ServerHttp.layerAgentCardRoute, { disableListenLog: true }).pipe(
             Layer.provide(Layer.succeed(CoworkService.CoworkService, cowork)),
+            Layer.provide(testAuthLayer),
             Layer.provideMerge(NodeHttpServer.layerTest),
           ),
         );
         const client = Context.get(services, HttpClient.HttpClient);
 
-        const res404 = yield* client.get("/.well-known/agent-card.json");
+        // Unauthenticated -> 401 Unauthorized (zero unauthenticated disclosure)
+        const res401Missing = yield* client.get("/.well-known/agent-card.json");
+        expect(res401Missing.status).toBe(401);
+
+        const res401Invalid = yield* client.execute(
+          HttpClientRequest.get("/.well-known/agent-card.json").pipe(
+            HttpClientRequest.setHeader("authorization", "Bearer wrong-token"),
+          ),
+        );
+        expect(res401Invalid.status).toBe(401);
+
+        const authedRequest = HttpClientRequest.get("/.well-known/agent-card.json").pipe(
+          HttpClientRequest.setHeader("authorization", "Bearer test-agent-card-token"),
+        );
+
+        // Authenticated with all projects L0 -> 404
+        const res404 = yield* client.execute(authedRequest);
         expect(res404.status).toBe(404);
 
         // Opt one project into L2
@@ -874,7 +914,12 @@ describe("A2A Agent Card route (GET /.well-known/agent-card.json)", () => {
           allowedHandles: ["@alice"],
         });
 
-        const res200 = yield* client.get("/.well-known/agent-card.json");
+        // Still 401 when unauthenticated even after a project opts into L2
+        const res401AfterOptIn = yield* client.get("/.well-known/agent-card.json");
+        expect(res401AfterOptIn.status).toBe(401);
+
+        // Authenticated with L2 project -> 200 with sanitized A2A card
+        const res200 = yield* client.execute(authedRequest);
         expect(res200.status).toBe(200);
         const bodyText = yield* res200.text;
         expect(bodyText).not.toContain("/Users/private");

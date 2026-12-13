@@ -175,10 +175,11 @@ describe("CoworkSettingsSection", () => {
     );
   });
 
-  it("shows break-glass warning when Outbound Secret Scrubber is toggled off", async () => {
+  it("renders Outbound Secret Scrubber as locked Always On — Non-Negotiable with no toggle", async () => {
+    const upsertPolicy = vi.fn<CoworkSettingsRpcClient["upsertPolicy"]>(async () => samplePolicy);
     const rpcClient: CoworkSettingsRpcClient = {
       listPolicies: vi.fn(async () => [samplePolicy]),
-      upsertPolicy: vi.fn(async () => samplePolicy),
+      upsertPolicy,
       listGuestSessions: vi.fn(async () => []),
       freezeGuestSession: vi.fn(async () => sampleSession),
       revokeGuestSession: vi.fn(async () => ({ ...sampleSession, status: "revoked" as const })),
@@ -199,14 +200,24 @@ describe("CoworkSettingsSection", () => {
       await flushMicrotasks();
     });
 
+    expect(container.querySelector('[data-cowork-scrubber-toggle="true"]')).toBeNull();
     expect(container.querySelector('[data-cowork-scrubber-warning="true"]')).toBeNull();
-    const scrubberToggle = container.querySelector<HTMLElement>(
-      '[data-cowork-scrubber-toggle="true"]',
+    const lockedRow = container.querySelector('[data-cowork-scrubber-locked="true"]');
+    expect(lockedRow).not.toBeNull();
+    expect(lockedRow?.textContent).toContain("Always On — Non-Negotiable");
+
+    const saveButton = container.querySelector<HTMLButtonElement>(
+      '[data-cowork-save-policy="true"]',
     );
     await act(async () => {
-      scrubberToggle?.click();
+      saveButton?.click();
+      await flushMicrotasks();
     });
-    expect(container.querySelector('[data-cowork-scrubber-warning="true"]')).not.toBeNull();
+    expect(upsertPolicy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enforceOutboundScrubber: true,
+      }),
+    );
   });
 
   it("freezes and revokes active guest worktrees and resolves open escalations into Concierge memory", async () => {

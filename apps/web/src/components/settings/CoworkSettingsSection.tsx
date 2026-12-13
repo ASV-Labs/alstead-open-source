@@ -105,7 +105,6 @@ interface PolicyDraft {
   readonly publishedSummary: string;
   readonly allowedHandlesText: string;
   readonly preferLocalModel: boolean;
-  readonly enforceOutboundScrubber: boolean;
   readonly l4ConfirmText: string;
 }
 
@@ -143,7 +142,6 @@ function buildDraftFromPolicy(
       publishedSummary: "",
       allowedHandlesText: "",
       preferLocalModel: true,
-      enforceOutboundScrubber: true,
       l4ConfirmText: "",
     };
   }
@@ -153,7 +151,6 @@ function buildDraftFromPolicy(
     publishedSummary: policy.publishedSummary,
     allowedHandlesText: policy.allowedHandles.join(", "),
     preferLocalModel: policy.preferLocalModel,
-    enforceOutboundScrubber: policy.enforceOutboundScrubber,
     l4ConfirmText: policy.accessTier === "L4" ? L4_CONFIRMATION_PHRASE : "",
   };
 }
@@ -333,7 +330,6 @@ export function CoworkSettingsSection({
           publishedSummary: "",
           allowedHandlesText: "",
           preferLocalModel: true,
-          enforceOutboundScrubber: true,
           l4ConfirmText: "",
         },
   );
@@ -389,7 +385,7 @@ export function CoworkSettingsSection({
         publishedSummary: draft.publishedSummary,
         allowedHandles: parseAllowedHandles(draft.allowedHandlesText),
         preferLocalModel: draft.preferLocalModel,
-        enforceOutboundScrubber: draft.enforceOutboundScrubber,
+        enforceOutboundScrubber: true,
         ...(draft.accessTier === "L4" ? { confirmFullAccess: true } : {}),
       };
       const updated = await liveRpc.upsertPolicy(input);
@@ -718,44 +714,24 @@ export function CoworkSettingsSection({
                   />
                 </div>
 
-                {/* Outbound Secret Scrubber toggle with break-glass warning */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-                        <ShieldCheckIcon className="size-3.5 text-primary" aria-hidden />
-                        <span>Outbound Secret Scrubber</span>
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        Runs Alstead&apos;s deterministic secret &amp; confidential hygiene scrubber
-                        before any Co-Work reply leaves your machine.
-                      </p>
+                {/* Outbound Secret Scrubber (non-negotiable, always enforced) */}
+                <div
+                  data-cowork-scrubber-locked="true"
+                  className="flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                      <ShieldCheckIcon className="size-3.5 text-primary" aria-hidden />
+                      <span>Outbound Secret Scrubber</span>
                     </div>
-                    <Switch
-                      checked={draft.enforceOutboundScrubber}
-                      disabled={!canWritePolicy || savingPolicy}
-                      aria-label="Outbound Secret Scrubber"
-                      data-cowork-scrubber-toggle="true"
-                      onCheckedChange={(checked) =>
-                        setDraft((prev) => ({ ...prev, enforceOutboundScrubber: checked }))
-                      }
-                    />
+                    <p className="text-xs text-muted-foreground">
+                      Unconditionally runs Alstead&apos;s deterministic secret &amp; confidential
+                      hygiene scrubber before any Co-Work reply leaves your machine across L1–L4.
+                    </p>
                   </div>
-
-                  {!draft.enforceOutboundScrubber ? (
-                    <div
-                      role="alert"
-                      data-cowork-scrubber-warning="true"
-                      className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
-                    >
-                      <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-                      <span>
-                        Break-glass warning: Disabling the Outbound Secret Scrubber removes
-                        automatic redaction of API keys, private paths, and confidential watchlist
-                        terms from outbound Co-Work replies.
-                      </span>
-                    </div>
-                  ) : null}
+                  <Badge variant="success" size="sm">
+                    Always On — Non-Negotiable
+                  </Badge>
                 </div>
 
                 {/* Agent Handle & Allowed Handles */}

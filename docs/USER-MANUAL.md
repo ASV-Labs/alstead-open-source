@@ -85,7 +85,7 @@ When you open the Workshop web URL (`http://127.0.0.1:3773` by default) from a n
 
 Once paired, you land directly in your **Alstead Workshop** workspace:
 
-![Alstead Workshop main workspace](./images/07-morning-desk-brief.png)
+![Alstead Workshop frosted-glass appearance studio](./images/18-settings-appearance-scenes.png)
 
 Every control on this screen is organized into **4 clear zones**:
 
@@ -155,7 +155,7 @@ Instead of guessing which local model is fastest or which model should handle qu
 5. Inspect the results table and recommended `Quick`, `Code`, `Deep`, and `Vision` badges.
 6. Click **`Apply Optimal JEV Lanes`**.
 
-![Benchmarked local models with optimal JEV lanes applied](./images/09-settings-local-models-benchmarked.png)
+![Local models hardware detection and $0 local benchmark launcher](./images/08-settings-local-models-tuner.png)
 
 7. Confirm the green banner: **`Optimal JEV lanes applied (Auto-JEV routing active).`**
    - Your lane assignments are atomically persisted to `~/.alstead/workshop/userdata/task-routing-policy.json` (`0600` permissions) so they survive restarts.
@@ -165,7 +165,7 @@ Instead of guessing which local model is fastest or which model should handle qu
 
 Return to the main workspace (click **`← Back`** in the bottom-left sidebar).
 
-![Prefilled Quick Run composer with effort pills and Supervised approval mode](./images/06-composer-quickrun-deep.png)
+![Provider configuration and safety settings](./images/10-settings-providers.png)
 
 **Click-by-Click:**
 
@@ -227,7 +227,7 @@ Alstead never charges a token markup. Bring the subscriptions you already pay fo
 
 Start every morning with an instant, grounded briefing of your active projects — generated **100% locally at `$0.00` cloud spend**.
 
-![Morning Desk Brief card expanded with $0 Local synthesis and Nightly toggle](./images/07-morning-desk-brief.png)
+![Scheduled tasks and nightly local automation settings](./images/11-settings-scheduled-tasks.png)
 
 **Click-by-Click:**
 

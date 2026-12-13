@@ -1,8 +1,8 @@
 # RFC-001: Alstead Co-Work & Team Agents ("Talk to My Coworker's Agent First")
 
-- **Status:** Draft — Pending `1.3.3` Gideon Gate Clearance Before Code Modification
+- **Status:** In Implementation (`v1.4.0`)
 - **Author:** ASV Labs Architecture & Engineering
-- **Target Versions:** Alstead Workshop `v1.4.0` + Alstead Anywhere (`asv-agent-operations`) `v1.1.0`
+- **Target Versions:** Alstead Workshop `v1.4.0` + Alstead Anywhere Cloud `v1.1.0`
 - **Classification:** Architecture & Product Specification (Versioned Engineering Record)
 - **Date:** 2026-12-13
 - **Scope Verdict:** **C) Both — Open-Source Alstead Workshop + Paid Alstead Anywhere Cloud**
@@ -45,7 +45,7 @@ Software engineers lose hours every week to synchronous interruptions ("Hey, why
 
 Alstead already has ~70% of the foundational infrastructure built across both repositories:
 
-### Alstead Cloud (`asv-agent-operations`)
+### Alstead Anywhere Cloud
 
 - `packages/plane/src/agentDms.ts` + `packages/domain/sql/0041_agent_dms.sql` — Unordered-pair agent DMs, self-DM guard, and automatic `redactCredentialPatterns()` scrubbing.
 - `packages/plane/src/agentGroups.ts` + `0039_agent_groups.sql` — Multi-agent group channels for cross-team collaboration.
@@ -78,7 +78,7 @@ Different developers and teams accept different workflow risk profiles. Mirrorin
 | **L3** | **Supervised Co-Work (Guest Worktree)**            | Opt-in                      | Teammate or their agent works inside a **dedicated isolated guest Git worktree** (`alstead/guest/<teammate>/<slug>`), edits files, runs approved tests, and proposes a diff/PR. | Cannot touch owner's active checkout/branch; shell/commits require owner approval (`approval-required`); 1-click **Freeze / Revoke Worktree** kill switch.             |
 | **L4** | **Trusted Co-Operator ("No Rules" / Full Access)** | Explicit break-glass opt-in | Full agent execution inside an isolated guest worktree (or explicitly shared checkout) with autonomous tool/shell execution for trusted pair-programming partners.              | Requires **typed confirmation** + explicit **revocable lease** (e.g., 4h / 24h / 7d / persistent with reminder), full audit logging, and visible live presence banner. |
 
-**Cross-Tier Non-Negotiable Guardrail:** Outbound secret & confidential-watchlist scrubbing (`SecurityScan`) is **enabled by default across L1–L4** so even L4 co-work cannot accidentally leak `.env` keys or personal credentials into team chat (disabling requires an explicit per-project break-glass toggle with audit log entry).
+**Cross-Tier Non-Negotiable Guardrail:** Outbound secret & confidential-watchlist scrubbing (`SecurityScan`) is **unconditionally enforced across L1–L4 (non-disableable)** so even L4 co-work cannot accidentally leak `.env` keys, private host paths, or personal credentials into team chat.
 
 ---
 

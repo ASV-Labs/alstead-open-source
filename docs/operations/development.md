@@ -222,7 +222,7 @@ On the VPS, as a user with sudo, for version `<version>`:
 ```sh
 VERSION=<version>
 mkdir -p "/tmp/workshop-runtime-$VERSION" && cd "/tmp/workshop-runtime-$VERSION"
-gh release download "workshop-v$VERSION" --repo ASV-Labs/alstead-open-source \
+gh release download "workshop-v$VERSION" --repo ASV-Labs/alstead-workshop \
   --pattern "t3-$VERSION-*.tar.gz" --pattern SHA256SUMS --pattern SHA256SUMS.sig
 sha256sum -c SHA256SUMS
 sudo install -d -m 755 "/opt/alstead-workshop-runtime/v$VERSION"

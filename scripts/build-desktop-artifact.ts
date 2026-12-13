@@ -3843,7 +3843,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       "Alstead Workshop is a desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
     license: "MIT",
     // Required by the .deb control file.
-    homepage: "https://asaltyvet.com",
+    homepage: "https://alstead.asv-labs.com",
     author: "Alstead Workshop",
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(

@@ -491,4 +491,117 @@ describe("CoworkService (RFC-001)", () => {
       expect(loopResult.isError).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(makeSqliteLayer())),
   );
+
+  it.effect(
+    "blocks self-reported callerHandle spoofing against allowlist and enforces daily cap per authenticated session",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const service = CoworkService.makeCoworkService(sql);
+
+        yield* service.upsertPolicy({
+          projectCwd: "/tmp/auth-spoof-repo",
+          projectName: "AuthGuard",
+          agentHandle: "@authguard-concierge",
+          accessTier: "L1",
+          publishedSummary: "AuthGuard verifies signed WebSocket session principals.",
+          allowedHandles: ["@alice"],
+          dailyQueryCapPerCaller: 2,
+        });
+
+        // (a) Spoofing an allowlisted callerHandle ("@alice") from a non-allowlisted authenticated session MUST be rejected.
+        const spoofErr = yield* service
+          .query(
+            {
+              projectCwd: "/tmp/auth-spoof-repo",
+              callerHandle: "@alice",
+              prompt: "How does AuthGuard verify session principals?",
+            },
+            {
+              authenticatedCallerId: "sess_mallory_1",
+              authenticatedCallerLabel: "@mallory",
+            },
+          )
+          .pipe(Effect.flip);
+        expect(isCoworkError(spoofErr)).toBe(true);
+        expect(spoofErr.code).toBe("caller_not_allowed");
+
+        // An authenticated session whose principal is allowlisted succeeds.
+        const firstAllowed = yield* service.query(
+          {
+            projectCwd: "/tmp/auth-spoof-repo",
+            callerHandle: "@alice",
+            prompt: "How does AuthGuard verify session principals?",
+          },
+          {
+            authenticatedCallerId: "sess_alice_1",
+            authenticatedCallerLabel: "@alice",
+          },
+        );
+        expect(firstAllowed.needsHumanEscalation).toBe(false);
+
+        // (b) Changing self-reported callerHandle on the same authenticated session CANNOT bypass dailyQueryCapPerCaller.
+        const secondDifferentHandle = yield* service.query(
+          {
+            projectCwd: "/tmp/auth-spoof-repo",
+            callerHandle: "@bob-alias",
+            prompt: "How does AuthGuard verify session principals?",
+          },
+          {
+            authenticatedCallerId: "sess_alice_1",
+            authenticatedCallerLabel: "@alice",
+          },
+        );
+        expect(secondDifferentHandle.needsHumanEscalation).toBe(false);
+
+        const capExceededErr = yield* service
+          .query(
+            {
+              projectCwd: "/tmp/auth-spoof-repo",
+              callerHandle: "@charlie-alias",
+              prompt: "How does AuthGuard verify session principals?",
+            },
+            {
+              authenticatedCallerId: "sess_alice_1",
+              authenticatedCallerLabel: "@alice",
+            },
+          )
+          .pipe(Effect.flip);
+        expect(isCoworkError(capExceededErr)).toBe(true);
+        expect(capExceededErr.code).toBe("rate_limited");
+      }).pipe(Effect.provide(makeSqliteLayer())),
+  );
+
+  it.effect(
+    "unconditionally enforces Outbound Secret Scrubber even if upsertPolicy receives enforceOutboundScrubber=false",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const service = CoworkService.makeCoworkService(sql);
+
+        const fakeApiKey = ["sk", "ant", "api03", `${"Zx98".repeat(4)}${"Qw12".repeat(4)}`].join(
+          "-",
+        );
+        const saved = yield* service.upsertPolicy({
+          projectCwd: "/tmp/non-negotiable-scrubber",
+          projectName: "ScrubberVault",
+          agentHandle: "@vault-concierge",
+          accessTier: "L1",
+          publishedSummary: `Vault notes:\nANTHROPIC_API_KEY=${fakeApiKey}\nVault uses TLS 1.3.`,
+          enforceOutboundScrubber: false,
+        });
+
+        expect(saved.enforceOutboundScrubber).toBe(true);
+
+        const reply = yield* service.query({
+          projectCwd: "/tmp/non-negotiable-scrubber",
+          callerHandle: "@alice",
+          prompt: "Show vault notes and ANTHROPIC_API_KEY",
+        });
+
+        expect(reply.redactionsApplied).toBeGreaterThanOrEqual(1);
+        expect(reply.answer).not.toContain(fakeApiKey);
+        expect(reply.answer).toContain("[redacted-by-alstead-security]");
+      }).pipe(Effect.provide(makeSqliteLayer())),
+  );
 });

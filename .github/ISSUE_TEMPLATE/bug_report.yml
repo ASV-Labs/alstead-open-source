@@ -11,7 +11,7 @@ body:
         Use this form for broken behavior, regressions, crashes, or reliability problems in **Alstead Workshop**.
         Search existing issues first and keep the report focused on one problem.
 
-        **Reporting a security vulnerability?** Do **not** open a public issue — please use [GitHub Security Advisories](https://github.com/ASV-Labs/alstead-workshop/security/advisories/new) instead (see `.github/SECURITY.md`).
+        **Reporting a security vulnerability?** Do **not** open a public issue — please use [GitHub Security Advisories](https://github.com/ASV-Labs/alstead-open-source/security/advisories/new) instead (see `.github/SECURITY.md`).
 
   - type: checkboxes
     id: checks

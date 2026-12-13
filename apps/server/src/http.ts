@@ -798,6 +798,7 @@ export const layerAgentCardRoute = HttpRouter.add(
   "GET",
   AGENT_CARD_PATH,
   Effect.gen(function* () {
+    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
     const coworkOption = yield* Effect.serviceOption(CoworkService.CoworkService);
     if (Option.isNone(coworkOption)) {
       return HttpServerResponse.text("Not Found", { status: 404 });
@@ -816,7 +817,13 @@ export const layerAgentCardRoute = HttpRouter.add(
         "X-Content-Type-Options": "nosniff",
       },
     });
-  }),
+  }).pipe(
+    Effect.catchTags({
+      EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+      EnvironmentInternalError: HttpServerRespondable.toResponse,
+      EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+    }),
+  ),
 );
 
 // Read the installed build's manifest once. Unknown files use revalidation.

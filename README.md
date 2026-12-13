@@ -1,11 +1,11 @@
 # Alstead Open Source
 
-**The local-first autonomous AI coding workstation — open source (Apache 2.0), zero mandatory account, zero telemetry, zero-egress by default.**
+**The local-first autonomous AI coding workstation — open source (Apache 2.0), zero mandatory account, zero telemetry, and zero-egress on fresh installs.**
 
-Alstead Open Source (**Alstead Workshop**) runs local models and frontier coding agents directly on your hardware and lets you drive them from the macOS/Windows/Linux Electron desktop app, single-origin web app, foldable-ready mobile app, and Wear OS companion. Start locally in 5 seconds with no account required — optional network features (Patchline Security Desk advisories, Co-Work team agents `L0 Off` by default, self-hosted [`infra/relay`](./infra/relay/README.md), and **Alstead Anywhere**) are strictly opt-in.
+Alstead Open Source (**Alstead Workshop**) runs local models and frontier coding agents directly on your hardware and lets you drive them from the macOS/Windows/Linux Electron desktop app, single-origin web app, foldable-ready mobile app, and Wear OS companion. Start locally in 5 seconds with no account required — optional network features (Patchline Security Desk advisories, Co-Work team agents `L0 Off` by default, self-hosted [`infra/relay`](./infra/relay/README.md), and **Alstead Anywhere**) are opt-in on fresh installs (upgraders from `1.3.1`/`1.3.2` who saved Source Control preferences in `localStorage` can toggle Patchline off anytime in **Settings → Source Control**).
 
 <p align="center">
-  <img src="./docs/images/07-morning-desk-brief.png" alt="Alstead Workshop — Frosted-glass workspace with Morning Desk Brief, Quick Runs, Effort Presets, and Local Compute Bar" width="100%" />
+  <img src="./docs/images/18-settings-appearance-scenes.png" alt="Alstead Workshop — Frosted-Glass Theme & Background Scene Studio" width="100%" />
 </p>
 
 ---
@@ -33,8 +33,7 @@ Everything you need to install, customize, benchmark, and run Alstead locally or
 Stop burning frontier tokens on quick edits or waiting on a 35B model for a 1-line question. Workshop automatically routes turns across **`Quick` / `Code` / `Deep` / `Vision`** lanes with a transparent per-turn **`RoutingReceipt`**, a **6-Domain Stakes Guard** (keyword tripwire that escalates sensitive prompts to the `Deep` lane), and a **1-click `$0` Local Model Benchmark & JEV Lane Auto-Tuner** in **Settings → Local models** that benchmarks each local model one at a time and immediately unloads RAM (`keep_alive: 0`).
 
 <p align="center">
-  <img src="./docs/images/08-settings-local-models-tuner.png" alt="Settings — Local Models Hardware Detection & $0 Benchmark" width="49%" />
-  <img src="./docs/images/09-settings-local-models-benchmarked.png" alt="Settings — Live $0 Local Benchmark & Optimal JEV Lanes Applied" width="49%" />
+  <img src="./docs/images/08-settings-local-models-tuner.png" alt="Settings — Local Models Hardware Detection & $0 Benchmark" width="100%" />
 </p>
 
 ### 2. Nightly Dreaming & Morning Desk Brief (`$0` Local-Only by Design)
@@ -44,10 +43,6 @@ Opt in to wake up to a prioritized summary of your local git activity, uncommitt
 ### 3. Quick Runs, Effort Presets & Local-Only Chat Guard
 
 Kick off common workflows in one click (**Review open PRs / diff**, **Triage & fix a bug**, **Design & build a feature**, or **Private local chat**), paired with instant `QUICK | THINK | DEEP` effort presets and `Supervised` (`approval-required`) safety defaults. **Private local chat** refuses to silently fall back to any cloud provider if no local inference server is linked.
-
-<p align="center">
-  <img src="./docs/images/06-composer-quickrun-deep.png" alt="Workspace Composer — Quick Runs & Effort Presets" width="100%" />
-</p>
 
 ### 4. Custom Themes, Pure Custom Colors & Frosted-Glass Scenes
 

@@ -352,7 +352,7 @@ export function evaluateQuickRunSelection<TInstanceId extends string>(
       title: "Private local chat requires a local model",
       message: hasTelemetryLocalModel
         ? "A local inference server is detected, but its provider entry is disabled or unavailable on this computer. Enable it in Local Compute settings before running Private local chat so nothing is sent to a cloud model."
-        : "No local inference server (such as Ollama or LM Studio) is linked on this computer. Link a local model server first so Private local chat never falls back to cloud egress.",
+        : "No local inference server (such as Ollama or LM Studio) is linked on this computer. Link a local model server first so Private local chat never falls back to cloud model inference.",
     };
   }
   return {
