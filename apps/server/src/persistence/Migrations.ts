@@ -78,6 +78,7 @@ import Migration0061 from "./Migrations/061_PullRequestReviewGuides.ts";
 import Migration0062 from "./Migrations/062_AgentBoard.ts";
 import Migration0063 from "./Migrations/063_InferenceRequests.ts";
 import Migration0064 from "./Migrations/064_ScheduledTaskGateScript.ts";
+import Migration0065 from "./Migrations/065_CoworkTeamAgents.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -156,6 +157,7 @@ export const migrationEntries = [
   [62, "AgentBoard", Migration0062],
   [63, "InferenceRequests", Migration0063],
   [64, "ScheduledTaskGateScript", Migration0064],
+  [65, "CoworkTeamAgents", Migration0065],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

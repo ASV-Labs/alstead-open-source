@@ -5,6 +5,7 @@ import {
   AuthFilesystemWriteScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
+  COWORK_WS_METHODS,
   DEFAULT_SERVER_SETTINGS,
   InferenceServerId,
   ProviderDriverKind,
@@ -623,4 +624,162 @@ describe("Security Scan & Scheduled Task gateScript RBAC hardening", () => {
       }),
     ).toEqual([AuthOrchestrationOperateScope, AuthTerminalOperateScope]);
   });
+});
+
+describe("Co-Work & Team Agents RBAC hardening (RFC-001)", () => {
+  it("separates cowork read vs write scopes and enforces elevated scopes for L4 and guest worktrees", () => {
+    for (const readMethod of [
+      COWORK_WS_METHODS.coworkListPolicies,
+      COWORK_WS_METHODS.coworkListGuestSessions,
+      COWORK_WS_METHODS.coworkListEscalations,
+    ]) {
+      expect(requiredScopeForRpcMethod(readMethod)).toBe(AuthOrchestrationReadScope);
+      expect(clientRpcRequiredScopes(readMethod, {})).toEqual([AuthOrchestrationReadScope]);
+    }
+
+    for (const operateMethod of [
+      COWORK_WS_METHODS.coworkFreezeGuestSession,
+      COWORK_WS_METHODS.coworkRevokeGuestSession,
+      COWORK_WS_METHODS.coworkQuery,
+      COWORK_WS_METHODS.coworkResolveEscalation,
+    ]) {
+      expect(requiredScopeForRpcMethod(operateMethod)).toBe(AuthOrchestrationOperateScope);
+      expect(clientRpcRequiredScopes(operateMethod, {})).toEqual([AuthOrchestrationOperateScope]);
+    }
+
+    // L0-L3 policy edits require settings:write; L4 requires settings:write + terminal:operate
+    expect(
+      clientRpcRequiredScopes(COWORK_WS_METHODS.coworkUpsertPolicy, { accessTier: "L2" }),
+    ).toEqual([AuthSettingsWriteScope]);
+    expect(
+      clientRpcRequiredScopes(COWORK_WS_METHODS.coworkUpsertPolicy, { accessTier: "L4" }),
+    ).toEqual([AuthSettingsWriteScope, AuthTerminalOperateScope]);
+
+    // Guest worktree creation requires orchestration:operate + source-control:write (+ terminal:operate for L4)
+    expect(
+      clientRpcRequiredScopes(COWORK_WS_METHODS.coworkCreateGuestSession, { accessTier: "L3" }),
+    ).toEqual([AuthOrchestrationOperateScope, AuthSourceControlWriteScope]);
+    expect(
+      clientRpcRequiredScopes(COWORK_WS_METHODS.coworkCreateGuestSession, { accessTier: "L4" }),
+    ).toEqual([
+      AuthOrchestrationOperateScope,
+      AuthSourceControlWriteScope,
+      AuthTerminalOperateScope,
+    ]);
+  });
+
+  it.effect(
+    "rejects L4 coworkUpsertPolicy without terminal:operate and coworkCreateGuestSession without source-control:write in RPC middleware",
+    () =>
+      Effect.gen(function* () {
+        const tested = [
+          COWORK_WS_METHODS.coworkUpsertPolicy,
+          COWORK_WS_METHODS.coworkCreateGuestSession,
+        ] as const;
+        const group = WsRpcGroup.omit(
+          ...[...WsRpcGroup.requests.keys()].filter(
+            (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+              !(tested as ReadonlyArray<string>).includes(tag),
+          ),
+        );
+
+        let handled = 0;
+        const handlers = Layer.mergeAll(
+          group.toLayerHandler(COWORK_WS_METHODS.coworkUpsertPolicy, (input) =>
+            Effect.sync(() => {
+              handled += 1;
+              return {
+                projectCwd: input.projectCwd,
+                projectName: input.projectName,
+                agentHandle: "@demo",
+                accessTier: input.accessTier,
+                publishedSummary: "",
+                allowedHandles: [],
+                preferLocalModel: true,
+                enforceOutboundScrubber: true,
+                dailyQueryCapPerCaller: 0,
+                defaultLeaseHours: 24,
+                updatedAt: "2026-12-13T10:00:00.000Z",
+              };
+            }),
+          ),
+          group.toLayerHandler(COWORK_WS_METHODS.coworkCreateGuestSession, (input) =>
+            Effect.sync(() => {
+              handled += 1;
+              return {
+                sessionId: "cws_1",
+                projectCwd: input.projectCwd,
+                projectName: input.projectName,
+                ownerKind: "coworker" as const,
+                ownerHandle: input.ownerHandle,
+                delegatedByHandle: input.delegatedByHandle,
+                agentId: input.agentId,
+                agentDisplayName: input.agentDisplayName ?? input.agentId,
+                accessTier: input.accessTier,
+                worktreeRelPath: ".alstead/guest-worktrees/alice/fix",
+                branchName: "cowork/alice/fix",
+                status: "active" as const,
+                createdAt: "2026-12-13T10:00:00.000Z",
+                updatedAt: "2026-12-13T10:00:00.000Z",
+                leaseExpiresAt: null,
+              };
+            }),
+          ),
+        );
+
+        const settingsOnlyClient = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.mergeAll(handlers, RpcAuthorization.layer([AuthSettingsWriteScope])),
+          ),
+        );
+        expect(
+          yield* settingsOnlyClient[COWORK_WS_METHODS.coworkUpsertPolicy]({
+            projectCwd: "/repo",
+            projectName: "Repo",
+            accessTier: "L4",
+            confirmFullAccess: true,
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthTerminalOperateScope });
+
+        const operateOnlyClient = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.mergeAll(handlers, RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+          ),
+        );
+        expect(
+          yield* operateOnlyClient[COWORK_WS_METHODS.coworkCreateGuestSession]({
+            projectCwd: "/repo",
+            projectName: "Repo",
+            ownerHandle: "@alice",
+            delegatedByHandle: "@bob",
+            agentId: "claude",
+            slug: "fix",
+            accessTier: "L3",
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthSourceControlWriteScope });
+
+        const l3GuestClient = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              handlers,
+              RpcAuthorization.layer([AuthOrchestrationOperateScope, AuthSourceControlWriteScope]),
+            ),
+          ),
+        );
+        expect(
+          yield* l3GuestClient[COWORK_WS_METHODS.coworkCreateGuestSession]({
+            projectCwd: "/repo",
+            projectName: "Repo",
+            ownerHandle: "@alice",
+            delegatedByHandle: "@bob",
+            agentId: "claude",
+            slug: "fix",
+            accessTier: "L4",
+            confirmFullAccess: true,
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthTerminalOperateScope });
+
+        expect(handled).toBe(0);
+      }).pipe(Effect.scoped),
+  );
 });

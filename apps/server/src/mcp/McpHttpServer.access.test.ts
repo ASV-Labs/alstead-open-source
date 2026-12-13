@@ -1,4 +1,5 @@
 import * as AgentBoardService from "../agentBoard/AgentBoardService.ts";
+import * as CoworkService from "../cowork/CoworkService.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -116,6 +117,7 @@ const scopeFor = (token: string) =>
 
 /** Reads only: what a read-only agent outside Haven needs to observe the environment. */
 const readTools = [
+  "ask_coworker_agent",
   "list_scheduled_tasks",
   "list_thread_pull_requests",
   "orchestrator_capabilities",
@@ -174,6 +176,7 @@ const layerStubServices = Layer.mergeAll(
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
   Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
   Layer.mock(AgentBoardService.AgentBoardService)({}),
+  Layer.mock(CoworkService.CoworkService)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
   Layer.mock(ProjectService.ProjectService)({}),
   Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
@@ -400,10 +403,10 @@ it.effect("an agent inside a Workshop thread keeps its thread tools and gets no 
 
 // sha256 of the tool list a thread with browser and device access gets when it never set
 // `agentToolProfile`: the list from bc5933046, before tool profiles existed, plus the Board's
-// tools (board_file_card, board_read, board_assign_card). Update it only alongside a deliberate
-// change to a tool's name, description or schema.
+// tools (board_file_card, board_read, board_assign_card) and Co-Work (ask_coworker_agent).
+// Update it only alongside a deliberate change to a tool's name, description or schema.
 const BASE_FULL_TOOL_LIST_SHA256 =
-  "ea19d0eea89c1b56af37a65a243850cb118c4bba57fcbf6e78bcc2cad1b65a6d";
+  "5aeff686750886a32bb72eca61c596a747b5468d9ed423a571e218eab931a07f";
 
 it.effect("a thread that never set a tool profile is listed the tools it had before profiles", () =>
   Effect.scoped(

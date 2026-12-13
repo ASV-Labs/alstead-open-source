@@ -14,6 +14,7 @@ import {
   AuthSourceControlWriteScope,
   EnvironmentAuthorizationError,
   type EnvironmentId,
+  type GitCommitAttribution,
   type GitResolvePullRequestResult,
   type SourceControlCloneProtocol,
   type SourceControlProviderKind,
@@ -221,6 +222,10 @@ export function useVcsPullAction(scope: SourceControlActionScope) {
   });
 }
 
+export type GitStackedActionInput = RunVcsStackedActionInput & {
+  readonly commitAttribution?: GitCommitAttribution;
+};
+
 export function useGitStackedAction(scope: SourceControlActionScope) {
   const runStackedAction = useAtomCommand(vcsActionManager.runStackedAction(scope), {
     reportFailure: false,
@@ -235,7 +240,7 @@ export function useGitStackedAction(scope: SourceControlActionScope) {
   );
 
   const action = useCallback(
-    async (input: RunVcsStackedActionInput) => {
+    async (input: GitStackedActionInput) => {
       if (resolveScope(scope) === null) {
         return AsyncResult.failure<never, VcsActionUnavailableError>(
           Cause.fail(

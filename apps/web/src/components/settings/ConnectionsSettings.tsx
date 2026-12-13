@@ -101,6 +101,7 @@ import { LoadBalancingSettings } from "./LoadBalancingSettings";
 import { GitHubRoutingSettings } from "./GitHubRoutingSettings";
 import { Input } from "../ui/input";
 import { AlsteadBoardSyncSettings } from "./AlsteadBoardSyncSettings";
+import { CoworkSettingsSection } from "./CoworkSettingsSection";
 import { CommandShortcut } from "../ui/command";
 import {
   Autocomplete,
@@ -4054,6 +4055,7 @@ export function ConnectionsSettings() {
         />
       ) : null}
       <AlsteadBoardSyncSettings />
+      <CoworkSettingsSection />
       <LoadBalancingSettings environments={loadBalancingEnvironments} />
       <GitHubRoutingSettings environments={loadBalancingEnvironments} />
     </SettingsPageContainer>

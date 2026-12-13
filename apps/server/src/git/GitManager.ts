@@ -22,6 +22,7 @@ import {
   GitActionProgressEvent,
   GitActionProgressPhase,
   GitCommandError,
+  type GitCommitAttribution,
   GitPreparePullRequestThreadInput,
   GitPreparePullRequestThreadResult,
   GitPullRequestRefInput,
@@ -42,6 +43,7 @@ import {
   type VcsCreateWorktreeInput,
   type VcsCreateWorktreeResult,
 } from "@t3tools/contracts";
+import { appendAgentCommitTrailers } from "@t3tools/shared/agentAttribution";
 import {
   hasProjectSettingsOverrides,
   resolveProjectSettings,
@@ -2110,6 +2112,7 @@ export const make = Effect.gen(function* () {
     filePaths?: readonly string[],
     progressReporter?: GitActionProgressReporter,
     actionId?: string,
+    commitAttribution?: GitCommitAttribution,
   ) {
     const emit = (event: GitActionProgressPayload) =>
       progressReporter && actionId
@@ -2193,7 +2196,17 @@ export const make = Effect.gen(function* () {
             },
           }
         : null;
-    const { commitSha } = yield* gitCore.commit(cwd, suggestion.subject, suggestion.body, {
+    const attributedMessage = commitAttribution
+      ? appendAgentCommitTrailers(
+          formatCommitMessage(suggestion.subject, suggestion.body),
+          commitAttribution,
+        )
+      : null;
+    const parsedAttributed = attributedMessage ? parseCustomCommitMessage(attributedMessage) : null;
+    const commitSubject = parsedAttributed?.subject ?? suggestion.subject;
+    const commitBody = parsedAttributed?.body ?? suggestion.body;
+
+    const { commitSha } = yield* gitCore.commit(cwd, commitSubject, commitBody, {
       timeoutMs: COMMIT_TIMEOUT_MS,
       stage: filePaths ? { filePaths } : {},
       ...(commitProgress ? { progress: commitProgress } : {}),
@@ -2989,6 +3002,7 @@ export const make = Effect.gen(function* () {
                   input.filePaths,
                   options?.progressReporter,
                   progress.actionId,
+                  input.commitAttribution,
                 ),
               ),
             )

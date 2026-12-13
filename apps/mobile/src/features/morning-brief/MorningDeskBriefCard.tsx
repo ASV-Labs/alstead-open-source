@@ -278,7 +278,7 @@ export function MorningDeskBriefCard(props: MorningDeskBriefCardProps) {
                 Nightly schedule ($0 local only)
               </Text>
               <Text className="text-2xs text-foreground-muted">
-                Enforces zero cloud egress (`localOnly: true`) and optionally unloads RAM after run.
+                Enforces on-device local inference (`localOnly: true`) and optionally unloads RAM after run.
               </Text>
             </View>
             <Switch

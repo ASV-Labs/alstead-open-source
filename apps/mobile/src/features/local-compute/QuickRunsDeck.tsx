@@ -103,7 +103,7 @@ export function QuickRunsDeck(props: QuickRunsDeckProps) {
                 <Pressable
                   key={recipe.id}
                   accessibilityHint={recipe.description}
-                  accessibilityLabel={`${recipe.title}, ${recipe.suggestedEffort} effort${isLocalOnly ? ", zero cloud egress" : ""}`}
+                  accessibilityLabel={`${recipe.title}, ${recipe.suggestedEffort} effort${isLocalOnly ? ", on-device local model only" : ""}`}
                   accessibilityRole="button"
                   className={cn(
                     "min-h-[84px] min-w-0 flex-1 justify-between rounded-2xl border p-3.5 active:opacity-80",

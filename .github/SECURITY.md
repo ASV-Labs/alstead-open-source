@@ -15,9 +15,10 @@ Security fixes and advisories are actively maintained for the current flagship r
 
 **Please do not report security vulnerabilities through public GitHub issues, pull requests, or discussions.**
 
-Report vulnerabilities privately using **GitHub Security Advisories** on this repository:
+Report vulnerabilities privately using **GitHub Security Advisories** on this repository (or via email to **Charles@asv-labs.com** if private advisories are unavailable):
 
 - **Private disclosure link:** <https://github.com/ASV-Labs/alstead-open-source/security/advisories/new>
+- **Private email fallback:** `Charles@asv-labs.com`
 
 To help us triage and remediate the issue quickly, please include:
 
@@ -42,15 +43,13 @@ Reports are in scope across all Alstead Workshop runtime surfaces, including:
 - Denial-of-service findings that require physical access or administrative privileges already held by the local machine owner.
 - Automated scanner output without a concrete, reproducible exploit path.
 
-## Response Timeline & Coordinated Disclosure
+## Response Process & Coordinated Disclosure
 
-We commit to the following response targets for private reports submitted via GitHub Security Advisories:
+Alstead Open Source is maintained by ASV Labs on a best-effort basis. For private vulnerability reports submitted through GitHub Security Advisories or `Charles@asv-labs.com`:
 
-- **Initial acknowledgment:** Within **72 hours** of submission.
-- **Triage & severity assessment:** Within **7 days**, including confirmation of reproducibility and an estimated remediation plan.
-- **Remediation & coordinated disclosure:** We target shipping fixes and publishing a coordinated GitHub Security Advisory within **30 days** for Critical/High findings and **90 days** for Medium/Low findings, depending on complexity.
-
-We ask that you give maintainers reasonable time to investigate, patch, and notify users before public disclosure. With your permission, we will credit you in the published GitHub Security Advisory and release notes.
+- **Initial acknowledgment:** Best effort, typically within a few business days.
+- **Triage & remediation:** Maintainers investigate reproducibility, prioritize confirmed high-impact issues, and coordinate fixes before public disclosure.
+- **Credit:** With your permission, we will credit you in the release notes and advisory once a fix is published.
 
 ## Safe Harbor
 

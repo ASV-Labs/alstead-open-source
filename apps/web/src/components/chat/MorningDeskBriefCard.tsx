@@ -9,6 +9,7 @@ import {
   type MorningBriefSchedulePolicyPatch,
   type MorningBriefSnapshot,
   type MorningBriefStateResponse,
+  type MorningBriefTeamworkReport,
   type TaskLane,
 } from "@t3tools/contracts";
 import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
@@ -16,12 +17,16 @@ import {
   ArrowUpRightIcon,
   CpuIcon,
   GitBranchIcon,
+  GitCommitHorizontalIcon,
+  HelpCircleIcon,
   Loader2Icon,
   MoonIcon,
   PowerOffIcon,
   RefreshCwIcon,
+  ShieldCheckIcon,
   SparklesIcon,
   SunriseIcon,
+  UsersIcon,
   XIcon,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useId, useMemo, useState } from "react";
@@ -29,6 +34,7 @@ import { memo, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { cn } from "~/lib/utils";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { Badge } from "../ui/badge";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -156,6 +162,247 @@ function mergeMorningBriefPolicyPatch(
   };
 }
 
+type MorningBriefReportTab = "personal" | "teamwork";
+
+function hasTeamworkActivity(report: MorningBriefTeamworkReport | null | undefined): boolean {
+  if (!report) return false;
+  return (
+    report.questionsDeflectedLast24h > 0 ||
+    report.pendingEscalationsCount > 0 ||
+    report.activeGuestWorktreesCount > 0 ||
+    report.activeGuestWorktrees.length > 0 ||
+    report.pendingEscalations.length > 0 ||
+    report.attributedCommits.length > 0
+  );
+}
+
+function tierBadgeVariant(tier: "L0" | "L1" | "L2" | "L3" | "L4") {
+  if (tier === "L4") return "destructive" as const;
+  if (tier === "L3") return "warning" as const;
+  if (tier === "L2") return "info" as const;
+  return "secondary" as const;
+}
+
+function guestStatusBadgeVariant(status: "active" | "frozen" | "revoked") {
+  if (status === "frozen") return "info" as const;
+  if (status === "revoked") return "error" as const;
+  return "success" as const;
+}
+
+function MorningBriefTeamworkView({
+  report,
+}: {
+  readonly report: MorningBriefTeamworkReport | null;
+}) {
+  if (!report || !hasTeamworkActivity(report)) {
+    return (
+      <div
+        data-morning-brief-teamwork-panel="true"
+        data-morning-brief-teamwork-empty="true"
+        className="flex flex-col items-start gap-1.5 rounded-lg border border-dashed border-border/80 bg-muted/30 px-3.5 py-3 text-left"
+      >
+        <div className="flex items-center gap-1.5 font-sans font-medium text-xs text-foreground">
+          <ShieldCheckIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+          <span>Solo mode (L0 Off — Private by default)</span>
+        </div>
+        <p className="font-sans text-xs leading-relaxed text-muted-foreground">
+          No foreign guest worktrees, deflected teammate questions, pending escalations, or
+          agent-attributed teamwork commits in the last 24h. Enable Co-Work &amp; Team Agents per
+          project in Settings → Connections whenever you want teammates to collaborate with your
+          local concierge.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div data-morning-brief-teamwork-panel="true" className="space-y-3">
+      {report.summary.trim() ? (
+        <p
+          data-morning-brief-teamwork-summary="true"
+          className="font-sans text-xs leading-relaxed text-card-foreground/85"
+        >
+          {report.summary}
+        </p>
+      ) : null}
+
+      {/* Compact 24h teamwork metrics */}
+      <div className="grid grid-cols-3 gap-2">
+        <div
+          data-morning-brief-teamwork-deflected="true"
+          className="rounded-lg border border-border/80 bg-muted/45 px-2.5 py-2"
+        >
+          <div className="font-mono text-3xs uppercase tracking-wide text-muted-foreground">
+            Deflected (24h)
+          </div>
+          <div className="mt-0.5 font-sans font-semibold text-sm tabular-nums text-foreground">
+            {report.questionsDeflectedLast24h}
+          </div>
+        </div>
+        <div
+          data-morning-brief-teamwork-guests-count="true"
+          className="rounded-lg border border-border/80 bg-muted/45 px-2.5 py-2"
+        >
+          <div className="font-mono text-3xs uppercase tracking-wide text-muted-foreground">
+            Guest Worktrees
+          </div>
+          <div className="mt-0.5 font-sans font-semibold text-sm tabular-nums text-foreground">
+            {report.activeGuestWorktreesCount}
+          </div>
+        </div>
+        <div
+          data-morning-brief-teamwork-escalations-count="true"
+          className="rounded-lg border border-border/80 bg-muted/45 px-2.5 py-2"
+        >
+          <div className="font-mono text-3xs uppercase tracking-wide text-muted-foreground">
+            Escalations
+          </div>
+          <div className="mt-0.5 font-sans font-semibold text-sm tabular-nums text-foreground">
+            {report.pendingEscalationsCount}
+          </div>
+        </div>
+      </div>
+
+      {/* Active Foreign Guest Worktrees */}
+      {report.activeGuestWorktrees.length > 0 ? (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 font-mono text-3xs uppercase tracking-wide text-muted-foreground">
+            <UsersIcon aria-hidden="true" className="size-3 shrink-0" />
+            <span>Active Foreign Guest Worktrees</span>
+          </div>
+          <ul
+            role="list"
+            aria-label="Active foreign guest worktrees"
+            data-morning-brief-teamwork-guests="true"
+            className="space-y-1.5"
+          >
+            {report.activeGuestWorktrees.map((guest) => (
+              <li
+                key={guest.sessionId}
+                data-morning-brief-guest={guest.sessionId}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-surface-raised/80 px-2.5 py-2"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-sans font-medium text-xs text-foreground">
+                      {guest.ownerHandle}
+                    </span>
+                    <span className="text-muted-foreground/60" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="truncate font-sans text-xs text-muted-foreground">
+                      {guest.projectName} ({guest.agentDisplayName})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 font-mono text-3xs text-muted-foreground">
+                    <GitBranchIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                    <span className="truncate">{guest.branchName}</span>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Badge variant={tierBadgeVariant(guest.accessTier)} size="sm">
+                    {guest.accessTier}
+                  </Badge>
+                  <Badge variant={guestStatusBadgeVariant(guest.status)} size="sm">
+                    {guest.status}
+                  </Badge>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {/* Pending Escalations */}
+      {report.pendingEscalations.length > 0 ? (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 font-mono text-3xs uppercase tracking-wide text-muted-foreground">
+            <HelpCircleIcon aria-hidden="true" className="size-3 shrink-0" />
+            <span>Pending Escalations</span>
+          </div>
+          <ul
+            role="list"
+            aria-label="Pending escalations"
+            data-morning-brief-teamwork-escalations="true"
+            className="space-y-1.5"
+          >
+            {report.pendingEscalations.map((item) => (
+              <li
+                key={item.escalationId}
+                data-morning-brief-escalation={item.escalationId}
+                className="space-y-1 rounded-lg border border-border/80 bg-surface-raised/80 px-2.5 py-2"
+              >
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="font-medium text-foreground">{item.callerHandle}</span>
+                  <span className="text-muted-foreground/60" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="text-muted-foreground">{item.projectName}</span>
+                </div>
+                <p className="font-sans text-xs leading-snug text-card-foreground/90">
+                  {item.question}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {/* Recent Agent-Attributed Commits */}
+      {report.attributedCommits.length > 0 ? (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 font-mono text-3xs uppercase tracking-wide text-muted-foreground">
+            <GitCommitHorizontalIcon aria-hidden="true" className="size-3 shrink-0" />
+            <span>Recent Agent-Attributed Commits</span>
+          </div>
+          <ul
+            role="list"
+            aria-label="Recent agent-attributed commits"
+            data-morning-brief-teamwork-commits="true"
+            className="space-y-1.5"
+          >
+            {report.attributedCommits.map((commit) => (
+              <li
+                key={`${commit.projectName}:${commit.commitSha}`}
+                data-morning-brief-commit={commit.commitSha}
+                className="space-y-1.5 rounded-lg border border-border/80 bg-surface-raised/80 px-2.5 py-2"
+              >
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <code className="font-mono text-3xs text-muted-foreground">
+                    {commit.commitSha.slice(0, 7)}
+                  </code>
+                  <span className="font-medium text-foreground">{commit.subject}</span>
+                  <span className="text-muted-foreground/60" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="text-2xs text-muted-foreground">{commit.projectName}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {commit.agents.map((agent) => (
+                    <Badge key={agent} variant="info" size="sm">
+                      Alstead-Agent: {agent}
+                    </Badge>
+                  ))}
+                  {commit.operatorHandle ? (
+                    <Badge variant="outline" size="sm">
+                      Alstead-Operator: {commit.operatorHandle}
+                    </Badge>
+                  ) : null}
+                  {commit.delegatedByHandle ? (
+                    <Badge variant="warning" size="sm">
+                      Delegated: {commit.delegatedByHandle}
+                    </Badge>
+                  ) : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** Pure presentational Morning Desk Brief bar/card used by both live and controlled modes. */
 export const MorningDeskBriefCardView = memo(function MorningDeskBriefCardView({
   controller,
@@ -170,6 +417,7 @@ export const MorningDeskBriefCardView = memo(function MorningDeskBriefCardView({
 }) {
   const headingId = useId();
   const nightlyToggleId = useId();
+  const [activeTab, setActiveTab] = useState<MorningBriefReportTab>("personal");
   const { state, busy = false, generating = false, errorMessage = null } = controller;
   const { policy, latest } = state;
   const activeBrief = latest !== null && latest.dismissedAt === null ? latest : null;
@@ -264,6 +512,10 @@ export const MorningDeskBriefCardView = memo(function MorningDeskBriefCardView({
   const modelBadgeLabel = resolveModelBadgeLabel(activeBrief);
   const fallbackReason = resolveFallbackReason(activeBrief);
   const visibleActions = activeBrief.actions.slice(0, MAX_VISIBLE_ACTIONS);
+  const teamworkReport = activeBrief.teamwork ?? null;
+  const teamworkAttentionCount =
+    (teamworkReport?.pendingEscalationsCount ?? 0) +
+    (teamworkReport?.activeGuestWorktreesCount ?? 0);
 
   return (
     <section
@@ -325,7 +577,50 @@ export const MorningDeskBriefCardView = memo(function MorningDeskBriefCardView({
             </h3>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <div
+              role="tablist"
+              aria-label="Morning Desk Brief report view"
+              data-morning-brief-tabs="true"
+              className="inline-flex items-center rounded-lg border border-border/80 bg-muted/50 p-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "personal"}
+                data-morning-brief-tab="personal"
+                onClick={() => setActiveTab("personal")}
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 font-sans font-medium text-2xs leading-none transition-colors",
+                  activeTab === "personal"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <span>Personal</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "teamwork"}
+                data-morning-brief-tab="teamwork"
+                onClick={() => setActiveTab("teamwork")}
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 font-sans font-medium text-2xs leading-none transition-colors",
+                  activeTab === "teamwork"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <span>Teamwork</span>
+                {teamworkAttentionCount > 0 ? (
+                  <Badge variant="warning" size="sm" data-morning-brief-teamwork-badge="true">
+                    {teamworkAttentionCount}
+                  </Badge>
+                ) : null}
+              </button>
+            </div>
+
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -407,114 +702,120 @@ export const MorningDeskBriefCardView = memo(function MorningDeskBriefCardView({
           </div>
         </div>
 
-        {/* Summary */}
-        <div className="space-y-1">
-          <p
-            data-morning-brief-summary="true"
-            className="font-sans text-xs leading-relaxed text-card-foreground/85"
-          >
-            {activeBrief.summary}
-          </p>
-          {fallbackReason ? (
-            <p
-              data-morning-brief-fallback-reason="true"
-              className="font-mono text-3xs leading-snug text-muted-foreground"
-            >
-              Offline fallback: {fallbackReason}
-            </p>
-          ) : null}
-        </div>
-
-        {/* Project Pulses */}
-        {activeBrief.projects.length > 0 ? (
-          <ul
-            role="list"
-            aria-label="Project pulses"
-            data-morning-brief-pulses="true"
-            className="flex flex-wrap gap-1.5"
-          >
-            {activeBrief.projects.map((project) => (
-              <li
-                key={project.projectId}
-                data-morning-brief-project={project.projectId}
-                className={cn(
-                  "inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-border/80 bg-muted/60 px-2 py-1 font-mono text-3xs leading-none text-muted-foreground",
-                )}
+        {activeTab === "teamwork" ? (
+          <MorningBriefTeamworkView report={teamworkReport} />
+        ) : (
+          <>
+            {/* Summary */}
+            <div className="space-y-1">
+              <p
+                data-morning-brief-summary="true"
+                className="font-sans text-xs leading-relaxed text-card-foreground/85"
               >
-                <span className="font-sans font-medium text-2xs text-foreground">
-                  {project.projectName}
-                </span>
-                {project.branch ? (
-                  <span className="inline-flex items-center gap-0.5 text-muted-foreground">
-                    <GitBranchIcon aria-hidden="true" className="size-2.5 shrink-0" />
-                    <span className="max-w-30 truncate">{project.branch}</span>
-                  </span>
-                ) : null}
-                <span className="opacity-35" aria-hidden="true">
-                  ·
-                </span>
-                <span>
-                  {project.commitsLast24h} {project.commitsLast24h === 1 ? "commit" : "commits"}
-                </span>
-                <span className="opacity-35" aria-hidden="true">
-                  ·
-                </span>
-                <span>{project.dirtyFileCount} modified</span>
-                <span className="opacity-35" aria-hidden="true">
-                  ·
-                </span>
-                <span>{project.openBoardCards} board</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-
-        {/* 1-click Actions */}
-        {visibleActions.length > 0 ? (
-          <ul
-            role="list"
-            aria-label="Morning Desk Brief actions"
-            className="grid grid-cols-1 gap-2 sm:grid-cols-2"
-          >
-            {visibleActions.map((action) => (
-              <li key={action.id} className="min-w-0">
-                <button
-                  type="button"
-                  disabled={disabled}
-                  data-morning-brief-action={action.id}
-                  data-morning-brief-action-lane={action.lane}
-                  onClick={() => {
-                    if (disabled) return;
-                    onSelectAction(action);
-                  }}
-                  className={cn(
-                    "group flex min-h-14 w-full cursor-pointer flex-col justify-between rounded-lg border border-border/80 bg-surface-raised/80 px-3 py-2 text-left text-foreground transition-colors duration-150 hover:border-border hover:bg-accent/70",
-                    "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-                    "disabled:pointer-events-none disabled:opacity-50",
-                  )}
+                {activeBrief.summary}
+              </p>
+              {fallbackReason ? (
+                <p
+                  data-morning-brief-fallback-reason="true"
+                  className="font-mono text-3xs leading-snug text-muted-foreground"
                 >
-                  <div className="flex w-full min-w-0 items-center justify-between gap-2">
-                    <span className="truncate font-sans font-medium text-xs leading-tight tracking-tight">
-                      {action.title}
+                  Offline fallback: {fallbackReason}
+                </p>
+              ) : null}
+            </div>
+
+            {/* Project Pulses */}
+            {activeBrief.projects.length > 0 ? (
+              <ul
+                role="list"
+                aria-label="Project pulses"
+                data-morning-brief-pulses="true"
+                className="flex flex-wrap gap-1.5"
+              >
+                {activeBrief.projects.map((project) => (
+                  <li
+                    key={project.projectId}
+                    data-morning-brief-project={project.projectId}
+                    className={cn(
+                      "inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-border/80 bg-muted/60 px-2 py-1 font-mono text-3xs leading-none text-muted-foreground",
+                    )}
+                  >
+                    <span className="font-sans font-medium text-2xs text-foreground">
+                      {project.projectName}
                     </span>
-                    <span className="inline-flex shrink-0 items-center gap-1">
-                      <span className="rounded border border-border px-1.5 py-0.5 font-mono text-3xs leading-none uppercase tracking-wide text-muted-foreground">
-                        {action.lane}
+                    {project.branch ? (
+                      <span className="inline-flex items-center gap-0.5 text-muted-foreground">
+                        <GitBranchIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                        <span className="max-w-30 truncate">{project.branch}</span>
                       </span>
-                      <ArrowUpRightIcon
-                        aria-hidden="true"
-                        className="size-3 shrink-0 opacity-50 transition-opacity group-hover:opacity-100"
-                      />
+                    ) : null}
+                    <span className="opacity-35" aria-hidden="true">
+                      ·
                     </span>
-                  </div>
-                  <span className="mt-1 line-clamp-1 font-sans text-2xs leading-snug text-muted-foreground">
-                    {action.description}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
+                    <span>
+                      {project.commitsLast24h} {project.commitsLast24h === 1 ? "commit" : "commits"}
+                    </span>
+                    <span className="opacity-35" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>{project.dirtyFileCount} modified</span>
+                    <span className="opacity-35" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>{project.openBoardCards} board</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+
+            {/* 1-click Actions */}
+            {visibleActions.length > 0 ? (
+              <ul
+                role="list"
+                aria-label="Morning Desk Brief actions"
+                className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+              >
+                {visibleActions.map((action) => (
+                  <li key={action.id} className="min-w-0">
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      data-morning-brief-action={action.id}
+                      data-morning-brief-action-lane={action.lane}
+                      onClick={() => {
+                        if (disabled) return;
+                        onSelectAction(action);
+                      }}
+                      className={cn(
+                        "group flex min-h-14 w-full cursor-pointer flex-col justify-between rounded-lg border border-border/80 bg-surface-raised/80 px-3 py-2 text-left text-foreground transition-colors duration-150 hover:border-border hover:bg-accent/70",
+                        "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                        "disabled:pointer-events-none disabled:opacity-50",
+                      )}
+                    >
+                      <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                        <span className="truncate font-sans font-medium text-xs leading-tight tracking-tight">
+                          {action.title}
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1">
+                          <span className="rounded border border-border px-1.5 py-0.5 font-mono text-3xs leading-none uppercase tracking-wide text-muted-foreground">
+                            {action.lane}
+                          </span>
+                          <ArrowUpRightIcon
+                            aria-hidden="true"
+                            className="size-3 shrink-0 opacity-50 transition-opacity group-hover:opacity-100"
+                          />
+                        </span>
+                      </div>
+                      <span className="mt-1 line-clamp-1 font-sans text-2xs leading-snug text-muted-foreground">
+                        {action.description}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </>
+        )}
 
         {errorMessage ? (
           <p

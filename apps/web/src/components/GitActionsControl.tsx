@@ -74,6 +74,7 @@ import {
 import { WizardPopup, WizardHeader, WizardSteps, WizardPanel, WizardFooter } from "./ui/wizard";
 import { StartTruncatedPath } from "./StartTruncatedPath";
 import { SecurityScanDialog } from "./SecurityScanDialog";
+import { buildCommitAttributionForThread, useCoworkPreferences } from "~/lib/coworkPrefs";
 import { securityScanRunCommand, useSecurityScanPreferences } from "~/lib/securityScanPrefs";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
@@ -1063,6 +1064,7 @@ export default function GitActionsControl({
   const [inlineSuccess, setInlineSuccess] = useState<InlineGitActionSuccess | null>(null);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =
     useState<PendingDefaultBranchAction | null>(null);
+  const coworkPrefs = useCoworkPreferences();
   const securityScanPrefs = useSecurityScanPreferences();
   const preCommitSecurityScan = useAtomCommand(securityScanRunCommand, {
     reportFailure: false,
@@ -1383,11 +1385,26 @@ export default function GitActionsControl({
 
       const scopedToastData = threadToastData ? { ...threadToastData } : undefined;
       const actionId = randomUUID();
+      const commitAttribution = actionCanCommit
+        ? buildCommitAttributionForThread({
+            policy: coworkPrefs.agentTaggingPolicy,
+            operatorHandle: coworkPrefs.operatorHandle,
+            branchName:
+              actionBranch ?? activeServerThread?.branch ?? activeDraftThread?.branch ?? null,
+            threadId: activeServerThread?.id ?? activeThreadRef?.threadId ?? null,
+            provider:
+              activeServerThread?.modelSelection?.instanceId ??
+              activeServerThread?.providerInstanceId ??
+              null,
+            model: activeServerThread?.modelSelection?.model ?? null,
+          })
+        : undefined;
 
       const result = await runImmediateGitAction.run({
         actionId,
         action,
         ...(commitMessage ? { commitMessage } : {}),
+        ...(commitAttribution ? { commitAttribution } : {}),
         ...(featureBranch ? { featureBranch } : {}),
         ...(filePaths ? { filePaths } : {}),
         // A pull request the action opens is linked to the thread it ran beside. Drafts

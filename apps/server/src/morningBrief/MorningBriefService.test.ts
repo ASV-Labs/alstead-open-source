@@ -33,6 +33,10 @@ import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
 import * as InferenceGateway from "../inference/InferenceGateway.ts";
 import * as TaskModelRouter from "../inference/TaskModelRouter.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as CoworkService from "../cowork/CoworkService.ts";
+import { runMigrations } from "../persistence/Migrations.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as MorningBriefService from "./MorningBriefService.ts";
 
 const decodeMorningBriefSnapshot = Schema.decodeUnknownEffect(MorningBriefSnapshot);
@@ -1131,5 +1135,85 @@ describe("MorningBriefService end-to-end behavior", () => {
           yield* Effect.promise(() => NodeFSP.rm(tempDir, { recursive: true, force: true }));
         }
       }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "populates the split Teamwork digest surface on MorningBriefSnapshot when CoworkService is provided",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = yield* Effect.promise(() => makeTempDir("alstead-brief-teamwork-"));
+        try {
+          const storagePath = NodePath.join(tempDir, "morning-brief.json");
+          const repoDir = NodePath.join(tempDir, "team-repo");
+          yield* Effect.promise(() => NodeFSP.mkdir(repoDir, { recursive: true }));
+
+          const sql = yield* SqlClient.SqlClient;
+          const cowork = CoworkService.makeCoworkService(sql);
+
+          yield* cowork.upsertPolicy({
+            projectCwd: repoDir,
+            projectName: "TeamRepo",
+            agentHandle: "@team-concierge",
+            accessTier: "L3",
+            publishedSummary: "CI runs pnpm test on every pull request.",
+          });
+          // 1 deflected query + 1 escalated query + 1 active guest worktree
+          yield* cowork.query({
+            projectCwd: repoDir,
+            callerHandle: "@alice",
+            prompt: "How does CI run tests?",
+          });
+          yield* cowork.query({
+            projectCwd: repoDir,
+            callerHandle: "@bob",
+            prompt: "What is the unknownProductionMigrationSchedule?",
+          });
+          yield* cowork.createGuestSession({
+            projectCwd: repoDir,
+            projectName: "TeamRepo",
+            ownerHandle: "@alice",
+            delegatedByHandle: "@charles",
+            agentId: "claude-sonnet",
+            slug: "ci-tweak",
+            accessTier: "L3",
+          });
+
+          const service = yield* MorningBriefService.makeWith({
+            storagePath,
+            disableScheduler: true,
+            autoDiscoverLoopbackOllama: false,
+            listProjects: () =>
+              Effect.succeed([
+                {
+                  projectId: ProjectId.make("proj_team_repo"),
+                  projectName: "TeamRepo",
+                  cwd: repoDir,
+                },
+              ]),
+            listInferenceServers: () => Effect.succeed([]),
+          }).pipe(Effect.provideService(CoworkService.CoworkService, cowork));
+
+          const state = yield* service.generateNow();
+          expect(state.latest).not.toBeNull();
+          const decoded = yield* decodeMorningBriefSnapshot(state.latest);
+          expect(decoded.teamwork).toBeDefined();
+          expect(decoded.teamwork?.questionsDeflectedLast24h).toBe(1);
+          expect(decoded.teamwork?.pendingEscalationsCount).toBe(1);
+          expect(decoded.teamwork?.activeGuestWorktreesCount).toBe(1);
+          expect(decoded.teamwork?.activeGuestWorktrees[0]?.branchName).toBe(
+            "cowork/alice/ci-tweak",
+          );
+          expect(decoded.teamwork?.pendingEscalations[0]?.callerHandle).toBe("@bob");
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(tempDir, { recursive: true, force: true }));
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.effectDiscard(runMigrations()).pipe(
+            Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+          ),
+        ),
+      ),
   );
 });

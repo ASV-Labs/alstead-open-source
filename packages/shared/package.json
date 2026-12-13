@@ -510,6 +510,10 @@
     "./offlineGuides": {
       "types": "./src/offlineGuides.ts",
       "import": "./src/offlineGuides.ts"
+    },
+    "./agentAttribution": {
+      "types": "./src/agentAttribution.ts",
+      "import": "./src/agentAttribution.ts"
     }
   },
   "scripts": {

@@ -140,9 +140,9 @@ Open **Settings → Local models** (or click **`Auto-Tune ($0)`** inside the top
 - **Stage-1 Heuristic (default, `<1ms`):** Zero-inference deterministic classifier + 6-domain Stakes Guard + conservative confidence bump (`< 0.55` escalates one lane). Works with every local server instantly.
 - **Stage-2 Local Logprob Scorer ("System One", opt-in):** Sends a 1-token classification request (`max_tokens: 1`, `temperature: 0`, `logprobs: true`, `top_logprobs: 20`, mirrored option orders to prevent position bias, `4000ms` timeout) to your loopback local server. If your server does not return `top_logprobs`, Workshop automatically falls back to Stage-1 and logs an explicit note in the receipt.
 
-### Q16. Can I use uncensored or abliterated local models (like Qwen4-abliterated)?
+### Q16. Can I use custom or fine-tuned local models (Ollama, llama.cpp, MLX)?
 
-**Yes.** Workshop discovers every model registered on your local Ollama, LM Studio, llama.cpp, or MLX server — including specialized coding, reasoning, uncensored, and abliterated local weights — and lets you pin them to any JEV lane or switch to them manually in one click.
+**Yes.** Workshop discovers every model registered on your local Ollama, LM Studio, llama.cpp, or MLX server — including specialized coding, reasoning, and custom local weights — and lets you pin them to any JEV lane or switch to them manually in one click.
 
 ### Q17. Why did my local model stay in RAM after finishing? How do I free RAM fast?
 

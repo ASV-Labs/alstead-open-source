@@ -20,6 +20,7 @@ export * from "./inference.ts";
 export * from "./taskRouting.ts";
 export * from "./morningBrief.ts";
 export * from "./securityScan.ts";
+export * from "./cowork.ts";
 export * from "./modelFit.ts";
 export * from "./providerSetup.ts";
 export * from "./providerRuntime.ts";

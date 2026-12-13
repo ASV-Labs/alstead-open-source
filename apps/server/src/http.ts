@@ -2,6 +2,8 @@ import * as Mime from "effect/http/Mime";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  type CoworkAccessTier,
+  type CoworkProjectPolicy,
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
@@ -29,6 +31,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { OtlpTracer, OtlpSerialization } from "effect/observability";
 
 import * as ServerConfig from "./config.ts";
+import * as CoworkService from "./cowork/CoworkService.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
 import { githubMediaResponse } from "./assets/GitHubMediaFetch.ts";
 import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
@@ -55,6 +58,7 @@ import {
 } from "./httpCors.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
+export const AGENT_CARD_PATH = "/.well-known/agent-card.json";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 // HTML previews are agent output, not the app. The sandbox gives the document an
@@ -706,6 +710,112 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
   Effect.catchTags({
     PlatformError: () =>
       Effect.succeed(HttpServerResponse.text("Internal Server Error", { status: 500 })),
+  }),
+);
+
+function capabilitiesForCoworkTier(tier: CoworkAccessTier): ReadonlyArray<string> {
+  switch (tier) {
+    case "L1":
+      return ["concierge.qa", "published-summary"];
+    case "L2":
+      return ["concierge.qa", "published-summary", "repo.read-only"];
+    case "L3":
+      return ["concierge.qa", "published-summary", "repo.read-only", "guest-worktree.supervised"];
+    case "L4":
+      return [
+        "concierge.qa",
+        "published-summary",
+        "repo.read-only",
+        "guest-worktree.supervised",
+        "guest-worktree.full-access",
+      ];
+    case "L0":
+    default:
+      return [];
+  }
+}
+
+export interface AlsteadAgentCardEntry {
+  readonly agentHandle: string;
+  readonly projectName: string;
+  readonly accessTier: Exclude<CoworkAccessTier, "L0">;
+  readonly capabilities: ReadonlyArray<string>;
+}
+
+export interface AlsteadAgentCardPayload {
+  readonly schemaVersion: "1.0";
+  readonly protocol: "a2a";
+  readonly name: string;
+  readonly description: string;
+  readonly capabilities: {
+    readonly streaming: false;
+    readonly pushNotifications: false;
+    readonly outboundSecretScrubbing: true;
+    readonly maxAgentHopDepth: number;
+  };
+  readonly agents: ReadonlyArray<AlsteadAgentCardEntry>;
+}
+
+/**
+ * Builds the opt-in A2A Agent Card for `GET /.well-known/agent-card.json`.
+ * Returns `null` when zero projects have `accessTier !== "L0"` (strict zero-leak default).
+ * Never emits absolute host paths, secrets, allowlists, or unpublished summary text.
+ */
+export function buildAgentCardPayload(
+  policies: ReadonlyArray<CoworkProjectPolicy>,
+): AlsteadAgentCardPayload | null {
+  const published = policies.filter(
+    (
+      policy,
+    ): policy is CoworkProjectPolicy & { readonly accessTier: Exclude<CoworkAccessTier, "L0"> } =>
+      policy.accessTier !== "L0",
+  );
+  if (published.length === 0) {
+    return null;
+  }
+
+  return {
+    schemaVersion: "1.0",
+    protocol: "a2a",
+    name: "Alstead Workshop Co-Work",
+    description: "Opt-in local-first team concierge and supervised co-work agents.",
+    capabilities: {
+      streaming: false,
+      pushNotifications: false,
+      outboundSecretScrubbing: true,
+      maxAgentHopDepth: CoworkService.MAX_COWORK_HOP_DEPTH,
+    },
+    agents: published.map((policy) => ({
+      agentHandle: policy.agentHandle,
+      projectName: policy.projectName,
+      accessTier: policy.accessTier,
+      capabilities: capabilitiesForCoworkTier(policy.accessTier),
+    })),
+  };
+}
+
+export const layerAgentCardRoute = HttpRouter.add(
+  "GET",
+  AGENT_CARD_PATH,
+  Effect.gen(function* () {
+    const coworkOption = yield* Effect.serviceOption(CoworkService.CoworkService);
+    if (Option.isNone(coworkOption)) {
+      return HttpServerResponse.text("Not Found", { status: 404 });
+    }
+    const policies = yield* coworkOption.value
+      .listPolicies()
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<CoworkProjectPolicy>));
+    const card = buildAgentCardPayload(policies);
+    if (card === null) {
+      return HttpServerResponse.text("Not Found", { status: 404 });
+    }
+    return HttpServerResponse.jsonUnsafe(card, {
+      status: 200,
+      headers: {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   }),
 );
 

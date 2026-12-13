@@ -25,6 +25,10 @@ import {
 import { ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts";
 
 import * as ServerConfig from "./config.ts";
+import * as CoworkService from "./cowork/CoworkService.ts";
+import { runMigrations } from "./persistence/Migrations.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import {
   assetResponseHeaders,
@@ -830,4 +834,71 @@ describe("downloadContentDisposition", () => {
       `attachment; filename="bad_name.pdf"; filename*=UTF-8''bad%EF%BF%BDname.pdf`,
     );
   });
+});
+
+describe("A2A Agent Card route (GET /.well-known/agent-card.json)", () => {
+  it.effect(
+    "returns 404 when no project is opted into L1-L4 and returns zero-path/zero-secret A2A JSON when opted in",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const cowork = CoworkService.makeCoworkService(sql);
+
+        // Save an L0 (Off) project — MUST still return 404 (strict zero-leak default)
+        yield* cowork.upsertPolicy({
+          projectCwd: "/Users/private/secret-project",
+          projectName: "PrivateRepo",
+          agentHandle: "@private-agent",
+          accessTier: "L0",
+          publishedSummary: "TOP_SECRET_NEVER_LEAK",
+        });
+
+        const services = yield* Layer.build(
+          HttpRouter.serve(ServerHttp.layerAgentCardRoute, { disableListenLog: true }).pipe(
+            Layer.provide(Layer.succeed(CoworkService.CoworkService, cowork)),
+            Layer.provideMerge(NodeHttpServer.layerTest),
+          ),
+        );
+        const client = Context.get(services, HttpClient.HttpClient);
+
+        const res404 = yield* client.get("/.well-known/agent-card.json");
+        expect(res404.status).toBe(404);
+
+        // Opt one project into L2
+        yield* cowork.upsertPolicy({
+          projectCwd: "/Users/private/flagship-repo",
+          projectName: "Flagship",
+          agentHandle: "@flagship-concierge",
+          accessTier: "L2",
+          publishedSummary: "INTERNAL_SUMMARY_NOT_ON_CARD",
+          allowedHandles: ["@alice"],
+        });
+
+        const res200 = yield* client.get("/.well-known/agent-card.json");
+        expect(res200.status).toBe(200);
+        const bodyText = yield* res200.text;
+        expect(bodyText).not.toContain("/Users/private");
+        expect(bodyText).not.toContain("TOP_SECRET_NEVER_LEAK");
+        expect(bodyText).not.toContain("INTERNAL_SUMMARY_NOT_ON_CARD");
+        expect(bodyText).not.toContain("@alice");
+
+        const payload = JSON.parse(bodyText) as ServerHttp.AlsteadAgentCardPayload;
+        expect(payload.protocol).toBe("a2a");
+        expect(payload.agents).toEqual([
+          {
+            agentHandle: "@flagship-concierge",
+            projectName: "Flagship",
+            accessTier: "L2",
+            capabilities: ["concierge.qa", "published-summary", "repo.read-only"],
+          },
+        ]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.effectDiscard(runMigrations()).pipe(
+            Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+          ),
+        ),
+      ),
+  );
 });

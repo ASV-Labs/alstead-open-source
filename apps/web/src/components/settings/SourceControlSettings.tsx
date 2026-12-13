@@ -1,5 +1,11 @@
 import { RefreshIcon } from "~/components/ui/refresh-icon";
-import { ChevronDownIcon, PlusIcon, ShieldCheckIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, GitCommitIcon, PlusIcon, ShieldCheckIcon, XIcon } from "lucide-react";
+import { normalizeHandle } from "@t3tools/shared/agentAttribution";
+import {
+  type AgentTaggingPolicy,
+  updateCoworkPreferences,
+  useCoworkPreferences,
+} from "~/lib/coworkPrefs";
 import {
   MAX_CUSTOM_SECURITY_KEYWORDS,
   addCustomSecurityKeywords,
@@ -650,6 +656,7 @@ export function SourceControlSettingsPanel() {
       )}
 
       <SecurityScanSettingsSection />
+      <AgentCommitTaggingSettingsSection />
       <SourceControlWritingSettingsSection />
     </SettingsPageContainer>
   );
@@ -808,6 +815,81 @@ function SecurityScanSettingsSection() {
             onCheckedChange={(checked) =>
               updateSecurityScanPreferences({ includePatchline: checked })
             }
+          />
+        </div>
+      </div>
+    </SettingsSection>
+  );
+}
+
+const AGENT_TAGGING_OPTIONS: ReadonlyArray<{
+  readonly value: AgentTaggingPolicy;
+  readonly label: string;
+}> = [
+  { value: "all-agent-commits", label: "All agent commits (Default)" },
+  { value: "teamwork-only", label: "Teamwork branches only" },
+  { value: "off", label: "Off" },
+];
+
+function AgentCommitTaggingSettingsSection() {
+  const prefs = useCoworkPreferences();
+  const normalizedPreview = prefs.operatorHandle.trim()
+    ? `@${normalizeHandle(prefs.operatorHandle)}`
+    : null;
+
+  return (
+    <SettingsSection title="Enforced Agent Commit Tagging">
+      <div className="divide-y divide-border/60">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+              <GitCommitIcon className="size-4 text-primary" aria-hidden />
+              <span>Enforced agent commit tagging</span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Automatically appends standardized <code className="font-mono">Co-Authored-By</code>,{" "}
+              <code className="font-mono">Alstead-Agent</code>, and{" "}
+              <code className="font-mono">Alstead-Operator</code> trailers when committing from
+              Workshop threads (and <code className="font-mono">Alstead-Delegated-By</code> on{" "}
+              <code className="font-mono">cowork/</code> guest branches).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {AGENT_TAGGING_OPTIONS.map((option) => (
+              <Button
+                key={option.value}
+                type="button"
+                size="xs"
+                variant={prefs.agentTaggingPolicy === option.value ? "default" : "outline"}
+                onClick={() => updateCoworkPreferences({ agentTaggingPolicy: option.value })}
+              >
+                {option.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="text-sm font-medium text-foreground">Operator handle</div>
+            <p className="text-xs text-muted-foreground">
+              Local handle recorded on <code className="font-mono">Alstead-Operator</code> commit
+              trailers. Stored strictly locally in browser preferences.
+              {normalizedPreview ? (
+                <>
+                  {" "}
+                  Preview: <code className="font-mono text-foreground">{normalizedPreview}</code>
+                </>
+              ) : null}
+            </p>
+          </div>
+          <Input
+            size="compact"
+            value={prefs.operatorHandle}
+            onChange={(event) => updateCoworkPreferences({ operatorHandle: event.target.value })}
+            placeholder="@handle"
+            aria-label="Local operator handle"
+            className="w-56"
           />
         </div>
       </div>

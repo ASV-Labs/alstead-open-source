@@ -1,8 +1,10 @@
 import {
   AuthOrchestrationOperateScope,
+  type CoworkGuestSession,
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { isGuestWorktreeBranch } from "@t3tools/shared/agentAttribution";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
@@ -27,11 +29,18 @@ import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
 import { threadEnvironment } from "../../state/threads";
+import { useThreadShell } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import {
+  coworkFreezeGuestSessionCommand,
+  coworkListGuestSessionsCommand,
+  coworkRevokeGuestSessionCommand,
+} from "~/lib/coworkPrefs";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { LocalComputeBar } from "../LocalComputeBar";
+import { WorktreeOwnerBadge } from "../WorktreeOwnerBadge";
 import {
   WorkspaceBreadcrumb,
   WorkspaceBreadcrumbItem,
@@ -58,6 +67,8 @@ interface ChatHeaderProps {
   trailingControls: "single" | "row";
   onNewThreadInProject: () => void;
   onOpenProjectSettings?: (() => void) | undefined;
+  /** Optional explicit branch name override (defaults to the active thread shell's branch). */
+  activeBranch?: string | null | undefined;
 }
 
 /**
@@ -92,6 +103,7 @@ export const ChatHeader = memo(function ChatHeader({
   trailingControls,
   onNewThreadInProject,
   onOpenProjectSettings,
+  activeBranch: activeBranchProp,
 }: ChatHeaderProps) {
   const navigate = useNavigate();
   const handleOpenLocalModelBenchmark = useCallback(() => {
@@ -108,6 +120,100 @@ export const ChatHeader = memo(function ChatHeader({
   const activeThreadRef = useMemo(
     () => scopeThreadRef(activeThreadEnvironmentId, activeThreadId),
     [activeThreadEnvironmentId, activeThreadId],
+  );
+  const activeThreadShell = useThreadShell(isServerThread ? activeThreadRef : null);
+  const activeBranch = activeBranchProp ?? activeThreadShell?.branch ?? null;
+  const isCoworkBranch = activeBranch !== null && isGuestWorktreeBranch(activeBranch);
+  const listGuestSessions = useAtomCommand(coworkListGuestSessionsCommand, {
+    label: "list guest worktree sessions",
+    reportFailure: false,
+  });
+  const freezeGuestSession = useAtomCommand(coworkFreezeGuestSessionCommand, {
+    label: "freeze guest worktree session",
+    reportFailure: false,
+  });
+  const revokeGuestSession = useAtomCommand(coworkRevokeGuestSessionCommand, {
+    label: "revoke guest worktree session",
+    reportFailure: false,
+  });
+  const [matchingGuestSession, setMatchingGuestSession] = useState<CoworkGuestSession | null>(null);
+  const [guestActionBusy, setGuestActionBusy] = useState(false);
+
+  useEffect(() => {
+    if (!isCoworkBranch || !activeBranch) {
+      setMatchingGuestSession(null);
+      return;
+    }
+    let cancelled = false;
+    void listGuestSessions({
+      environmentId: activeThreadEnvironmentId,
+      input: { includeRevoked: false },
+    }).then((result) => {
+      if (cancelled || result._tag !== "Success") return;
+      const found = result.value.find((session) => session.branchName === activeBranch) ?? null;
+      setMatchingGuestSession(found);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBranch, activeThreadEnvironmentId, isCoworkBranch, listGuestSessions]);
+
+  const handleFreezeGuestSession = useCallback(
+    async (sessionId: string) => {
+      setGuestActionBusy(true);
+      try {
+        const result = await freezeGuestSession({
+          environmentId: activeThreadEnvironmentId,
+          input: { sessionId },
+        });
+        if (result._tag === "Success") {
+          setMatchingGuestSession(result.value);
+          toastManager.add({
+            type: "info",
+            title: `Frozen guest worktree for ${result.value.ownerHandle}`,
+          });
+        } else if (!isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not freeze guest worktree",
+            description: error instanceof Error ? error.message : "An error occurred.",
+          });
+        }
+      } finally {
+        setGuestActionBusy(false);
+      }
+    },
+    [activeThreadEnvironmentId, freezeGuestSession],
+  );
+
+  const handleRevokeGuestSession = useCallback(
+    async (sessionId: string) => {
+      setGuestActionBusy(true);
+      try {
+        const result = await revokeGuestSession({
+          environmentId: activeThreadEnvironmentId,
+          input: { sessionId },
+        });
+        if (result._tag === "Success") {
+          setMatchingGuestSession(result.value);
+          toastManager.add({
+            type: "warning",
+            title: `Revoked guest worktree for ${result.value.ownerHandle}`,
+          });
+        } else if (!isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not revoke guest worktree",
+            description: error instanceof Error ? error.message : "An error occurred.",
+          });
+        }
+      } finally {
+        setGuestActionBusy(false);
+      }
+    },
+    [activeThreadEnvironmentId, revokeGuestSession],
   );
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
@@ -449,6 +555,16 @@ export const ChatHeader = memo(function ChatHeader({
           )}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {isCoworkBranch ? (
+        <WorktreeOwnerBadge
+          branchName={activeBranch}
+          guestSession={matchingGuestSession}
+          onFreeze={matchingGuestSession ? handleFreezeGuestSession : undefined}
+          onRevoke={matchingGuestSession ? handleRevokeGuestSession : undefined}
+          busy={guestActionBusy}
+          className="shrink-0"
+        />
+      ) : null}
       <LocalComputeBar
         environmentId={activeThreadEnvironmentId}
         onOpenBenchmark={handleOpenLocalModelBenchmark}

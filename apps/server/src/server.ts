@@ -7,6 +7,7 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as SqliteBackupScheduler from "./persistence/SqliteBackupScheduler.ts";
 import * as MorningBriefService from "./morningBrief/MorningBriefService.ts";
 import * as SecurityScanService from "./security/SecurityScanService.ts";
+import * as CoworkService from "./cowork/CoworkService.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 // @effect-diagnostics nodeBuiltinImport:off
@@ -619,6 +620,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(layerGit),
   Layer.provideMerge(layerVcs),
   Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
+  Layer.provideMerge(CoworkService.layer),
   Layer.provideMerge(layerPersistence),
   // Each streams machine state to clients; none depends on another.
   Layer.provideMerge(
@@ -755,6 +757,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAttachmentUploadRoute,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
+    ServerHttp.layerAgentCardRoute,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,

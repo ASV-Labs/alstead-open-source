@@ -566,4 +566,121 @@ describe("MorningDeskBriefCard", () => {
     expect(formatRunHourLabel(12)).toBe("12 PM");
     expect(formatRunHourLabel(19)).toBe("7 PM");
   });
+
+  it("switches between Personal and Teamwork tabs and renders solo L0 empty state when no teamwork data exists", async () => {
+    const controller: MorningDeskBriefController = {
+      state: makeState({ latest: sampleBrief }),
+      onGenerate: vi.fn(),
+      onUpdatePolicy: vi.fn(),
+      onDismiss: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(<MorningDeskBriefCard controller={controller} onSelectAction={vi.fn()} />);
+    });
+
+    expect(container.querySelector('[data-morning-brief-teamwork-badge="true"]')).toBeNull();
+    expect(container.querySelector('[data-morning-brief-summary="true"]')).not.toBeNull();
+
+    const teamworkTab = container.querySelector<HTMLButtonElement>(
+      '[data-morning-brief-tab="teamwork"]',
+    );
+    expect(teamworkTab).not.toBeNull();
+    await act(async () => {
+      teamworkTab?.click();
+    });
+
+    expect(container.querySelector('[data-morning-brief-summary="true"]')).toBeNull();
+    const emptyState = container.querySelector('[data-morning-brief-teamwork-empty="true"]');
+    expect(emptyState).not.toBeNull();
+    expect(emptyState?.textContent).toContain("L0 Off");
+
+    const personalTab = container.querySelector<HTMLButtonElement>(
+      '[data-morning-brief-tab="personal"]',
+    );
+    await act(async () => {
+      personalTab?.click();
+    });
+    expect(container.querySelector('[data-morning-brief-summary="true"]')).not.toBeNull();
+  });
+
+  it("shows Teamwork count badge and renders deflected questions, guest worktrees, escalations, and attributed commits", async () => {
+    const briefWithTeamwork: MorningBriefSnapshot = {
+      ...sampleBrief,
+      teamwork: {
+        questionsDeflectedLast24h: 7,
+        pendingEscalationsCount: 1,
+        activeGuestWorktreesCount: 2,
+        summary: "Your local concierge deflected 7 teammate questions overnight.",
+        activeGuestWorktrees: [
+          {
+            sessionId: "sess_alice_1",
+            projectName: "Alstead Flagship",
+            ownerHandle: "@alice",
+            agentDisplayName: "Alice's Agent",
+            accessTier: "L3",
+            branchName: "cowork/alice/fix-auth",
+            status: "active",
+          },
+        ],
+        pendingEscalations: [
+          {
+            escalationId: "esc_01",
+            projectName: "Alstead Flagship",
+            callerHandle: "@bob",
+            question: "Should guest tokens expire after 12h or 24h?",
+            createdAt: "2026-12-13T07:45:00.000Z",
+          },
+        ],
+        attributedCommits: [
+          {
+            projectName: "Alstead Flagship",
+            commitSha: "abcdef1234567890",
+            subject: "feat: harden guest lease checks",
+            agents: ["claude-sonnet-4-6"],
+            operatorHandle: "@charles",
+            delegatedByHandle: "@alice",
+          },
+        ],
+      },
+    };
+    const controller: MorningDeskBriefController = {
+      state: makeState({ latest: briefWithTeamwork }),
+      onGenerate: vi.fn(),
+      onUpdatePolicy: vi.fn(),
+      onDismiss: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(<MorningDeskBriefCard controller={controller} onSelectAction={vi.fn()} />);
+    });
+
+    // Badge shows pendingEscalationsCount (1) + activeGuestWorktreesCount (2) = 3
+    expect(container.querySelector('[data-morning-brief-teamwork-badge="true"]')?.textContent).toBe(
+      "3",
+    );
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-morning-brief-tab="teamwork"]')?.click();
+    });
+
+    expect(
+      container.querySelector('[data-morning-brief-teamwork-deflected="true"]')?.textContent,
+    ).toContain("7");
+    const guestItem = container.querySelector('[data-morning-brief-guest="sess_alice_1"]');
+    expect(guestItem?.textContent).toContain("@alice");
+    expect(guestItem?.textContent).toContain("cowork/alice/fix-auth");
+    expect(guestItem?.textContent).toContain("L3");
+    expect(guestItem?.textContent).toContain("active");
+
+    const escalationItem = container.querySelector('[data-morning-brief-escalation="esc_01"]');
+    expect(escalationItem?.textContent).toContain("@bob");
+    expect(escalationItem?.textContent).toContain("Should guest tokens expire after 12h or 24h?");
+
+    const commitItem = container.querySelector('[data-morning-brief-commit="abcdef1234567890"]');
+    expect(commitItem?.textContent).toContain("abcdef1");
+    expect(commitItem?.textContent).toContain("Alstead-Agent: claude-sonnet-4-6");
+    expect(commitItem?.textContent).toContain("Alstead-Operator: @charles");
+    expect(commitItem?.textContent).toContain("Delegated: @alice");
+  });
 });

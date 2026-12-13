@@ -417,6 +417,17 @@ import {
   WsSecurityScanRunRpc,
   WsSecurityScanUnstageAndIgnoreRpc,
 } from "./securityScan.ts";
+import {
+  WsCoworkCreateGuestSessionRpc,
+  WsCoworkFreezeGuestSessionRpc,
+  WsCoworkListEscalationsRpc,
+  WsCoworkListGuestSessionsRpc,
+  WsCoworkListPoliciesRpc,
+  WsCoworkQueryRpc,
+  WsCoworkResolveEscalationRpc,
+  WsCoworkRevokeGuestSessionRpc,
+  WsCoworkUpsertPolicyRpc,
+} from "./cowork.ts";
 
 export const WS_METHODS = {
   // Project registry methods
@@ -2311,6 +2322,15 @@ export const WsWorkshopRpcGroup = RpcGroup.make(
   WsSecurityScanRunRpc,
   WsSecurityScanUnstageAndIgnoreRpc,
   WsSecurityScanAllowlistFindingRpc,
+  WsCoworkListPoliciesRpc,
+  WsCoworkUpsertPolicyRpc,
+  WsCoworkListGuestSessionsRpc,
+  WsCoworkCreateGuestSessionRpc,
+  WsCoworkFreezeGuestSessionRpc,
+  WsCoworkRevokeGuestSessionRpc,
+  WsCoworkQueryRpc,
+  WsCoworkListEscalationsRpc,
+  WsCoworkResolveEscalationRpc,
   WsLocalComputeBenchmarkModelsRpc,
 ).middleware(RpcScopeAuthorization);
 

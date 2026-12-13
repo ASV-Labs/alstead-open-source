@@ -3,6 +3,7 @@ import {
   AuthSourceControlWriteScope,
   EnvironmentId,
   ThreadId,
+  type GitCommitAttribution,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
@@ -11,14 +12,34 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const state = vi.hoisted(() => ({
   scopes: new Set<string>(),
   primaryScopes: new Set<string>(),
-  shell: { branch: "main" } as { branch: string } | null,
+  shell: { branch: "main" } as {
+    branch: string;
+    id?: string;
+    providerInstanceId?: string;
+    modelSelection?: { instanceId: string; model: string };
+  } | null,
   detail: null as { branch: string } | null,
   draft: null as { branch: string; worktreePath: null; envMode: "local" } | null,
   branch: "main",
+  gitStatusRefName: "main",
   commits: 0,
+  lastRunInput: null as {
+    action?: string;
+    featureBranch?: boolean;
+    commitAttribution?: GitCommitAttribution;
+  } | null,
+  coworkPrefs: {
+    agentTaggingPolicy: "all-agent-commits" as "all-agent-commits" | "teamwork-only" | "off",
+    operatorHandle: "@charles",
+  },
   metadataRequests: [] as { environmentId: string; branch: string }[],
   afterGitAction: undefined as (() => void) | undefined,
-  run: null as ((input: { action: "commit"; featureBranch?: boolean }) => Promise<void>) | null,
+  run: null as
+    | ((input: {
+        action: "commit" | "push" | "commit_push" | "commit_push_pr";
+        featureBranch?: boolean;
+      }) => Promise<void>)
+    | null,
 }));
 
 vi.mock("react", async (importOriginal) => ({
@@ -77,7 +98,7 @@ vi.mock("~/state/query", () => ({
   useEnvironmentQuery: () => ({
     data: {
       isRepo: true,
-      refName: "main",
+      refName: state.gitStatusRefName,
       isDefaultRef: false,
       hasPrimaryRemote: true,
       hasWorkingTreeChanges: true,
@@ -110,14 +131,19 @@ vi.mock("~/lib/sourceControlActions", () => ({
   useVcsPullAction: () => ({}),
   useSourceControlPublishRepositoryAction: () => ({}),
   useGitStackedAction: () => ({
-    run: async ({ featureBranch }: { featureBranch?: boolean }) => {
+    run: async (input: {
+      action?: string;
+      featureBranch?: boolean;
+      commitAttribution?: GitCommitAttribution;
+    }) => {
+      state.lastRunInput = input;
       state.commits += 1;
-      if (featureBranch) state.branch = "feature";
+      if (input.featureBranch) state.branch = "feature";
       state.afterGitAction?.();
       return {
         _tag: "Success",
         value: {
-          branch: featureBranch
+          branch: input.featureBranch
             ? { status: "created", name: "feature" }
             : { status: "skipped_not_requested" },
           toast: { title: "Committed", description: "Committed", cta: { kind: "none" } },
@@ -180,6 +206,13 @@ vi.mock("~/lib/securityScanPrefs", () => ({
     customKeywords: [],
   }),
 }));
+vi.mock("~/lib/coworkPrefs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("~/lib/coworkPrefs")>();
+  return {
+    ...actual,
+    useCoworkPreferences: () => state.coworkPrefs,
+  };
+});
 
 import GitActionsControl from "./GitActionsControl";
 
@@ -203,7 +236,13 @@ describe("Git actions while thread details load", () => {
     state.detail = null;
     state.draft = null;
     state.branch = "main";
+    state.gitStatusRefName = "main";
     state.commits = 0;
+    state.lastRunInput = null;
+    state.coworkPrefs = {
+      agentTaggingPolicy: "all-agent-commits",
+      operatorHandle: "@charles",
+    };
     state.metadataRequests = [];
     state.afterGitAction = undefined;
     state.run = null;
@@ -304,5 +343,77 @@ describe("Git actions while thread details load", () => {
     expect(state.commits).toBe(1);
     expect(state.draft.branch).toBe("feature");
     expect(state.metadataRequests).toEqual([]);
+  });
+
+  it("attaches enforced agent commitAttribution by default on all-agent-commits policy", async () => {
+    state.shell = {
+      branch: "main",
+      id: "thread",
+      providerInstanceId: "claudeAgent",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+    };
+    await renderActions()({ action: "commit" });
+
+    expect(state.lastRunInput?.commitAttribution).toEqual({
+      agents: [
+        {
+          agentId: "thread:thread",
+          provider: "claudeAgent",
+          model: "claude-sonnet-4-6",
+          ownerHandle: "@charles",
+        },
+      ],
+      operatorHandle: "@charles",
+      sessionId: "thread",
+    });
+  });
+
+  it("attaches delegatedByHandle and L3 tier on cowork/ guest branches under teamwork-only policy", async () => {
+    state.coworkPrefs = {
+      agentTaggingPolicy: "teamwork-only",
+      operatorHandle: "@charles",
+    };
+    state.gitStatusRefName = "main";
+    await renderActions()({ action: "commit" });
+    expect(state.lastRunInput?.commitAttribution).toBeUndefined();
+
+    state.gitStatusRefName = "cowork/alice/fix-auth";
+    state.shell = {
+      branch: "cowork/alice/fix-auth",
+      id: "thread",
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+    };
+    await renderActions()({ action: "commit_push" });
+    expect(state.lastRunInput?.commitAttribution).toEqual({
+      agents: [
+        {
+          agentId: "thread:thread",
+          provider: "codex",
+          model: "gpt-5.4",
+          ownerHandle: "@alice",
+        },
+      ],
+      operatorHandle: "@charles",
+      delegatedByHandle: "@alice",
+      accessTier: "L3",
+      sessionId: "thread",
+    });
+  });
+
+  it("omits commitAttribution when agentTaggingPolicy is off or action is push-only", async () => {
+    state.coworkPrefs = {
+      agentTaggingPolicy: "off",
+      operatorHandle: "@charles",
+    };
+    await renderActions()({ action: "commit" });
+    expect(state.lastRunInput?.commitAttribution).toBeUndefined();
+
+    state.coworkPrefs = {
+      agentTaggingPolicy: "all-agent-commits",
+      operatorHandle: "@charles",
+    };
+    await renderActions()({ action: "push" });
+    expect(state.lastRunInput?.commitAttribution).toBeUndefined();
   });
 });

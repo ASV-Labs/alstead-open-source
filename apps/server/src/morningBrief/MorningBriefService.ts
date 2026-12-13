@@ -43,6 +43,7 @@ import {
   type MorningBriefSchedulePolicyPatch,
   MorningBriefSnapshot,
   type MorningBriefStateResponse,
+  type MorningBriefTeamworkReport,
   ProjectId,
   TASK_LANES,
   type TaskLane,
@@ -66,6 +67,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as AgentBoardService from "../agentBoard/AgentBoardService.ts";
 import * as ServerConfig from "../config.ts";
+import * as CoworkService from "../cowork/CoworkService.ts";
 import * as InferenceGateway from "../inference/InferenceGateway.ts";
 import * as InferenceServerRegistry from "../inference/InferenceServerRegistry.ts";
 import {
@@ -142,6 +144,10 @@ export interface MorningBriefServiceOptions {
   readonly projectExistsOnDisk?: (cwd: string) => Promise<boolean>;
   /** Optional explicit open board card counter (defaults to `AgentBoardService` when present). */
   readonly getOpenBoardCardCounts?: () => Effect.Effect<ReadonlyMap<ProjectId, number>>;
+  /** Optional explicit teamwork digest provider (defaults to `CoworkService` when present). */
+  readonly getTeamworkDigest?: (
+    projects: ReadonlyArray<CoworkService.CoworkDigestProjectSource>,
+  ) => Effect.Effect<MorningBriefTeamworkReport | undefined>;
   /** Optional explicit inference server snapshot provider (defaults to `InferenceServerRegistry`). */
   readonly listInferenceServers?: () => Effect.Effect<ReadonlyArray<InferenceServerSnapshot>>;
   /** Optional explicit model unloader (defaults to `InferenceServerRegistry.unloadModel`). */
@@ -1074,6 +1080,7 @@ export const makeWith = (
     const processRunnerOption = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     const projectStoreOption = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
     const agentBoardOption = yield* Effect.serviceOption(AgentBoardService.AgentBoardService);
+    const coworkOption = yield* Effect.serviceOption(CoworkService.CoworkService);
     const registryOption = yield* Effect.serviceOption(
       InferenceServerRegistry.InferenceServerRegistry,
     );
@@ -1471,6 +1478,22 @@ export const makeWith = (
             options.generateBriefId?.() ??
             `brief_${finishedAtMs}_${NodeCrypto.randomBytes(4).toString("hex")}`;
 
+          const teamworkProjectSources: ReadonlyArray<CoworkService.CoworkDigestProjectSource> =
+            pulses.map((pulse) => ({
+              projectName: pulse.projectName,
+              cwd: pulse.cwd,
+            }));
+          const teamwork: MorningBriefTeamworkReport | undefined =
+            options.getTeamworkDigest !== undefined
+              ? yield* options
+                  .getTeamworkDigest(teamworkProjectSources)
+                  .pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+              : Option.isSome(coworkOption)
+                ? yield* coworkOption.value
+                    .getTeamworkDigest(teamworkProjectSources)
+                    .pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+                : undefined;
+
           const snapshot: MorningBriefSnapshot = {
             briefId,
             generatedAt: nowIso(),
@@ -1486,6 +1509,7 @@ export const makeWith = (
             durationMs,
             unloadedAfterRun,
             fallbackReason,
+            ...(teamwork !== undefined ? { teamwork } : {}),
           };
 
           const current = yield* Ref.get(stateRef);

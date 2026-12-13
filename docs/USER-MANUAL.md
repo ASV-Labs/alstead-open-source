@@ -85,7 +85,7 @@ When you open the Workshop web URL (`http://127.0.0.1:3773` by default) from a n
 
 Once paired, you land directly in your **Alstead Workshop** workspace:
 
-![Alstead Workshop main workspace](./images/02-workspace-home.png)
+![Alstead Workshop main workspace](./images/07-morning-desk-brief.png)
 
 Every control on this screen is organized into **4 clear zones**:
 
@@ -208,7 +208,7 @@ You should **never** have to guess which model answered a turn or why. Test any 
 **Example 2 — High-Stakes Security/Database Prompt (`Stakes Guard` → `Deep` Lane):**
 
 1. Type `we leaked a production private key, verify DROP TABLE rollback` and click **Route**.
-2. Observe the amber **`Stakes Guard Active (High-Stakes Tripwire) [security, irreversible]`** banner: confidence escalates to **`96%`**, the top header pill flips to amber **`Auto · Deep`**, and Workshop automatically selects your flagship `Deep` model (`orcarouter/Qwen4-35B-A3B-abliterated:latest`).
+2. Observe the amber **`Stakes Guard Active (High-Stakes Tripwire) [security, irreversible]`** banner: confidence escalates to **`96%`**, the top header pill flips to amber **`Auto · Deep`**, and Workshop automatically selects your configured `Deep` local model (for example, `qwen3-coder:30b` or `qwen4-35b-a3b`).
 
 ### Connecting Your 9 BYOS Frontier Coding CLIs
 

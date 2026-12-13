@@ -14,6 +14,7 @@ import {
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { MORNING_BRIEF_WS_METHODS } from "./morningBrief.ts";
 import { SECURITY_SCAN_WS_METHODS } from "./securityScan.ts";
+import { COWORK_WS_METHODS } from "./cowork.ts";
 import { WS_METHODS } from "./rpc.ts";
 import { TASK_ROUTING_WS_METHODS } from "./taskRouting.ts";
 
@@ -30,6 +31,19 @@ export const SECURITY_SCAN_RPC_SCOPES = {
   [SECURITY_SCAN_WS_METHODS.securityScanRun]: AuthFilesystemReadScope,
   [SECURITY_SCAN_WS_METHODS.securityScanUnstageAndIgnore]: AuthSourceControlWriteScope,
   [SECURITY_SCAN_WS_METHODS.securityScanAllowlistFinding]: AuthSourceControlWriteScope,
+} as const;
+
+/** Scopes for `cowork.*` endpoints in `WsWorkshopRpcGroup` (RFC-001). */
+export const COWORK_RPC_SCOPES = {
+  [COWORK_WS_METHODS.coworkListPolicies]: AuthOrchestrationReadScope,
+  [COWORK_WS_METHODS.coworkUpsertPolicy]: AuthSettingsWriteScope,
+  [COWORK_WS_METHODS.coworkListGuestSessions]: AuthOrchestrationReadScope,
+  [COWORK_WS_METHODS.coworkCreateGuestSession]: AuthOrchestrationOperateScope,
+  [COWORK_WS_METHODS.coworkFreezeGuestSession]: AuthOrchestrationOperateScope,
+  [COWORK_WS_METHODS.coworkRevokeGuestSession]: AuthOrchestrationOperateScope,
+  [COWORK_WS_METHODS.coworkQuery]: AuthOrchestrationOperateScope,
+  [COWORK_WS_METHODS.coworkListEscalations]: AuthOrchestrationReadScope,
+  [COWORK_WS_METHODS.coworkResolveEscalation]: AuthOrchestrationOperateScope,
 } as const;
 
 /** Incremental client enforcement; the server still authorizes every request. */
@@ -96,6 +110,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [TASK_ROUTING_WS_METHODS.localComputeBenchmarkModels]: AuthOrchestrationOperateScope,
   ...MORNING_BRIEF_RPC_SCOPES,
   ...SECURITY_SCAN_RPC_SCOPES,
+  ...COWORK_RPC_SCOPES,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag =
@@ -137,6 +152,25 @@ export function clientRpcRequiredScopes(
     method === SECURITY_SCAN_WS_METHODS.securityScanAllowlistFinding
   ) {
     return [AuthSourceControlWriteScope, AuthFilesystemWriteScope];
+  }
+  if (
+    method === COWORK_WS_METHODS.coworkUpsertPolicy &&
+    input !== null &&
+    typeof input === "object" &&
+    "accessTier" in input &&
+    (input as { readonly accessTier?: unknown }).accessTier === "L4"
+  ) {
+    return [AuthSettingsWriteScope, AuthTerminalOperateScope];
+  }
+  if (method === COWORK_WS_METHODS.coworkCreateGuestSession) {
+    const isFullAccess =
+      input !== null &&
+      typeof input === "object" &&
+      "accessTier" in input &&
+      (input as { readonly accessTier?: unknown }).accessTier === "L4";
+    return isFullAccess
+      ? [AuthOrchestrationOperateScope, AuthSourceControlWriteScope, AuthTerminalOperateScope]
+      : [AuthOrchestrationOperateScope, AuthSourceControlWriteScope];
   }
   if (Object.hasOwn(TASK_ROUTING_RPC_SCOPES, method)) {
     return [TASK_ROUTING_RPC_SCOPES[method as keyof typeof TASK_ROUTING_RPC_SCOPES]];

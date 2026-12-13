@@ -106,7 +106,7 @@ export const QUICK_RUN_RECIPES: readonly QuickRunRecipe[] = [
   {
     id: "private-local",
     title: "Private local chat",
-    description: "100% on-device local model — zero cloud egress.",
+    description: "100% on-device local model — zero cloud model inference.",
     prompt: "Using an on-device local model, help me work through ",
     suggestedLane: "quick",
     suggestedEffort: "QUICK",

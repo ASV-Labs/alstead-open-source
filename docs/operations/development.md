@@ -203,7 +203,7 @@ private key as the secret; never commit it:
 
 ```sh
 openssl genpkey -algorithm ed25519 -out workshop-runtime-signing.pem
-gh secret set WORKSHOP_RUNTIME_SIGNING_KEY --repo ASV-Labs/alstead-open-source < workshop-runtime-signing.pem
+gh secret set WORKSHOP_RUNTIME_SIGNING_KEY --repo ASV-Labs/alstead-workshop < workshop-runtime-signing.pem
 openssl pkey -in workshop-runtime-signing.pem -pubout -outform DER | base64   # the public key
 ```
 

@@ -76,6 +76,47 @@ export type MorningBriefProjectPulse = typeof MorningBriefProjectPulse.Type;
 export const MorningBriefMode = Schema.Literals(["local-llm", "deterministic-offline"]);
 export type MorningBriefMode = typeof MorningBriefMode.Type;
 
+export const MorningBriefTeamworkGuestItem = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+  projectName: TrimmedNonEmptyString,
+  ownerHandle: TrimmedNonEmptyString,
+  agentDisplayName: TrimmedNonEmptyString,
+  accessTier: Schema.Literals(["L0", "L1", "L2", "L3", "L4"]),
+  branchName: TrimmedNonEmptyString,
+  status: Schema.Literals(["active", "frozen", "revoked"]),
+});
+export type MorningBriefTeamworkGuestItem = typeof MorningBriefTeamworkGuestItem.Type;
+
+export const MorningBriefTeamworkEscalationItem = Schema.Struct({
+  escalationId: TrimmedNonEmptyString,
+  projectName: TrimmedNonEmptyString,
+  callerHandle: TrimmedNonEmptyString,
+  question: TrimmedNonEmptyString,
+  createdAt: IsoDateTime,
+});
+export type MorningBriefTeamworkEscalationItem = typeof MorningBriefTeamworkEscalationItem.Type;
+
+export const MorningBriefTeamworkCommitItem = Schema.Struct({
+  projectName: TrimmedNonEmptyString,
+  commitSha: TrimmedNonEmptyString,
+  subject: TrimmedNonEmptyString,
+  agents: Schema.Array(TrimmedNonEmptyString),
+  operatorHandle: Schema.NullOr(TrimmedNonEmptyString),
+  delegatedByHandle: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type MorningBriefTeamworkCommitItem = typeof MorningBriefTeamworkCommitItem.Type;
+
+export const MorningBriefTeamworkReport = Schema.Struct({
+  questionsDeflectedLast24h: NonNegativeInt,
+  pendingEscalationsCount: NonNegativeInt,
+  activeGuestWorktreesCount: NonNegativeInt,
+  summary: Schema.String,
+  activeGuestWorktrees: Schema.Array(MorningBriefTeamworkGuestItem),
+  pendingEscalations: Schema.Array(MorningBriefTeamworkEscalationItem),
+  attributedCommits: Schema.Array(MorningBriefTeamworkCommitItem),
+});
+export type MorningBriefTeamworkReport = typeof MorningBriefTeamworkReport.Type;
+
 export const MorningBriefSnapshot = Schema.Struct({
   briefId: TrimmedNonEmptyString,
   generatedAt: IsoDateTime,
@@ -93,6 +134,8 @@ export const MorningBriefSnapshot = Schema.Struct({
   unloadedAfterRun: Schema.Boolean,
   /** Diagnostic reason when offline deterministic fallback occurred; `null` on live local-llm runs. */
   fallbackReason: Schema.optional(Schema.NullOr(Schema.String)),
+  /** Dedicated Teamwork report surface (RFC-001: split Personal | Teamwork digest). */
+  teamwork: Schema.optional(MorningBriefTeamworkReport),
 });
 export type MorningBriefSnapshot = typeof MorningBriefSnapshot.Type;
 

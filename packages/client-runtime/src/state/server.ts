@@ -1,4 +1,5 @@
 import {
+  COWORK_WS_METHODS,
   type EnvironmentId,
   MORNING_BRIEF_WS_METHODS,
   SECURITY_SCAN_WS_METHODS,
@@ -1547,6 +1548,44 @@ export function createServerEnvironmentAtoms<R, E>(
     allowlistSecurityFinding: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:security-scan:allowlist-finding",
       tag: SECURITY_SCAN_WS_METHODS.securityScanAllowlistFinding,
+    }),
+    listCoworkPolicies: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cowork:list-policies",
+      tag: COWORK_WS_METHODS.coworkListPolicies,
+    }),
+    upsertCoworkPolicy: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cowork:upsert-policy",
+      tag: COWORK_WS_METHODS.coworkUpsertPolicy,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    listCoworkGuestSessions: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cowork:list-guest-sessions",
+      tag: COWORK_WS_METHODS.coworkListGuestSessions,
+    }),
+    createCoworkGuestSession: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cowork:create-guest-session",
+      tag: COWORK_WS_METHODS.coworkCreateGuestSession,
+    }),
+    freezeCoworkGuestSession: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cowork:freeze-guest-session",
+      tag: COWORK_WS_METHODS.coworkFreezeGuestSession,
+    }),
+    revokeCoworkGuestSession: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cowork:revoke-guest-session",
+      tag: COWORK_WS_METHODS.coworkRevokeGuestSession,
+    }),
+    queryCowork: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cowork:query",
+      tag: COWORK_WS_METHODS.coworkQuery,
+    }),
+    listCoworkEscalations: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cowork:list-escalations",
+      tag: COWORK_WS_METHODS.coworkListEscalations,
+    }),
+    resolveCoworkEscalation: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cowork:resolve-escalation",
+      tag: COWORK_WS_METHODS.coworkResolveEscalation,
     }),
   };
 }

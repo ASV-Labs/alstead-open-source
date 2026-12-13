@@ -43,6 +43,8 @@ import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { BoardToolkit } from "./toolkits/board/tools.ts";
 import * as BoardHandlers from "./toolkits/board/handlers.ts";
+import { CoworkToolkit } from "./toolkits/cowork/tools.ts";
+import * as CoworkHandlers from "./toolkits/cowork/handlers.ts";
 import * as PreviewHandlers from "./toolkits/preview/handlers.ts";
 import {
   PreviewSnapshotTool,
@@ -869,6 +871,8 @@ export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandl
 
 export const layerBoardToolkit = toolkitRegistration(BoardToolkit, BoardHandlers.layer);
 
+export const layerCoworkToolkit = toolkitRegistration(CoworkToolkit, CoworkHandlers.layer);
+
 const layerWorktreeToolkitRegistration = toolkitRegistration(
   WorktreeToolkit,
   WorktreeHandlers.layer,
@@ -929,6 +933,7 @@ export const layer = Layer.mergeAll(
   layerOrchestratorToolkit,
   layerThreadToolkit,
   layerBoardToolkit,
+  layerCoworkToolkit,
   layerAttachmentToolkit,
   layerProjectRegistration,
   layerEnvironmentToolkit,

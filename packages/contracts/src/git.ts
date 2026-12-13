@@ -123,11 +123,31 @@ export const VcsPullInput = Schema.Struct({
 });
 export type VcsPullInput = typeof VcsPullInput.Type;
 
+export const GitCommitAgentContributor = Schema.Struct({
+  agentId: TrimmedNonEmptyStringSchema,
+  displayName: Schema.optional(TrimmedNonEmptyStringSchema),
+  provider: Schema.optional(TrimmedNonEmptyStringSchema),
+  model: Schema.optional(TrimmedNonEmptyStringSchema),
+  ownerHandle: Schema.optional(TrimmedNonEmptyStringSchema),
+});
+export type GitCommitAgentContributor = typeof GitCommitAgentContributor.Type;
+
+export const GitCommitAttribution = Schema.Struct({
+  agents: Schema.Array(GitCommitAgentContributor).check(Schema.isMinLength(1)),
+  operatorHandle: Schema.optional(TrimmedNonEmptyStringSchema),
+  delegatedByHandle: Schema.optional(TrimmedNonEmptyStringSchema),
+  accessTier: Schema.optional(Schema.Literals(["L0", "L1", "L2", "L3", "L4"])),
+  sessionId: Schema.optional(TrimmedNonEmptyStringSchema),
+});
+export type GitCommitAttribution = typeof GitCommitAttribution.Type;
+
 export const GitRunStackedActionInput = Schema.Struct({
   actionId: TrimmedNonEmptyStringSchema,
   cwd: TrimmedNonEmptyStringSchema,
   action: GitStackedAction,
   commitMessage: Schema.optional(TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(10_000))),
+  /** Enforced Git agent tagging metadata appended as standardized trailers on commit (RFC-001). */
+  commitAttribution: Schema.optional(GitCommitAttribution),
   featureBranch: Schema.optional(Schema.Boolean),
   filePaths: Schema.optional(
     Schema.Array(TrimmedNonEmptyStringSchema).check(Schema.isMinLength(1)),

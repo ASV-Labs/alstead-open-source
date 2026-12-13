@@ -1,14 +1,12 @@
 # Alstead Open Source
 
-**The local-first autonomous AI coding workstation — open source (Apache 2.0), zero mandatory account, zero telemetry.**
+**The local-first autonomous AI coding workstation — open source (Apache 2.0), zero mandatory account, zero telemetry, zero-egress by default.**
 
-Alstead Open Source (**Alstead Workshop**) runs local models and frontier coding agents directly on your hardware and lets you drive them from the macOS/Windows/Linux Electron desktop app, single-origin web app, foldable-ready mobile app, and Wear OS companion. Start locally in 5 seconds with no account required — or self-host [`infra/relay`](./infra/relay/README.md) free forever (or opt into **Alstead Anywhere** for managed cloud relay and push notifications).
+Alstead Open Source (**Alstead Workshop**) runs local models and frontier coding agents directly on your hardware and lets you drive them from the macOS/Windows/Linux Electron desktop app, single-origin web app, foldable-ready mobile app, and Wear OS companion. Start locally in 5 seconds with no account required — optional network features (Patchline Security Desk advisories, Co-Work team agents `L0 Off` by default, self-hosted [`infra/relay`](./infra/relay/README.md), and **Alstead Anywhere**) are strictly opt-in.
 
 <p align="center">
   <img src="./docs/images/07-morning-desk-brief.png" alt="Alstead Workshop — Frosted-glass workspace with Morning Desk Brief, Quick Runs, Effort Presets, and Local Compute Bar" width="100%" />
 </p>
-
-> **Video Walkthrough:** _Demo video coming soon — will be embedded here ahead of public launch._
 
 ---
 
@@ -110,15 +108,13 @@ Data lives in `~/.alstead/workshop` (`0700` userdata/backups, `0600` SQLite stat
 
 ## Verified Local Apple Silicon Benchmarks (`$0.00`, Auto-Unloaded)
 
-Measured live inside **Settings → Local models → Run `$0` Local Benchmark** (and `node scripts/benchmark-local-models.ts`) on Apple M5 Max (128 GB unified memory, Ollama `0.40.21`, sequential 1-at-a-time, `{"models":[]}` post-unload; decode throughput varies with system load and thermal state — e.g., `125–153 tok/s` on `qwen3-coder:30b`, `72–87 tok/s` on `qwen3.5-9b-quick`, `79.8–103.8 tok/s` on `Qwen4-35B-A3B`):
+Measured live inside **Settings → Local models → Run `$0` Local Benchmark** (and `node scripts/benchmark-local-models.ts`) on Apple M5 Max (128 GB unified memory, Ollama `0.40.21`, sequential 1-at-a-time, `{"models":[]}` post-unload; decode throughput varies with system load and thermal state — see [docs/benchmarks/EVIDENCE-1.3.md](./docs/benchmarks/EVIDENCE-1.3.md) for full reproducible benchmark records):
 
-| Model                                         | Size    | TTFT    | Decode Speed    | Auto-Tuned JEV Lane |
-| :-------------------------------------------- | :------ | :------ | :-------------- | :------------------ |
-| `qwen3.5-9b-quick:q4km`                       | 5.29 GB | 1907 ms | **85.4 tok/s**  | `Quick`             |
-| `qwen3-coder:30b`                             | 17.3 GB | 3209 ms | **149.1 tok/s** | `Code`              |
-| `orcarouter/Qwen4-35B-A3B-abliterated:latest` | 30.8 GB | 3750 ms | **101.1 tok/s** | `Deep`              |
-| `qwen3-coder-30b-a3b-abliterated:q5km`        | 20.2 GB | 3735 ms | 130.9 tok/s     | —                   |
-| `qwen3.8-27b-uncensored:q4km`                 | 15.7 GB | 3947 ms | 29.6 tok/s      | —                   |
+| Model                   | Size    | TTFT    | Decode Speed    | Auto-Tuned JEV Lane |
+| :---------------------- | :------ | :------ | :-------------- | :------------------ |
+| `qwen3.5-9b-quick:q4km` | 5.29 GB | 1907 ms | **85.4 tok/s**  | `Quick`             |
+| `qwen3-coder:30b`       | 17.3 GB | 3209 ms | **149.1 tok/s** | `Code`              |
+| `qwen4-35b-a3b`         | 30.8 GB | 3750 ms | **101.1 tok/s** | `Deep`              |
 
 > **Honest Note on Stakes Guard:** Workshop's 6-domain Stakes Guard is a fast lexical **keyword tripwire** designed to bump obvious high-stakes prompts (medical, safety, legal, financial, security, destructive) to your `Deep` lane. It is a helpful routing heuristic, not a safety guarantee.
 

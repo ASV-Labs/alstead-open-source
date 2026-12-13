@@ -95,6 +95,8 @@ import {
   type TerminalEvent,
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
+  COWORK_WS_METHODS,
+  CoworkError,
   MORNING_BRIEF_WS_METHODS,
   SECURITY_SCAN_WS_METHODS,
   SecurityScanError,
@@ -228,6 +230,7 @@ import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as ComputerHardware from "./resourceTelemetry/ComputerHardware.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as LocalModels from "./localModels/LocalModels.ts";
+import * as CoworkService from "./cowork/CoworkService.ts";
 import * as MorningBriefService from "./morningBrief/MorningBriefService.ts";
 import * as SecurityScanService from "./security/SecurityScanService.ts";
 import * as UsageService from "./usage/UsageService.ts";
@@ -3156,6 +3159,7 @@ const layerWsWorkshopRpc = ServerWsWorkshopRpcGroup.toLayer(
     const localModels = yield* LocalModels.LocalModels;
     const morningBrief = yield* MorningBriefService.MorningBriefService;
     const securityScan = yield* SecurityScanService.SecurityScanService;
+    const cowork = yield* CoworkService.CoworkService;
     const projects = yield* ProjectStore.ProjectStoreV2;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const localComputeTelemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
@@ -3187,6 +3191,17 @@ const layerWsWorkshopRpc = ServerWsWorkshopRpcGroup.toLayer(
         }
       });
 
+    const assertRegisteredCoworkCwd = (cwd: string) =>
+      assertRegisteredScanCwd(cwd).pipe(
+        Effect.mapError(
+          () =>
+            new CoworkError({
+              code: "forbidden_cwd",
+              message: "Co-Work target must be inside a registered project or active worktree.",
+            }),
+        ),
+      );
+
     return ServerWsWorkshopRpcGroup.of({
       [WS_METHODS.agentBoardSubscribe]: (_input) => agentBoard.subscribe(),
       [WS_METHODS.agentBoardMutate]: (input) => agentBoard.mutate(input),
@@ -3214,6 +3229,22 @@ const layerWsWorkshopRpc = ServerWsWorkshopRpcGroup.toLayer(
         assertRegisteredScanCwd(input.cwd).pipe(
           Effect.andThen(securityScan.allowlistFinding(input)),
         ),
+      [COWORK_WS_METHODS.coworkListPolicies]: (_input) => cowork.listPolicies(),
+      [COWORK_WS_METHODS.coworkUpsertPolicy]: (input) =>
+        assertRegisteredCoworkCwd(input.projectCwd).pipe(
+          Effect.andThen(cowork.upsertPolicy(input)),
+        ),
+      [COWORK_WS_METHODS.coworkListGuestSessions]: (input) => cowork.listGuestSessions(input),
+      [COWORK_WS_METHODS.coworkCreateGuestSession]: (input) =>
+        assertRegisteredCoworkCwd(input.projectCwd).pipe(
+          Effect.andThen(cowork.createGuestSession(input)),
+        ),
+      [COWORK_WS_METHODS.coworkFreezeGuestSession]: (input) => cowork.freezeGuestSession(input),
+      [COWORK_WS_METHODS.coworkRevokeGuestSession]: (input) => cowork.revokeGuestSession(input),
+      [COWORK_WS_METHODS.coworkQuery]: (input) =>
+        assertRegisteredCoworkCwd(input.projectCwd).pipe(Effect.andThen(cowork.query(input))),
+      [COWORK_WS_METHODS.coworkListEscalations]: (input) => cowork.listEscalations(input),
+      [COWORK_WS_METHODS.coworkResolveEscalation]: (input) => cowork.resolveEscalation(input),
       [TASK_ROUTING_WS_METHODS.localComputeBenchmarkModels]: (input) =>
         localComputeTelemetry.benchmarkLocalModels(input),
     });
