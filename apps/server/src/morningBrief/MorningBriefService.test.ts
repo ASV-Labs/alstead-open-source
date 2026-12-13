@@ -1158,16 +1158,22 @@ describe("MorningBriefService end-to-end behavior", () => {
             publishedSummary: "CI runs pnpm test on every pull request.",
           });
           // 1 deflected query + 1 escalated query + 1 active guest worktree
-          yield* cowork.query({
-            projectCwd: repoDir,
-            callerHandle: "@alice",
-            prompt: "How does CI run tests?",
-          });
-          yield* cowork.query({
-            projectCwd: repoDir,
-            callerHandle: "@bob",
-            prompt: "What is the unknownProductionMigrationSchedule?",
-          });
+          yield* cowork.query(
+            {
+              projectCwd: repoDir,
+              callerHandle: "@alice",
+              prompt: "How does CI run tests?",
+            },
+            { authenticatedCallerId: "sess-alice", authenticatedCallerLabel: "@alice" },
+          );
+          yield* cowork.query(
+            {
+              projectCwd: repoDir,
+              callerHandle: "@bob",
+              prompt: "What is the unknownProductionMigrationSchedule?",
+            },
+            { authenticatedCallerId: "sess-bob", authenticatedCallerLabel: "@bob" },
+          );
           yield* cowork.createGuestSession({
             projectCwd: repoDir,
             projectName: "TeamRepo",

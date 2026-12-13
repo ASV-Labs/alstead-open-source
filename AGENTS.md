@@ -1,6 +1,6 @@
 # Alstead Workshop (`alstead-workshop`)
 
-Alstead Workshop is a local-first autonomous coding and AI workstation (MIT open source, derived from T3 Code). A Node/Effect WebSocket server orchestrates local inference (JEV task-aware model auto-switching + Metal/CUDA VRAM telemetry) and 9 BYOS frontier coding CLIs (Claude Code, Codex, Gemini, Grok, Cursor, OpenCode, Hermes, Pi, Muse) across web, Electron desktop, foldable mobile (React Native), and Wear OS / Galaxy Watch surfaces.
+Alstead Workshop is a local-first autonomous coding and AI workstation (Apache-2.0 open source, derived from T3 Code (MIT)). A Node/Effect WebSocket server orchestrates local inference (JEV task-aware model auto-switching + Metal/CUDA VRAM telemetry) and 9 BYOS frontier coding CLIs (Claude Code, Codex, Gemini, Grok, Cursor, OpenCode, Hermes, Pi, Muse) across web, Electron desktop, foldable mobile (React Native), and Wear OS / Galaxy Watch surfaces.
 
 Active release branches are maintained in the repository.
 

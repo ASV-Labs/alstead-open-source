@@ -54,7 +54,7 @@ Alstead already has ~70% of the foundational infrastructure built across both re
 - `packages/domain/sql/0031_workspace_sessions.sql` + `0128_agent_job_settlement_receipts.sql` — Multi-user workspace RBAC and append-only attribution ledger.
 - `pgvector` semantic memory store — Foundation for Always-On Cloud Shadow Q&A.
 
-### Alstead Workshop (`alstead-workshop` / `alstead-open-source`)
+### Alstead Workshop (Desktop & Local Server)
 
 - `apps/server/src/relay/AgentAwarenessRelay.ts` + `infra/relay/` — Signed relay JWT publishing and self-hostable Cloudflare Worker relay.
 - `packages/contracts/src/clientRpcPermissions.ts` + `apps/server/src/auth/RpcAuthorization.ts` — Payload-aware per-RPC scope enforcement (`filesystem:read`, `filesystem:write`, `source-control:write`, `terminal:operate`).

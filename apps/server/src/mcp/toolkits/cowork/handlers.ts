@@ -2,8 +2,32 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as CoworkService from "../../../cowork/CoworkService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { CoworkToolkit } from "./tools.ts";
+
+function resolveMcpTrustedCaller(
+  scope: McpInvocationContext.McpInvocationScope,
+): CoworkService.CoworkQueryTrustedContext | null {
+  if (scope.client !== undefined) {
+    const sessionId = scope.client.sessionId.trim();
+    if (sessionId.length === 0) return null;
+    const label = scope.client.label.trim();
+    return {
+      authenticatedCallerId: `mcp-client:${sessionId}`,
+      ...(label.length > 0 ? { authenticatedCallerLabel: label } : {}),
+    };
+  }
+  if (scope.thread !== undefined) {
+    const threadId = scope.thread.threadId.trim();
+    if (threadId.length === 0) return null;
+    return {
+      authenticatedCallerId: `mcp-thread:${threadId}`,
+      authenticatedCallerLabel: `thread:${threadId}`,
+    };
+  }
+  return null;
+}
 
 export const layer = McpToolAccess.toLayer(CoworkToolkit, {
   ask_coworker_agent: McpToolAccess.reads((input) =>
@@ -16,21 +40,37 @@ export const layer = McpToolAccess.toLayer(CoworkToolkit, {
         });
       }
 
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const trustedCaller = resolveMcpTrustedCaller(scope);
+      if (trustedCaller === null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Authenticated MCP caller context is required for ask_coworker_agent.",
+        });
+      }
+
       const cowork = yield* CoworkService.CoworkService;
       return yield* cowork
-        .query({
-          projectCwd: input.projectCwd,
-          callerHandle: input.callerHandle,
-          prompt: input.prompt,
-          hopCount,
-          ...(input.callerAgentId !== undefined ? { callerAgentId: input.callerAgentId } : {}),
-          ...(input.visitedAgents !== undefined ? { visitedAgents: input.visitedAgents } : {}),
-        })
+        .query(
+          {
+            projectCwd: input.projectCwd,
+            callerHandle:
+              trustedCaller.authenticatedCallerLabel ?? trustedCaller.authenticatedCallerId,
+            prompt: input.prompt,
+            hopCount,
+            ...(input.callerAgentId !== undefined ? { callerAgentId: input.callerAgentId } : {}),
+            ...(input.visitedAgents !== undefined ? { visitedAgents: input.visitedAgents } : {}),
+          },
+          trustedCaller,
+        )
         .pipe(
           Effect.mapError(
             (error) =>
               new OrchestratorMcpFailure({
-                code: error.code === "access_denied" ? "capability_denied" : "invalid_request",
+                code:
+                  error.code === "access_denied" || error.code === "caller_not_allowed"
+                    ? "capability_denied"
+                    : "invalid_request",
                 message: error.message,
               }),
           ),

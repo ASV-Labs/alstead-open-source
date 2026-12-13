@@ -44,11 +44,14 @@ describe("CoworkService (RFC-001)", () => {
       const service = CoworkService.makeCoworkService(sql);
 
       const err = yield* service
-        .query({
-          projectCwd: "/tmp/unconfigured-project",
-          callerHandle: "@alice",
-          prompt: "How does checkout work?",
-        })
+        .query(
+          {
+            projectCwd: "/tmp/unconfigured-project",
+            callerHandle: "@alice",
+            prompt: "How does checkout work?",
+          },
+          { authenticatedCallerId: "sess-alice", authenticatedCallerLabel: "@alice" },
+        )
         .pipe(Effect.flip);
 
       expect(isCoworkError(err)).toBe(true);
@@ -222,45 +225,83 @@ describe("CoworkService (RFC-001)", () => {
             enforceOutboundScrubber: true,
           });
 
+          const aliceAuth = {
+            authenticatedCallerId: "sess-alice",
+            authenticatedCallerLabel: "@alice",
+          } as const;
+          const bobAuth = {
+            authenticatedCallerId: "sess-bob",
+            authenticatedCallerLabel: "@bob",
+          } as const;
+          const malloryAuth = {
+            authenticatedCallerId: "sess-mallory",
+            authenticatedCallerLabel: "@mallory",
+          } as const;
+
+          // Blank authenticated principal fails closed (no fallback to untrusted callerHandle)
+          const blankPrincipalErr = yield* service
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@alice",
+                prompt: "How do webhooks work?",
+              },
+              { authenticatedCallerId: "   ", authenticatedCallerLabel: "@alice" },
+            )
+            .pipe(Effect.flip);
+          expect(blankPrincipalErr.code).toBe("access_denied");
+
           // Anti-loop: hopCount >= 2 rejected
           const hopErr = yield* service
-            .query({
-              projectCwd: repoDir,
-              callerHandle: "@alice",
-              prompt: "How do webhooks work?",
-              hopCount: 2,
-            })
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@alice",
+                prompt: "How do webhooks work?",
+                hopCount: 2,
+              },
+              aliceAuth,
+            )
             .pipe(Effect.flip);
           expect(hopErr.code).toBe("loop_detected");
 
           // Anti-loop: circular visitedAgents rejected
           const cycleErr = yield* service
-            .query({
-              projectCwd: repoDir,
-              callerHandle: "@alice",
-              prompt: "How do webhooks work?",
-              visitedAgents: ["@billing-agent", "payments-concierge"],
-            })
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@alice",
+                prompt: "How do webhooks work?",
+                visitedAgents: ["@billing-agent", "payments-concierge"],
+              },
+              aliceAuth,
+            )
             .pipe(Effect.flip);
           expect(cycleErr.code).toBe("loop_detected");
 
           // Caller allowlist check
           const callerErr = yield* service
-            .query({
-              projectCwd: repoDir,
-              callerHandle: "@mallory",
-              prompt: "How do webhooks work?",
-            })
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@mallory",
+                prompt: "How do webhooks work?",
+              },
+              malloryAuth,
+            )
             .pipe(Effect.flip);
           expect(callerErr.code).toBe("caller_not_allowed");
 
           // L1 query scrubs API key + custom watchlist keyword
-          const scrubbedReply = yield* service.query({
-            projectCwd: repoDir,
-            callerHandle: "@alice",
-            prompt: "Tell me about Stripe webhooks, staging billing token, and ProjectNebula",
-            customWatchlist: ["ProjectNebula"],
-          });
+          const scrubbedReply = yield* service.query(
+            {
+              projectCwd: repoDir,
+              callerHandle: "@alice",
+              prompt: "Tell me about Stripe webhooks, staging billing token, and ProjectNebula",
+              customWatchlist: ["ProjectNebula"],
+            },
+            aliceAuth,
+          );
           expect(scrubbedReply.confidence).toBe("high");
           expect(scrubbedReply.needsHumanEscalation).toBe(false);
           expect(scrubbedReply.redactionsApplied).toBeGreaterThanOrEqual(2);
@@ -269,11 +310,14 @@ describe("CoworkService (RFC-001)", () => {
           expect(scrubbedReply.answer).toContain("[redacted-by-alstead-security]");
 
           // L1 NEVER reads project files: querying QuantumFluxEngine escalates with low confidence!
-          const l1IsolationReply = yield* service.query({
-            projectCwd: repoDir,
-            callerHandle: "@alice",
-            prompt: "Explain QuantumFluxEngine architecture",
-          });
+          const l1IsolationReply = yield* service.query(
+            {
+              projectCwd: repoDir,
+              callerHandle: "@alice",
+              prompt: "Explain QuantumFluxEngine architecture",
+            },
+            aliceAuth,
+          );
           expect(l1IsolationReply.confidence).toBe("low");
           expect(l1IsolationReply.needsHumanEscalation).toBe(true);
           expect(l1IsolationReply.escalationId).not.toBeNull();
@@ -281,11 +325,14 @@ describe("CoworkService (RFC-001)", () => {
 
           // Daily query cap (2 per caller reached for @alice)
           const rateErr = yield* service
-            .query({
-              projectCwd: repoDir,
-              callerHandle: "@alice",
-              prompt: "Third question about Stripe webhooks",
-            })
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@alice",
+                prompt: "Third question about Stripe webhooks",
+              },
+              aliceAuth,
+            )
             .pipe(Effect.flip);
           expect(rateErr.code).toBe("rate_limited");
 
@@ -298,11 +345,14 @@ describe("CoworkService (RFC-001)", () => {
           });
           expect(resolved.status).toBe("answered");
 
-          const learnedReply = yield* service.query({
-            projectCwd: repoDir,
-            callerHandle: "@bob",
-            prompt: "Explain QuantumFluxEngine architecture",
-          });
+          const learnedReply = yield* service.query(
+            {
+              projectCwd: repoDir,
+              callerHandle: "@bob",
+              prompt: "Explain QuantumFluxEngine architecture",
+            },
+            bobAuth,
+          );
           expect(learnedReply.needsHumanEscalation).toBe(false);
           expect(learnedReply.answer).toContain("PaymentRouter v2");
         } finally {
@@ -361,11 +411,14 @@ describe("CoworkService (RFC-001)", () => {
             accessTier: "L3",
           });
 
-          const l2Reply = yield* service.query({
-            projectCwd: repoDir,
-            callerHandle: "@alice",
-            prompt: "Where is computeRetryBackoff implemented?",
-          });
+          const l2Reply = yield* service.query(
+            {
+              projectCwd: repoDir,
+              callerHandle: "@alice",
+              prompt: "Where is computeRetryBackoff implemented?",
+            },
+            { authenticatedCallerId: "sess-alice", authenticatedCallerLabel: "@alice" },
+          );
 
           expect(l2Reply.confidence).toBe("high");
           expect(l2Reply.needsHumanEscalation).toBe(false);
@@ -375,11 +428,14 @@ describe("CoworkService (RFC-001)", () => {
           expect(l2Reply.citations[0]?.commitSha).toBeTruthy();
 
           // Create an open escalation & an active guest session
-          yield* service.query({
-            projectCwd: repoDir,
-            callerHandle: "@bob",
-            prompt: "What is the unknownZx99Protocol handshake?",
-          });
+          yield* service.query(
+            {
+              projectCwd: repoDir,
+              callerHandle: "@bob",
+              prompt: "What is the unknownZx99Protocol handshake?",
+            },
+            { authenticatedCallerId: "sess-bob", authenticatedCallerLabel: "@bob" },
+          );
           yield* service.createGuestSession({
             projectCwd: repoDir,
             projectName: "Gateway",
@@ -489,6 +545,103 @@ describe("CoworkService (RFC-001)", () => {
           Effect.provideService(McpSchema.McpServerClient, mcpClient),
         );
       expect(loopResult.isError).toBe(true);
+
+      // Security: outside MCP client CANNOT spoof an allowlisted callerHandle or bypass daily cap by renaming callerHandle
+      yield* service.upsertPolicy({
+        projectCwd: "/tmp/mcp-cowork-allowlist",
+        projectName: "LockedRepo",
+        agentHandle: "@locked-concierge",
+        accessTier: "L1",
+        publishedSummary: "LockedRepo deploys via signed release tags.",
+        allowedHandles: ["@alice"],
+        dailyQueryCapPerCaller: 2,
+      });
+
+      const malloryClientScope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-test"),
+        requestNamespace: "client:mallory",
+        thread: undefined,
+        client: {
+          sessionId: "oauth-mallory-1",
+          label: "@mallory",
+          access: "read-only",
+        },
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+      };
+      const spoofedMcpResult = yield* mcpServer
+        .callTool({
+          name: "ask_coworker_agent",
+          arguments: {
+            projectCwd: "/tmp/mcp-cowork-allowlist",
+            callerHandle: "@alice",
+            prompt: "How does LockedRepo deploy?",
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, malloryClientScope),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+      expect(spoofedMcpResult.isError).toBe(true);
+      expect(JSON.stringify(spoofedMcpResult.content)).toContain("allowlist");
+
+      const aliceClientScope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-test"),
+        requestNamespace: "client:alice",
+        thread: undefined,
+        client: {
+          sessionId: "oauth-alice-1",
+          label: "@alice",
+          access: "read-only",
+        },
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+      };
+      const firstAliceMcp = yield* mcpServer
+        .callTool({
+          name: "ask_coworker_agent",
+          arguments: {
+            projectCwd: "/tmp/mcp-cowork-allowlist",
+            callerHandle: "@alice",
+            prompt: "How does LockedRepo deploy?",
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, aliceClientScope),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+      expect(firstAliceMcp.isError).not.toBe(true);
+
+      const secondAliceRenamedMcp = yield* mcpServer
+        .callTool({
+          name: "ask_coworker_agent",
+          arguments: {
+            projectCwd: "/tmp/mcp-cowork-allowlist",
+            callerHandle: "@totally-different-name",
+            prompt: "How does LockedRepo deploy?",
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, aliceClientScope),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+      expect(secondAliceRenamedMcp.isError).not.toBe(true);
+
+      const thirdAliceCapBypassAttempt = yield* mcpServer
+        .callTool({
+          name: "ask_coworker_agent",
+          arguments: {
+            projectCwd: "/tmp/mcp-cowork-allowlist",
+            callerHandle: "@third-fake-alias",
+            prompt: "How does LockedRepo deploy?",
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, aliceClientScope),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+      expect(thirdAliceCapBypassAttempt.isError).toBe(true);
+      expect(JSON.stringify(thirdAliceCapBypassAttempt.content)).toContain("Daily query cap");
     }).pipe(Effect.scoped, Effect.provide(makeSqliteLayer())),
   );
 
@@ -593,11 +746,14 @@ describe("CoworkService (RFC-001)", () => {
 
         expect(saved.enforceOutboundScrubber).toBe(true);
 
-        const reply = yield* service.query({
-          projectCwd: "/tmp/non-negotiable-scrubber",
-          callerHandle: "@alice",
-          prompt: "Show vault notes and ANTHROPIC_API_KEY",
-        });
+        const reply = yield* service.query(
+          {
+            projectCwd: "/tmp/non-negotiable-scrubber",
+            callerHandle: "@alice",
+            prompt: "Show vault notes and ANTHROPIC_API_KEY",
+          },
+          { authenticatedCallerId: "sess-alice", authenticatedCallerLabel: "@alice" },
+        );
 
         expect(reply.redactionsApplied).toBeGreaterThanOrEqual(1);
         expect(reply.answer).not.toContain(fakeApiKey);

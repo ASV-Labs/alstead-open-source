@@ -196,11 +196,12 @@ export interface CoworkServiceOptions {
 }
 
 /**
- * Server-derived authenticated session context passed out-of-band from the transport layer
- * (e.g. WebSocket session auth) so RPC payloads cannot forge caller identity or bypass rate limits.
+ * Server-derived authenticated caller context passed out-of-band from the transport layer
+ * (WebSocket session auth or MCP invocation context) so RPC/MCP payloads cannot forge
+ * caller identity or bypass allowlists / daily rate limits.
  */
 export interface CoworkQueryTrustedContext {
-  readonly authenticatedCallerId?: string | undefined;
+  readonly authenticatedCallerId: string;
   readonly authenticatedCallerLabel?: string | undefined;
 }
 
@@ -226,7 +227,7 @@ export interface CoworkServiceShape {
   ) => Effect.Effect<CoworkGuestSession, CoworkError>;
   readonly query: (
     input: CoworkQueryInput,
-    trustedContext?: CoworkQueryTrustedContext,
+    trustedContext: CoworkQueryTrustedContext,
   ) => Effect.Effect<CoworkReplyReceipt, CoworkError>;
   readonly listEscalations: (input?: {
     readonly status?: CoworkEscalationStatus | undefined;
@@ -950,30 +951,30 @@ export function makeCoworkService(
         });
       }
 
-      // Caller allowlist check.
-      // When an unforgeable authenticated session principal is supplied by the transport layer,
-      // enforce policy.allowedHandles against the authenticated principal rather than trusting
-      // the self-reported callerHandle in the RPC payload.
-      const authenticatedCallerId = trustedContext?.authenticatedCallerId?.trim() || undefined;
-      const authenticatedCallerLabel =
-        trustedContext?.authenticatedCallerLabel?.trim() || undefined;
-      const callerNorm = normalizeHandle(input.callerHandle);
-      const formattedCaller = formatHandle(input.callerHandle);
+      // Require an unforgeable authenticated principal supplied out-of-band by the transport
+      // (WebSocket session or MCP invocation context). Never fall back to trusting the
+      // client-supplied `input.callerHandle` for allowlist matching, rate limiting, or audit.
+      const authenticatedCallerId = trustedContext.authenticatedCallerId.trim();
+      if (authenticatedCallerId.length === 0) {
+        return yield* new CoworkError({
+          code: "access_denied",
+          message: "Authenticated caller identity is required for Co-Work queries.",
+        });
+      }
+      const authenticatedCallerLabel = trustedContext.authenticatedCallerLabel?.trim() || undefined;
       if (policy.allowedHandles.length > 0) {
-        const isAllowed = authenticatedCallerId
-          ? [authenticatedCallerLabel, authenticatedCallerId].some(
-              (principal) =>
-                principal !== undefined &&
-                policy.allowedHandles.some(
-                  (allowed) => normalizeHandle(allowed) === normalizeHandle(principal),
-                ),
-            )
-          : policy.allowedHandles.some((allowed) => normalizeHandle(allowed) === callerNorm);
+        const isAllowed = [authenticatedCallerLabel, authenticatedCallerId].some(
+          (principal) =>
+            principal !== undefined &&
+            policy.allowedHandles.some(
+              (allowed) => normalizeHandle(allowed) === normalizeHandle(principal),
+            ),
+        );
 
         if (!isAllowed) {
           const deniedLabel = authenticatedCallerLabel
             ? formatHandle(authenticatedCallerLabel)
-            : (authenticatedCallerId ?? formattedCaller);
+            : authenticatedCallerId;
           return yield* new CoworkError({
             code: "caller_not_allowed",
             message: `Caller ${deniedLabel} is not on the allowlist for ${policy.projectName}.`,
@@ -981,17 +982,12 @@ export function makeCoworkService(
         }
       }
 
-      // Daily per-caller query cap.
-      // Key by unforgeable authenticated session principal when present so mutating
-      // the self-reported callerHandle in the request cannot bypass the daily cap.
-      const rateLimitKey = authenticatedCallerId
-        ? `session:${authenticatedCallerId}`
-        : formattedCaller;
+      // Daily per-caller query cap — ALWAYS keyed by unforgeable authenticated principal so
+      // mutating the self-reported callerHandle in the payload cannot reset or bypass the cap.
+      const rateLimitKey = `principal:${authenticatedCallerId}`;
       const recordedEscalationCaller = authenticatedCallerLabel
         ? formatHandle(authenticatedCallerLabel)
-        : authenticatedCallerId
-          ? formatHandle(authenticatedCallerId)
-          : formattedCaller;
+        : formatHandle(authenticatedCallerId);
       const now = nowDate();
       const answeredAt = now.toISOString();
       if (policy.dailyQueryCapPerCaller > 0) {
