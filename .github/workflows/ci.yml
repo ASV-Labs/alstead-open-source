@@ -19,7 +19,7 @@ jobs:
   # passes only when every other job does.
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: ${{ !github.event.repository.private }}
     timeout-minutes: 10
     steps:
@@ -57,10 +57,9 @@ jobs:
       - name: Check
         run: vp check
 
-
   typecheck:
     name: Typecheck
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: ${{ !github.event.repository.private }}
     timeout-minutes: 10
     steps:
@@ -86,10 +85,9 @@ jobs:
       - name: Typecheck
         run: vpr typecheck
 
-
   build:
     name: Build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: ${{ !github.event.repository.private }}
     timeout-minutes: 10
     steps:
@@ -112,10 +110,12 @@ jobs:
       - name: Ensure Electron runtime is installed
         run: vp run --filter @t3tools/desktop ensure:electron
 
-      - name: Require browser secret helper build libraries
+      - name: Install browser secret helper build libraries
         run: |
-          # CI jobs avoid sudo apt where system packages are preinstalled.
-          # libsecret-1 and pkg-config have to already be on the runner.
+          if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists libsecret-1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends pkg-config libsecret-1-dev
+          fi
           command -v pkg-config
           pkg-config --exists libsecret-1
           pkg-config --modversion libsecret-1
@@ -126,7 +126,6 @@ jobs:
       - name: Verify preload bundle output
         run: node apps/desktop/scripts/verify-preload-bundle.mjs
 
-
   # Everything except `t3` (apps/server) and the web app, which has its own job
   # below. `--parallel` drops the package dependency ordering that `vp run`
   # applies by default: these `test` tasks declare no `dependsOn` and resolve
@@ -135,7 +134,7 @@ jobs:
   # per runner is unchanged.
   test:
     name: Test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: ${{ !github.event.repository.private }}
     timeout-minutes: 25
     steps:
@@ -155,10 +154,12 @@ jobs:
           command -v cc
           cc --version
 
-      - name: Require browser secret helper build libraries
+      - name: Install browser secret helper build libraries
         run: |
-          # CI jobs avoid sudo apt where system packages are preinstalled.
-          # libsecret-1 and pkg-config have to already be on the runner.
+          if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists libsecret-1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends pkg-config libsecret-1-dev
+          fi
           command -v pkg-config
           pkg-config --exists libsecret-1
           pkg-config --modversion libsecret-1
@@ -176,12 +177,11 @@ jobs:
       - name: Test
         run: vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' test
 
-
   # The web suite is the largest outside the server. In the shared Test job it
   # started last and ran alone for about 40s after everything else finished.
   test_web:
     name: Test Web
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: ${{ !github.event.repository.private }}
     timeout-minutes: 20
     steps:
@@ -204,7 +204,6 @@ jobs:
       - name: Test
         run: vp run --filter @t3tools/web test
 
-
   # apps/server sets `fileParallelism: false`, so its test files run strictly
   # one at a time. Sharding spreads them over separate jobs instead of
   # separate workers, so no two server test files ever share a job and the
@@ -214,7 +213,7 @@ jobs:
   # (apps/server/src/testUtils/weightedShardSequencer.ts).
   test_server:
     name: Test Server ${{ matrix.shard }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: ${{ !github.event.repository.private }}
     timeout-minutes: 10
     strategy:
@@ -241,10 +240,8 @@ jobs:
       # No Electron setup here: `t3` (apps/server) has no Electron dependency
       # and none of its tests touch the runtime. Only the non-server `test`
       # job, which covers @t3tools/desktop, needs the download.
-      # --with-deps is omitted: it runs sudo apt. Chromium's OS libraries have
-      # to be available on the Linux runner image.
       - name: Install Chromium for server browser integration tests
-        run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+        run: node apps/server/node_modules/playwright-core/cli.js install --with-deps --only-shell chromium
 
       - name: Test
         env:
@@ -284,11 +281,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-
   transfer-report:
     name: Transfer report artifact
     needs: test_server
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: ${{ !github.event.repository.private }}
     timeout-minutes: 5
     steps:
@@ -302,7 +298,7 @@ jobs:
   # for checks that take under 3s, on the critical path of every PR.
   rust:
     name: Rust
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: ${{ !github.event.repository.private }}
     timeout-minutes: 10
     steps:
@@ -332,7 +328,6 @@ jobs:
             cargo test --locked --manifest-path "native/$crate/Cargo.toml"
           done
 
-
   # The static analysis below needs a hosted macos-15 runner, which bills ~10x a
   # Linux minute. It is opt-in only (vars.ALLOW_HOSTED_MACOS == 'true') and also
   # gated on the native sources it actually lints. Detection is API-only (no
@@ -341,7 +336,7 @@ jobs:
   # prints a warning instead of running the billed job.
   mobile_native_changes:
     name: Mobile Native Changes
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: ${{ !github.event.repository.private }}
     timeout-minutes: 5
     permissions:
@@ -468,7 +463,7 @@ jobs:
         mobile_native_changes,
         mobile_native_static_analysis,
       ]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every job to pass
