@@ -74,19 +74,29 @@ function expectThemeColors(
   }
 }
 
-function contrastRatio(first: string, second: string): number {
+function contrastRatio(first: string, second: string, foregroundAlpha = 1): number {
   const toRgb = (value: string) => {
     const hex = asHex(value).slice(1);
     return [0, 1, 2].map(
       (channel) => Number.parseInt(hex.slice(channel * 2, channel * 2 + 2), 16) / 255,
     );
   };
-  const luminance = (value: string) =>
-    toRgb(value)
+  const rgbToLuminance = (channels: readonly number[]) =>
+    channels
       .map((channel) => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4))
       .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index]!, 0);
-  const lighter = Math.max(luminance(first), luminance(second));
-  const darker = Math.min(luminance(first), luminance(second));
+  const firstRgb = toRgb(first);
+  const secondRgb = toRgb(second);
+  const effectiveFirst =
+    foregroundAlpha < 1
+      ? firstRgb.map(
+          (channel, index) => channel * foregroundAlpha + secondRgb[index]! * (1 - foregroundAlpha),
+        )
+      : firstRgb;
+  const firstLuminance = rgbToLuminance(effectiveFirst);
+  const secondLuminance = rgbToLuminance(secondRgb);
+  const lighter = Math.max(firstLuminance, secondLuminance);
+  const darker = Math.min(firstLuminance, secondLuminance);
   return (lighter + 0.05) / (darker + 0.05);
 }
 
@@ -179,6 +189,26 @@ describe("theme files", () => {
       for (const colors of [theme.colors, ...Object.values(theme.variants ?? {})]) {
         expect(contrastRatio(colors.placeholder, colors.surfaceRaised)).toBeGreaterThanOrEqual(4.5);
       }
+    }
+  });
+
+  it("keeps muted sidebar and canvas text at WCAG AA 4.5:1 across all 7 built-in themes (light and dark)", () => {
+    const palettes = [
+      getStandardThemeColors("light"),
+      getStandardThemeColors("dark"),
+      ...BUILT_IN_THEMES.flatMap((theme) => [theme.colors, ...Object.values(theme.variants ?? {})]),
+    ];
+    for (const colors of palettes) {
+      // Inactive Settings sidebar items use text-sidebar-muted-foreground/80.
+      expect(
+        contrastRatio(colors.sidebarMutedForeground, colors.sidebar, 0.8),
+      ).toBeGreaterThanOrEqual(4.5);
+      // Collapsible sidebar section headers ("Settled (0)") use text-sidebar-muted-foreground/85.
+      expect(
+        contrastRatio(colors.sidebarMutedForeground, colors.sidebar, 0.85),
+      ).toBeGreaterThanOrEqual(4.5);
+      // Empty chat prompt uses text-muted-foreground on canvas.
+      expect(contrastRatio(colors.mutedForeground, colors.canvas)).toBeGreaterThanOrEqual(4.5);
     }
   });
 

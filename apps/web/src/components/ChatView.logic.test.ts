@@ -1,4 +1,9 @@
-import { findRecordedWorktreeSetup, resolveVisibleWorktreeSetup } from "./ChatView.logic";
+import {
+  DRAFT_THREAD_CHANGES_DISABLED_REASON,
+  findRecordedWorktreeSetup,
+  resolveThreadDetailsChangesAction,
+  resolveVisibleWorktreeSetup,
+} from "./ChatView.logic";
 import {
   recallCheckoutIsRepo,
   rememberCheckoutIsRepo,
@@ -2276,5 +2281,40 @@ describe("waitForRevertedMessage", () => {
     await vi.advanceTimersByTimeAsync(50);
     await settled;
     vi.useRealTimers();
+  });
+});
+
+describe("resolveThreadDetailsChangesAction", () => {
+  it("enables opening Changes for git-backed server threads", () => {
+    const onOpenChanges = vi.fn();
+    expect(
+      resolveThreadDetailsChangesAction({
+        isServerThread: true,
+        isGitRepo: true,
+        onOpenChanges,
+      }),
+    ).toEqual({ onOpenChanges });
+  });
+
+  it("explains why Changes is disabled on git-backed draft threads before the first message", () => {
+    const onOpenChanges = vi.fn();
+    expect(
+      resolveThreadDetailsChangesAction({
+        isServerThread: false,
+        isGitRepo: true,
+        onOpenChanges,
+      }),
+    ).toEqual({ openChangesDisabledReason: DRAFT_THREAD_CHANGES_DISABLED_REASON });
+  });
+
+  it("omits both handler and disabled reason when the project is not a git repo", () => {
+    const onOpenChanges = vi.fn();
+    expect(
+      resolveThreadDetailsChangesAction({
+        isServerThread: false,
+        isGitRepo: false,
+        onOpenChanges,
+      }),
+    ).toEqual({});
   });
 });

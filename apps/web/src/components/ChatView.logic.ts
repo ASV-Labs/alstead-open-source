@@ -1401,3 +1401,26 @@ export function restorePlanFollowUpComposer(input: {
     detectTrigger: true,
   });
 }
+
+export const DRAFT_THREAD_CHANGES_DISABLED_REASON = "Send a message first to open inline diffs";
+
+/**
+ * DiffPanel binds to a server thread's route and projection, so New draft threads
+ * cannot open the inline diff drawer until the first message creates the server thread.
+ */
+export function resolveThreadDetailsChangesAction(input: {
+  readonly isServerThread: boolean;
+  readonly isGitRepo: boolean;
+  readonly onOpenChanges: () => void;
+}): {
+  readonly onOpenChanges?: () => void;
+  readonly openChangesDisabledReason?: string;
+} {
+  if (!input.isGitRepo) {
+    return {};
+  }
+  if (input.isServerThread) {
+    return { onOpenChanges: input.onOpenChanges };
+  }
+  return { openChangesDisabledReason: DRAFT_THREAD_CHANGES_DISABLED_REASON };
+}

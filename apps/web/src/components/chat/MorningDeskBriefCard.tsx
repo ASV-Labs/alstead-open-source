@@ -71,6 +71,7 @@ const INITIAL_MORNING_BRIEF_STATE: MorningBriefStateResponse = {
 };
 
 const MAX_VISIBLE_ACTIONS = 4;
+const NIGHTLY_HOUR_OPTIONS: readonly number[] = Array.from({ length: 24 }, (_, hour) => hour);
 
 export interface MorningBriefRpcClient {
   readonly getLatest: () => Promise<MorningBriefStateResponse | null>;
@@ -119,12 +120,53 @@ export function mapMorningBriefLaneToEffort(lane: TaskLane): EffortPreset {
   }
 }
 
+function formatNormalizedRunHour(hour: number): number {
+  return ((Math.trunc(hour) % 24) + 24) % 24;
+}
+
 export function formatRunHourLabel(hour: number): string {
-  const normalized = ((Math.trunc(hour) % 24) + 24) % 24;
+  const normalized = formatNormalizedRunHour(hour);
   if (normalized === 0) return "12 AM";
   if (normalized < 12) return `${normalized} AM`;
   if (normalized === 12) return "12 PM";
   return `${normalized - 12} PM`;
+}
+
+function NightlyHourSelect({
+  value,
+  disabled,
+  onChange,
+}: {
+  readonly value: number;
+  readonly disabled: boolean;
+  readonly onChange: (hour: number) => void;
+}) {
+  const normalized = formatNormalizedRunHour(value);
+  return (
+    <select
+      aria-label="Nightly brief hour"
+      data-morning-brief-run-hour="true"
+      value={normalized}
+      disabled={disabled}
+      onChange={(event) => {
+        const nextHour = Number(event.currentTarget.value);
+        if (Number.isInteger(nextHour) && nextHour >= 0 && nextHour <= 23) {
+          onChange(nextHour);
+        }
+      }}
+      className={cn(
+        "h-5 cursor-pointer rounded border border-border/80 bg-background/80 px-1 font-mono text-3xs leading-none text-foreground transition-colors hover:border-border",
+        "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+        "disabled:pointer-events-none disabled:opacity-50",
+      )}
+    >
+      {NIGHTLY_HOUR_OPTIONS.map((hour) => (
+        <option key={hour} value={hour}>
+          {formatRunHourLabel(hour)}
+        </option>
+      ))}
+    </select>
+  );
 }
 
 type MorningBriefSnapshotWithFallback = MorningBriefSnapshot & {
@@ -453,25 +495,34 @@ export const MorningDeskBriefCardView = memo(function MorningDeskBriefCardView({
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            <label
-              htmlFor={nightlyToggleId}
-              className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-3xs text-muted-foreground"
-            >
-              <MoonIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
-              <span>Nightly {runHourLabel}</span>
-              <Switch
-                id={nightlyToggleId}
-                size="sm"
-                data-morning-brief-nightly-toggle="true"
-                aria-label={`Nightly ${runHourLabel} dreaming schedule`}
-                checked={policy.enabled}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex items-center gap-1.5 font-mono text-3xs text-muted-foreground">
+              <label
+                htmlFor={nightlyToggleId}
+                className="inline-flex cursor-pointer items-center gap-1.5"
+              >
+                <MoonIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
+                <span>Nightly</span>
+                <Switch
+                  id={nightlyToggleId}
+                  size="sm"
+                  data-morning-brief-nightly-toggle="true"
+                  aria-label={`Nightly ${runHourLabel} dreaming schedule`}
+                  checked={policy.enabled}
+                  disabled={busy}
+                  onCheckedChange={(checked) => {
+                    void controller.onUpdatePolicy({ enabled: checked });
+                  }}
+                />
+              </label>
+              <NightlyHourSelect
+                value={policy.runHourLocal}
                 disabled={busy}
-                onCheckedChange={(checked) => {
-                  void controller.onUpdatePolicy({ enabled: checked });
+                onChange={(runHourLocal) => {
+                  void controller.onUpdatePolicy({ runHourLocal });
                 }}
               />
-            </label>
+            </div>
 
             <button
               type="button"
@@ -622,31 +673,40 @@ export const MorningDeskBriefCardView = memo(function MorningDeskBriefCardView({
               </button>
             </div>
 
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <label
-                    htmlFor={nightlyToggleId}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border/80 px-2 py-1 font-mono text-3xs text-muted-foreground"
-                  >
-                    <MoonIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
-                    <span>Nightly</span>
-                    <Switch
-                      id={nightlyToggleId}
-                      size="sm"
-                      data-morning-brief-nightly-toggle="true"
-                      aria-label={`Nightly ${runHourLabel} dreaming schedule`}
-                      checked={policy.enabled}
-                      disabled={busy}
-                      onCheckedChange={(checked) => {
-                        void controller.onUpdatePolicy({ enabled: checked });
-                      }}
-                    />
-                  </label>
-                }
+            <div className="inline-flex items-center gap-1.5 rounded-lg border border-border/80 px-2 py-1 font-mono text-3xs text-muted-foreground">
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <label
+                      htmlFor={nightlyToggleId}
+                      className="inline-flex cursor-pointer items-center gap-1.5"
+                    >
+                      <MoonIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
+                      <span>Nightly</span>
+                      <Switch
+                        id={nightlyToggleId}
+                        size="sm"
+                        data-morning-brief-nightly-toggle="true"
+                        aria-label={`Nightly ${runHourLabel} dreaming schedule`}
+                        checked={policy.enabled}
+                        disabled={busy}
+                        onCheckedChange={(checked) => {
+                          void controller.onUpdatePolicy({ enabled: checked });
+                        }}
+                      />
+                    </label>
+                  }
+                />
+                <TooltipPopup>{`Nightly ${runHourLabel} ($0 Local)`}</TooltipPopup>
+              </Tooltip>
+              <NightlyHourSelect
+                value={policy.runHourLocal}
+                disabled={busy}
+                onChange={(runHourLocal) => {
+                  void controller.onUpdatePolicy({ runHourLocal });
+                }}
               />
-              <TooltipPopup>{`Nightly ${runHourLabel} ($0 Local)`}</TooltipPopup>
-            </Tooltip>
+            </div>
 
             <Tooltip>
               <TooltipTrigger

@@ -211,34 +211,24 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   );
 }
 
-// Icon-only in the desktop rail; the mobile drawer has room, so it spells the label out.
+// Always icon-only: 5 utility destinations in a horizontal footer row cannot fit full labels
+// on narrow 390px mobile viewports without mid-word truncation ("S...", "Pull ...", "Liv...").
+// Accessible names and native hover titles preserve clarity across desktop and touch devices.
 function SidebarUtilityItem({
   icon,
   label,
-  showLabel,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
-  showLabel: boolean;
   onClick: () => void;
 }) {
-  if (showLabel) {
-    return (
-      <SidebarMenuItem className="min-w-0">
-        <SidebarMenuButton onClick={onClick}>
-          {icon}
-          <span>{label}</span>
-        </SidebarMenuButton>
-      </SidebarMenuItem>
-    );
-  }
   return (
     <SidebarMenuItem className="shrink-0">
       <Tooltip>
         <TooltipTrigger
           render={
-            <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
+            <SidebarMenuButton aria-label={label} title={label} onClick={onClick} size="icon">
               {icon}
             </SidebarMenuButton>
           }
@@ -301,7 +291,9 @@ export const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   }, [closeMobileSidebar, navigateToMainApp]);
 
   return (
-    <SidebarMenu className="flex-row items-center">
+    <SidebarMenu
+      className={cn("flex-row items-center", !isOnUtilityPage && "max-sm:justify-between")}
+    >
       {isOnUtilityPage ? (
         <SidebarMenuItem className="min-w-0 flex-1">
           <SidebarMenuButton onClick={handleBackClick}>
@@ -314,33 +306,28 @@ export const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           <SidebarUtilityItem
             icon={<SettingsIcon />}
             label="Settings"
-            showLabel={isMobile}
             onClick={handleSettingsClick}
           />
           {pullRequestsSupported ? (
             <SidebarUtilityItem
               icon={<PullRequestGlyph.pullRequest />}
               label="Pull Requests"
-              showLabel={isMobile}
               onClick={handlePullRequestsClick}
             />
           ) : null}
           <SidebarUtilityItem
             icon={<ActivityIcon />}
             label="Live agents"
-            showLabel={isMobile}
             onClick={handleLiveClick}
           />
           <SidebarUtilityItem
             icon={<SquareKanbanIcon />}
             label="Board"
-            showLabel={isMobile}
             onClick={handleBoardClick}
           />
           <SidebarUtilityItem
             icon={<ChartNoAxesColumnIcon />}
             label="Usage"
-            showLabel={isMobile}
             onClick={handleUsageClick}
           />
         </>

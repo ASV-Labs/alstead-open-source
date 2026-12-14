@@ -131,6 +131,21 @@ describe("LocalComputeTelemetry pure parsers", () => {
     expect(naUtil!.utilizationPercent).toBeUndefined();
     expect(naUtil!.displaySummary).toBe("NVIDIA GeForce RTX 3080 Ti · 8.2 / 12.0 GB VRAM");
   });
+
+  it("formats Apple Silicon Metal accelerator label with GPU core count and safe fallback", () => {
+    expect(LocalComputeTelemetry.formatAppleSiliconAcceleratorLabel(40)).toBe(
+      "Apple Silicon (Metal · 40 GPU cores)",
+    );
+    expect(LocalComputeTelemetry.formatAppleSiliconAcceleratorLabel(1)).toBe(
+      "Apple Silicon (Metal · 1 GPU core)",
+    );
+    expect(LocalComputeTelemetry.formatAppleSiliconAcceleratorLabel(undefined)).toBe(
+      "Apple Silicon (Metal)",
+    );
+    expect(LocalComputeTelemetry.formatAppleSiliconAcceleratorLabel(0)).toBe(
+      "Apple Silicon (Metal)",
+    );
+  });
 });
 
 describe("LocalComputeTelemetry service", () => {
@@ -531,6 +546,97 @@ Pages occupied by compressor:             1048576.`
       expect(intelSnap.memory.advisory).toBe(INTEL_MAC_COMPUTE_ADVISORY);
       expect(intelSnap.engine).toBe("Intel Mac (CPU) · Cloud");
     }),
+  );
+
+  it.effect(
+    "probes Apple Silicon Metal GPU core count via ioreg once per server process and surfaces it in acceleratorLabel",
+    () =>
+      Effect.gen(function* () {
+        let ioregCalls = 0;
+
+        const appleSiliconLayer = Layer.effect(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          LocalComputeTelemetry.makeWith({
+            totalMemory: () => 128 * GIB,
+            freeMemory: () => 80 * GIB,
+            arch: () => "arm64",
+            nowIso: () => "2026-12-14T02:00:00.000Z",
+            defaultLoopbackOllamaUrl: null,
+          }),
+        ).pipe(
+          Layer.provide([
+            FetchHttpClient.layer,
+            TaskModelRouter.layer,
+            Settings.layerTest({ inferenceServers: {} }),
+            Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+              current: Effect.succeed([]),
+            }),
+            Layer.succeed(InferenceRequests.InferenceRequestLog, {
+              record: () => Effect.void,
+              summarize: () =>
+                Effect.succeed({
+                  window: "24h",
+                  generatedAt: "2026-12-14T02:00:00.000Z",
+                  rows: [],
+                }),
+              latestForThread: () => Effect.succeed(null),
+            }),
+            Layer.succeed(ComputerHardware.ComputerHardware, {
+              read: Effect.succeed({
+                totalMemoryBytes: 128 * GIB,
+                unifiedMemory: true,
+                chip: "Apple M5 Max",
+                gpus: [],
+              }),
+            }),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: (input) => {
+                if (input.command === ComputerHardware.APPLE_METAL_IOREG_PATH) {
+                  ioregCalls += 1;
+                  expect(input.args).toEqual(ComputerHardware.APPLE_METAL_IOREG_ARGS);
+                  return Effect.succeed({
+                    code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                    signal: null,
+                    timedOut: false,
+                    stdout: `+-o AGXAcceleratorG17X  <class AGXAcceleratorG17X>\n      "model" = "Apple M5 Max"\n      "gpu-core-count" = 40\n`,
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  });
+                }
+                return Effect.succeed({
+                  code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                  signal: null,
+                  timedOut: false,
+                  stdout:
+                    input.command === "/usr/bin/vm_stat"
+                      ? SAMPLE_VM_STAT
+                      : "System-wide memory free percentage: 68%",
+                  stderr: "",
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                });
+              },
+            }),
+          ]),
+        );
+
+        const [snap1, snap2, snap3] = yield* Effect.flatMap(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          (t) => Effect.all([t.getSnapshot(), t.getSnapshot(), t.getSnapshot()]),
+        ).pipe(Effect.provide(appleSiliconLayer));
+
+        expect(decodeSnapshot(snap1)).toEqual(snap1);
+        expect(snap1.memory.acceleratorLabel).toBe("Apple Silicon (Metal · 40 GPU cores)");
+        expect(snap2.memory.acceleratorLabel).toBe("Apple Silicon (Metal · 40 GPU cores)");
+        expect(snap3.memory.acceleratorLabel).toBe("Apple Silicon (Metal · 40 GPU cores)");
+        expect(ioregCalls).toBe(1);
+      }),
   );
 });
 

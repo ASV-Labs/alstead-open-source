@@ -1,11 +1,13 @@
 import { it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId, type ServerProviderModel } from "@t3tools/contracts";
 import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import { createModelCapabilities } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import { expect } from "vite-plus/test";
 
 import {
+  filterOpenCodeGatewayModels,
   makeOpenCodeGatewaySource,
   OPENCODE_GATEWAY_TOKEN_ENV,
   openCodeGatewayStatusNote,
@@ -176,7 +178,72 @@ it("the status says what reaches the server through the gateway, or why not", ()
   expect(
     openCodeGatewayStatusNote({ managed: false, reason: "Model server rtx is off." }, false),
   ).toBe("Model server rtx is off. OpenCode runs on its own configuration.");
+  expect(
+    openCodeGatewayStatusNote(
+      { managed: false, reason: "Model server ollama is off.", local: true },
+      false,
+    ),
+  ).toBe("Model server ollama is off. OpenCode waits for it instead of exposing cloud models.");
   expect(openCodeGatewayStatusNote({ managed: true, server }, true)).toContain(
     "clear the server URL",
   );
+});
+
+it("filters cloud opencode/* and opencode-go/* models out of local gateway OpenCode instances", () => {
+  const model = (slug: string, name: string): ServerProviderModel => ({
+    slug,
+    name,
+    isCustom: false,
+    capabilities: createModelCapabilities({ optionDescriptors: [] }),
+  });
+  const catalog: ReadonlyArray<ServerProviderModel> = [
+    model("t3-ollama/qwen3-coder:30b", "qwen3-coder:30b"),
+    model("t3-ollama/gemma4:26b", "gemma4:26b"),
+    model("t3-other/llama3:8b", "llama3:8b"),
+    model("opencode/big-pickle", "Big Pickle"),
+    model("opencode-go/glm-5", "GLM-5"),
+    model("anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5"),
+  ];
+  const ollamaServer: InferenceGateway.ManagedInferenceServer = {
+    serverId: "ollama",
+    displayName: "Ollama",
+    models: [{ id: "qwen3-coder:30b" }, { id: "gemma4:26b" }],
+  };
+
+  // Managed local gateway instance surfaces ONLY t3-ollama/* models.
+  const filtered = filterOpenCodeGatewayModels(
+    catalog,
+    { managed: true, server: ollamaServer },
+    false,
+  );
+  expect(filtered.map((entry) => entry.slug)).toEqual([
+    "t3-ollama/qwen3-coder:30b",
+    "t3-ollama/gemma4:26b",
+  ]);
+
+  // Offline local-only instance exposes zero cloud models while waiting for its server.
+  expect(
+    filterOpenCodeGatewayModels(
+      catalog,
+      { managed: false, reason: "Model server ollama is not ready.", local: true },
+      false,
+    ),
+  ).toEqual([]);
+
+  // Unlinked instance retains all models (cloud + local).
+  expect(filterOpenCodeGatewayModels(catalog, undefined, false)).toEqual(catalog);
+
+  // Unmanaged non-local fallback retains catalog.
+  expect(
+    filterOpenCodeGatewayModels(
+      catalog,
+      { managed: false, reason: "Model server rtx is off." },
+      false,
+    ),
+  ).toEqual(catalog);
+
+  // External serverUrl does not use Workshop's gateway overlay, so catalog stays unfiltered.
+  expect(
+    filterOpenCodeGatewayModels(catalog, { managed: true, server: ollamaServer }, true),
+  ).toEqual(catalog);
 });

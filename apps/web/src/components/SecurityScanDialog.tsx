@@ -2,6 +2,7 @@ import type {
   EnvironmentId,
   SecurityScanCategory,
   SecurityScanFinding,
+  SecurityScanPolicy,
   SecurityScanResult,
   SecurityScanScope,
   SecurityScanSeverity,
@@ -90,6 +91,65 @@ function matchesCategoryFilter(category: SecurityScanCategory, filter: CategoryF
   if (filter === "code-agent") return category === "code-sast" || category === "agent-security";
   if (filter === "keywords-hygiene") return category === "confidential-term";
   return category === "patchline-advisory" || category === "patchline-hardening";
+}
+
+export interface PreCommitGateBannerState {
+  readonly tone: "destructive" | "warning" | "success";
+  readonly message: string;
+  readonly isBlocking: boolean;
+}
+
+export function resolvePreCommitGateBanner(input: {
+  readonly actionLabel: string;
+  readonly policy: SecurityScanPolicy;
+  readonly counts: Pick<
+    SecurityScanResult["counts"],
+    "critical" | "high" | "medium" | "low" | "total"
+  > | null;
+}): PreCommitGateBannerState {
+  const criticalHighCount = (input.counts?.critical ?? 0) + (input.counts?.high ?? 0);
+  const mediumLowCount = (input.counts?.medium ?? 0) + (input.counts?.low ?? 0);
+
+  if (criticalHighCount > 0) {
+    const mediumLowNote =
+      input.policy === "warn" && mediumLowCount > 0
+        ? ` and ${mediumLowCount} medium/low ${mediumLowCount === 1 ? "warning" : "warnings"}`
+        : "";
+    return {
+      tone: "destructive",
+      isBlocking: true,
+      message: `${input.actionLabel} paused — ${criticalHighCount} critical/high security ${criticalHighCount === 1 ? "finding" : "findings"}${mediumLowNote} detected in your changes. Fix, unstage, or allowlist below, then re-scan — or explicitly override to continue.`,
+    };
+  }
+
+  if (input.policy === "warn") {
+    if (mediumLowCount > 0) {
+      return {
+        tone: "warning",
+        isBlocking: false,
+        message: `${input.actionLabel} paused — ${mediumLowCount} medium/low security ${mediumLowCount === 1 ? "warning" : "warnings"} remaining (Warn All policy). Fix or allowlist below, then re-scan — or continue with ${input.actionLabel}.`,
+      };
+    }
+    return {
+      tone: "success",
+      isBlocking: false,
+      message: `All security findings are cleared! You can safely continue with ${input.actionLabel}.`,
+    };
+  }
+
+  if (mediumLowCount > 0) {
+    return {
+      tone: "success",
+      isBlocking: false,
+      message: `All critical/high findings are cleared (${mediumLowCount} medium/low ${mediumLowCount === 1 ? "warning" : "warnings"} noted below). You can safely continue with ${input.actionLabel}.`,
+    };
+  }
+
+  return {
+    tone: "success",
+    isBlocking: false,
+    message: `All critical/high findings are cleared! You can safely continue with ${input.actionLabel}.`,
+  };
 }
 
 export function SecurityScanDialog({
@@ -193,6 +253,15 @@ export function SecurityScanDialog({
   }, [filter, result]);
 
   const blockingCount = (result?.counts.critical ?? 0) + (result?.counts.high ?? 0);
+  const mediumLowCount = (result?.counts.medium ?? 0) + (result?.counts.low ?? 0);
+  const hasWarnOnlyFindings = blockingCount === 0 && prefs.policy === "warn" && mediumLowCount > 0;
+  const preCommitGateBanner = preCommitGate
+    ? resolvePreCommitGateBanner({
+        actionLabel: preCommitGate.actionLabel,
+        policy: prefs.policy,
+        counts: result?.counts ?? null,
+      })
+    : null;
 
   const handleUnstageAndIgnore = async (finding: SecurityScanFinding) => {
     if (!environmentId || !cwd) return;
@@ -284,6 +353,8 @@ export function SecurityScanDialog({
             <span className="inline-flex flex-wrap items-center gap-2">
               {blockingCount > 0 ? (
                 <ShieldAlertIcon className="size-4 text-destructive" aria-hidden />
+              ) : hasWarnOnlyFindings ? (
+                <ShieldAlertIcon className="size-4 text-warning" aria-hidden />
               ) : (
                 <ShieldCheckIcon className="size-4 text-success" aria-hidden />
               )}
@@ -300,34 +371,26 @@ export function SecurityScanDialog({
             </span>
           </DialogTitle>
           <DialogDescription>
-            Local-first secret detection, sensitive-file guard, static security checks, AI-agent
-            injection checks, and ASV Labs Patchline advisories. Raw secrets are always masked.
+            Built-in deterministic secret detection, sensitive-file guard, static security checks,
+            AI-agent injection checks, and optional ASV Labs Patchline advisories. Raw secrets are
+            always masked.
           </DialogDescription>
         </DialogHeader>
 
         <DialogPanel>
           <div className="space-y-4">
-            {preCommitGate ? (
+            {preCommitGateBanner ? (
               <div
                 className={cn(
                   "rounded-lg border px-3.5 py-2.5 text-xs",
-                  blockingCount > 0
+                  preCommitGateBanner.tone === "destructive"
                     ? "border-destructive/40 bg-destructive/10 text-foreground"
-                    : "border-success/40 bg-success/10 text-foreground",
+                    : preCommitGateBanner.tone === "warning"
+                      ? "border-warning/40 bg-warning/10 text-foreground"
+                      : "border-success/40 bg-success/10 text-foreground",
                 )}
               >
-                {blockingCount > 0 ? (
-                  <p className="font-medium">
-                    {preCommitGate.actionLabel} paused — {blockingCount} critical/high security{" "}
-                    {blockingCount === 1 ? "finding" : "findings"} detected in your changes. Fix,
-                    unstage, or allowlist below, then re-scan — or explicitly override to commit.
-                  </p>
-                ) : (
-                  <p className="font-medium">
-                    All critical/high findings are cleared! You can safely continue with{" "}
-                    {preCommitGate.actionLabel}.
-                  </p>
-                )}
+                <p className="font-medium">{preCommitGateBanner.message}</p>
               </div>
             ) : null}
 

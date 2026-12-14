@@ -230,7 +230,7 @@ export const T3_CODE_LIGHT_THEME_COLORS: ThemeColors = {
   codeForeground: "#27272a",
   sidebar: "#fafafa",
   sidebarForeground: "#27272a",
-  sidebarMutedForeground: "#71717b",
+  sidebarMutedForeground: "#4d4d57",
   sidebarControlSurface: "#f4f4f5",
   sidebarRowHover: "#fcfcfc",
   sidebarRowActive: "#ffffff",
@@ -362,7 +362,7 @@ export const T3_CHAT_THEME: ThemeDefinition = {
     searchMatchActiveForeground: "oklch(0.216164 0.028283 77.423)",
     sidebar: "oklch(0.928886 0.031178 322.592)",
     sidebarForeground: "oklch(0.396296 0.025134 285.196)",
-    sidebarMutedForeground: "oklch(0.494754 0.190937 354.544)",
+    sidebarMutedForeground: "oklch(0.466164 0.190937 354.544)",
     sidebarControlSurface: "oklch(0.978851 0.001321 106.424)",
     sidebarRowHover: "oklch(0.978851 0.001321 106.424)",
     sidebarRowActive: "oklch(0.978851 0.001321 106.424)",
@@ -497,7 +497,7 @@ export const GROVE_THEME: ThemeDefinition = {
     searchMatchActiveForeground: "oklch(0.216164 0.028283 77.423)",
     sidebar: "oklch(0.936464 0.014601 163.554)",
     sidebarForeground: "oklch(0.222003 0.03479 328.979)",
-    sidebarMutedForeground: "oklch(0.515606 0.011938 318.897)",
+    sidebarMutedForeground: "oklch(0.397477 0.011938 318.897)",
     sidebarControlSurface: "oklch(0.88585 0.011734 166.331)",
     sidebarRowHover: "oklch(0.886676 0.027374 164.983)",
     sidebarRowActive: "oklch(0.85335 0.03597 165.158)",
@@ -561,7 +561,7 @@ export const GROVE_THEME: ThemeDefinition = {
       searchMatchActiveForeground: "oklch(0.216164 0.028283 77.423)",
       sidebar: "oklch(0.309925 0.032827 160.944)",
       sidebarForeground: "oklch(0.990339 0.008411 325.64)",
-      sidebarMutedForeground: "oklch(0.711387 0.007643 175.89)",
+      sidebarMutedForeground: "oklch(0.776269 0.007643 175.89)",
       sidebarControlSurface: "oklch(0.432727 0.024549 163.654)",
       sidebarRowHover: "oklch(0.374959 0.047124 159.686)",
       sidebarRowActive: "oklch(0.41688 0.056069 159.165)",
@@ -632,7 +632,7 @@ export const OCEAN_THEME: ThemeDefinition = {
     searchMatchActiveForeground: "oklch(0.216164 0.028283 77.423)",
     sidebar: "oklch(0.939254 0.01193 241.729)",
     sidebarForeground: "oklch(0.222003 0.03479 328.979)",
-    sidebarMutedForeground: "oklch(0.517366 0.018944 311.433)",
+    sidebarMutedForeground: "oklch(0.399023 0.018944 311.433)",
     sidebarControlSurface: "oklch(0.888479 0.011475 251.638)",
     sidebarRowHover: "oklch(0.890798 0.024681 241.933)",
     sidebarRowActive: "oklch(0.858363 0.033325 242.089)",
@@ -696,7 +696,7 @@ export const OCEAN_THEME: ThemeDefinition = {
       searchMatchActiveForeground: "oklch(0.216164 0.028283 77.423)",
       sidebar: "oklch(0.290387 0.032043 247.274)",
       sidebarForeground: "oklch(0.990339 0.008411 325.64)",
-      sidebarMutedForeground: "oklch(0.69099 0.01395 266.424)",
+      sidebarMutedForeground: "oklch(0.756141 0.01395 266.424)",
       sidebarControlSurface: "oklch(0.417822 0.02535 250.162)",
       sidebarRowHover: "oklch(0.353381 0.042285 245.043)",
       sidebarRowActive: "oklch(0.393878 0.048778 244.179)",
@@ -767,7 +767,7 @@ export const EMBER_THEME: ThemeDefinition = {
     searchMatchActiveForeground: "oklch(0.216164 0.028283 77.423)",
     sidebar: "oklch(0.942267 0.01151 50.785)",
     sidebarForeground: "oklch(0.222003 0.03479 328.979)",
-    sidebarMutedForeground: "oklch(0.519146 0.019214 343.427)",
+    sidebarMutedForeground: "oklch(0.40064 0.019214 343.427)",
     sidebarControlSurface: "oklch(0.891332 0.011179 40.596)",
     sidebarRowHover: "oklch(0.894819 0.024151 49.073)",
     sidebarRowActive: "oklch(0.863104 0.032855 48.586)",
@@ -831,7 +831,7 @@ export const EMBER_THEME: ThemeDefinition = {
       searchMatchActiveForeground: "oklch(0.216164 0.028283 77.423)",
       sidebar: "oklch(0.293349 0.029554 46.882)",
       sidebarForeground: "oklch(0.990339 0.008411 325.64)",
-      sidebarMutedForeground: "oklch(0.691874 0.012538 24.638)",
+      sidebarMutedForeground: "oklch(0.757103 0.012538 24.638)",
       sidebarControlSurface: "oklch(0.420227 0.022893 43.226)",
       sidebarRowHover: "oklch(0.356163 0.042933 49.385)",
       sidebarRowActive: "oklch(0.396617 0.051353 50.201)",
@@ -902,7 +902,7 @@ export const IRIS_THEME: ThemeDefinition = {
     searchMatchActiveForeground: "oklch(0.216164 0.028283 77.423)",
     sidebar: "oklch(0.941387 0.014687 300.474)",
     sidebarForeground: "oklch(0.222003 0.03479 328.979)",
-    sidebarMutedForeground: "oklch(0.518417 0.023683 320.681)",
+    sidebarMutedForeground: "oklch(0.400058 0.023683 320.681)",
     sidebarControlSurface: "oklch(0.890512 0.0155 303.803)",
     sidebarRowHover: "oklch(0.892522 0.030022 299.704)",
     sidebarRowActive: "oklch(0.85971 0.040501 299.36)",
@@ -966,7 +966,7 @@ export const IRIS_THEME: ThemeDefinition = {
       searchMatchActiveForeground: "oklch(0.216164 0.028283 77.423)",
       sidebar: "oklch(0.266743 0.044689 294.138)",
       sidebarForeground: "oklch(0.990339 0.008411 325.64)",
-      sidebarMutedForeground: "oklch(0.668773 0.021522 302.949)",
+      sidebarMutedForeground: "oklch(0.734842 0.021522 302.949)",
       sidebarControlSurface: "oklch(0.399977 0.035678 297.031)",
       sidebarRowHover: "oklch(0.320808 0.062152 294.23)",
       sidebarRowActive: "oklch(0.355677 0.073167 294.217)",
@@ -1116,7 +1116,7 @@ export const ALSTEAD_LIGHT_THEME_COLORS: ThemeColors = {
   searchMatchActiveForeground: "oklch(0.312597 0.024095 251.039)", // #28323d
   sidebar: "oklch(0.968725 0.005139 247.877)", // #f2f5f8
   sidebarForeground: "oklch(0.312597 0.024095 251.039)", // #28323d
-  sidebarMutedForeground: "oklch(0.532391 0.027089 250.288)", // #616e7c
+  sidebarMutedForeground: "oklch(0.414925 0.027089 250.288)", // #424f5c, >= 4.7:1 at 80% on sidebar
   sidebarControlSurface: "oklch(0.959546 0.007959 253.853)", // #eef2f7
   sidebarRowHover: "oklch(0.959546 0.007959 253.853)", // #eef2f7
   sidebarRowActive: "oklch(0.930745 0.012113 247.957)", // #e2e9f0

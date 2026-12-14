@@ -168,4 +168,16 @@ describe("ComputerHardware", () => {
       ComputerHardware.readNvidiaSmi("[N/A], NVIDIA GH200 480GB\n81559 MiB, NVIDIA H100 80GB HBM3"),
     ).toEqual([{ name: "NVIDIA H100 80GB HBM3", memoryBytes: 81_559 * 1024 ** 2 }]);
   });
+
+  it("parses Apple Silicon Metal GPU core count from ioreg AGXAccelerator output", () => {
+    const sampleIoreg = `+-o AGXAcceleratorG17X  <class AGXAcceleratorG17X, id 0x1000005ac, registered, matched, active, busy 0 (8211 ms), retain 117>
+      "model" = "Apple M5 Max"
+      "gpu-core-count" = 40
+      "IOClass" = "AGXAcceleratorG17X"
+`;
+    expect(ComputerHardware.readAppleMetalGpuCoreCount(sampleIoreg)).toBe(40);
+    expect(ComputerHardware.readAppleMetalGpuCoreCount("")).toBeUndefined();
+    expect(ComputerHardware.readAppleMetalGpuCoreCount('"gpu-core-count" = 0')).toBeUndefined();
+    expect(ComputerHardware.readAppleMetalGpuCoreCount('"model" = "Apple M5 Max"')).toBeUndefined();
+  });
 });

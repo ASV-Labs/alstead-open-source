@@ -244,6 +244,7 @@ describe("SecurityScanService", () => {
       const result = yield* service.run({ cwd: repo, scope: "changes" });
       expect(result.patchline.enabled).toBe(false);
       expect(result.patchline.source).toBe("disabled");
+      expect(typeof result.gitleaksAvailable).toBe("boolean");
       expect(fetchCalls).toBe(0);
     }),
   );

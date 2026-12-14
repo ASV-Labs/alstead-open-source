@@ -33,6 +33,17 @@ const PROBE_TIMEOUT = "5 seconds";
 const PROBE_MAX_OUTPUT_BYTES = 16 * 1024;
 const MIB = 1024 ** 2;
 
+export const APPLE_METAL_IOREG_PATH = "/usr/sbin/ioreg";
+export const APPLE_METAL_IOREG_ARGS = ["-r", "-d", "1", "-c", "AGXAccelerator"] as const;
+
+/** Parses `"gpu-core-count" = <N>` from `ioreg -r -d 1 -c AGXAccelerator` on Apple Silicon. */
+export function readAppleMetalGpuCoreCount(output: string): number | undefined {
+  const match = /"gpu-core-count"\s*=\s*(\d+)/.exec(output);
+  if (match === null) return undefined;
+  const cores = Number(match[1]);
+  return Number.isSafeInteger(cores) && cores > 0 ? cores : undefined;
+}
+
 /** `nvidia-smi --query-gpu=memory.total,name --format=csv,noheader`: one `24564 MiB, NVIDIA …` per card. */
 export function readNvidiaSmi(output: string): ReadonlyArray<ComputerGpu> {
   return output.split(/\r?\n/).flatMap((line) => {

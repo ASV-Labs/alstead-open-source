@@ -83,6 +83,7 @@ const NVIDIA_SMI_ARGS = [
   "--format=csv,noheader,nounits",
 ] as const;
 const CMD_MAX_BYTES = 32 * 1024;
+const IOREG_MAX_BYTES = 64 * 1024;
 const OLLAMA_PS_TIMEOUT = Duration.seconds(2);
 const OLLAMA_PS_MAX_BYTES = 256 * 1024;
 const DEFAULT_BENCHMARK_MAX_MODELS = 6;
@@ -173,6 +174,14 @@ export function parseMemoryPressureOutput(output: string): MemoryPressureLevel |
   }
   if (lower.includes("normal")) return "normal";
   return undefined;
+}
+
+/** Formats the Apple Silicon Metal accelerator label, including core count when detected. */
+export function formatAppleSiliconAcceleratorLabel(gpuCoreCount: number | undefined): string {
+  if (gpuCoreCount === undefined || !Number.isSafeInteger(gpuCoreCount) || gpuCoreCount <= 0) {
+    return "Apple Silicon (Metal)";
+  }
+  return `Apple Silicon (Metal · ${gpuCoreCount} GPU ${gpuCoreCount === 1 ? "core" : "cores"})`;
 }
 
 export interface ParsedNvidiaSmi {
@@ -832,6 +841,7 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
       command: string,
       args: ReadonlyArray<string>,
       timeout: Duration.Input = CMD_TIMEOUT,
+      maxOutputBytes: number = CMD_MAX_BYTES,
     ) =>
       processRunner
         .run({
@@ -839,13 +849,29 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           args,
           timeout,
           timeoutBehavior: "timedOutResult",
-          maxOutputBytes: CMD_MAX_BYTES,
+          maxOutputBytes,
           outputMode: "truncate",
         })
         .pipe(
           Effect.map((result) => (result.code === 0 && !result.timedOut ? result.stdout : "")),
           Effect.orElseSucceed(() => ""),
         );
+
+    // Probe Apple Silicon Metal GPU core count once per server process (zero per-poll overhead).
+    const readAppleMetalGpuCoreCountOnce = yield* Effect.cached(
+      Effect.gen(function* () {
+        if (platform !== "darwin" || arch() !== "arm64") {
+          return undefined;
+        }
+        const ioregOut = yield* runQuickCommand(
+          ComputerHardware.APPLE_METAL_IOREG_PATH,
+          ComputerHardware.APPLE_METAL_IOREG_ARGS,
+          CMD_TIMEOUT,
+          IOREG_MAX_BYTES,
+        );
+        return ComputerHardware.readAppleMetalGpuCoreCount(ioregOut);
+      }),
+    );
 
     const readUnifiedMemory = (): Effect.Effect<UnifiedMemoryTelemetry> =>
       Effect.gen(function* () {
@@ -870,10 +896,11 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
         const chip = Option.isSome(hw) ? hw.value.chip : undefined;
 
         if (platform === "darwin") {
-          const [vmStatOut, pressureOut] = yield* Effect.all(
+          const [vmStatOut, pressureOut, metalGpuCoreCount] = yield* Effect.all(
             [
               runQuickCommand("/usr/bin/vm_stat", []),
               runQuickCommand("/usr/bin/memory_pressure", ["-Q"]),
+              isAppleSilicon ? readAppleMetalGpuCoreCountOnce : Effect.undefined,
             ],
             { concurrency: "unbounded" },
           );
@@ -885,7 +912,7 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
               ? "intel-mac"
               : "cpu-only";
           const acceleratorLabel = isAppleSilicon
-            ? "Apple Silicon (Metal)"
+            ? formatAppleSiliconAcceleratorLabel(metalGpuCoreCount)
             : isIntelMac
               ? "Intel Mac (CPU)"
               : "macOS (CPU)";

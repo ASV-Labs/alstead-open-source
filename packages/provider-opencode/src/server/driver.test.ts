@@ -13,10 +13,12 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ProviderMaintenance from "@t3tools/provider-core/server/maintenanceResolver";
@@ -278,3 +280,114 @@ it.layer(layerUpdate)("OpenCodeDriver updates", (it) => {
       }).pipe(Effect.scoped),
   );
 });
+
+it.effect(
+  "OpenCodeDriver filters cloud opencode/* and opencode-go/* models when linked to a local inference gateway",
+  () =>
+    Effect.gen(function* () {
+      const ollamaServer: InferenceGateway.ManagedInferenceServer = {
+        serverId: "ollama",
+        displayName: "Ollama",
+        models: [{ id: "qwen3-coder:30b" }, { id: "gemma4:26b" }],
+      };
+      const localV1Runtime = {
+        runOpenCodeCommand: () => Effect.succeed({ stdout: "1.18.32\n", stderr: "", code: 0 }),
+        startOpenCodeServerProcess: () =>
+          Effect.succeed({
+            url: "http://127.0.0.1:4199",
+            version: "1.18.32",
+            isRunning: Effect.succeed(true),
+            exitCode: Effect.never,
+          }),
+        connectToOpenCodeServer: () => reachedServer("connect"),
+        createOpenCodeSdkClient: () => ({}),
+        loadOpenCodeInventory: () =>
+          Effect.succeed({
+            providerList: {
+              connected: ["t3-ollama", "opencode", "opencode-go"],
+              all: [
+                {
+                  id: "t3-ollama",
+                  name: "Ollama (Alstead Workshop)",
+                  models: {
+                    "qwen3-coder:30b": { id: "qwen3-coder:30b", name: "qwen3-coder:30b" },
+                    "gemma4:26b": { id: "gemma4:26b", name: "gemma4:26b" },
+                  },
+                },
+                {
+                  id: "opencode",
+                  name: "OpenCode Zen",
+                  models: {
+                    "big-pickle": { id: "big-pickle", name: "Big Pickle" },
+                  },
+                },
+                {
+                  id: "opencode-go",
+                  name: "OpenCode Go",
+                  models: {
+                    "glm-5": { id: "glm-5", name: "GLM-5" },
+                  },
+                },
+              ],
+            },
+            agents: [],
+            skills: [],
+            commands: [],
+          }),
+        loadOpenCodeSkills: () => Effect.succeed([]),
+      } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"];
+
+      const gatewayAccess = InferenceGateway.InferenceGatewayAccess.of({
+        resolve: () => Effect.succeed({ managed: true, server: ollamaServer }),
+        managedServer: () => Effect.succeed(ollamaServer),
+        routeKey: () => Effect.succeed({ offered: "ollama", pinned: "ollama" }),
+        backgroundCredential: () => Effect.undefined,
+        instanceCredential: () =>
+          Effect.succeed({
+            server: ollamaServer,
+            credential: {
+              serverId: "ollama",
+              baseUrl: "http://127.0.0.1:3773/inference/ollama/v1",
+              token: "tok",
+            },
+          }),
+        attributeSessions: () => Effect.void,
+      });
+
+      const testLayer = Layer.mergeAll(
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+        ProviderLatestVersions.layer,
+        TestProviderHost.layer(),
+        Layer.succeed(
+          ProviderEventLoggers.ProviderEventLoggers,
+          ProviderEventLoggers.NoOpProviderEventLoggers,
+        ),
+        Layer.succeed(OpenCodeRuntime.OpenCodeRuntime, localV1Runtime),
+        Layer.succeed(InferenceGateway.InferenceGatewayAccess, gatewayAccess),
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      const stubHttp = HttpClient.make((request) =>
+        Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}", { status: 404 }))),
+      );
+
+      const instance = yield* OpenCodeDriver.create({
+        instanceId: ProviderInstanceId.make("opencode-ollama"),
+        displayName: "OpenCode · Ollama",
+        environment: [],
+        enabled: true,
+        config: OpenCodeDriver.defaultConfig(),
+      }).pipe(Effect.provideService(HttpClient.HttpClient, stubHttp), Effect.provide(testLayer));
+
+      const snap = yield* instance.snapshot.refresh;
+      assert.deepStrictEqual(
+        snap.models.map((model) => model.slug),
+        ["t3-ollama/gemma4:26b", "t3-ollama/qwen3-coder:30b"],
+      );
+      assert.isFalse(
+        snap.models.some(
+          (model) => model.slug.startsWith("opencode/") || model.slug.startsWith("opencode-go/"),
+        ),
+      );
+    }).pipe(Effect.scoped),
+);

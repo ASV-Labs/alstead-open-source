@@ -64,8 +64,8 @@ export function CommandPaletteContent({
         >
           {children}
         </CommandPanel>
-        <CommandFooter className="max-sm:flex-col max-sm:items-start">
-          <div className="flex items-center gap-3">
+        <CommandFooter className={footerTrailing ? "max-sm:justify-end" : "hidden sm:flex"}>
+          <div className="hidden items-center gap-3 sm:flex">
             <KbdGroup>
               <Kbd>
                 <ArrowUpIcon />

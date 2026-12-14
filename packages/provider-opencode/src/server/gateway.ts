@@ -1,4 +1,4 @@
-import type { ProviderInstanceId } from "@t3tools/contracts";
+import type { ProviderInstanceId, ServerProviderModel } from "@t3tools/contracts";
 import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import * as Effect from "effect/Effect";
@@ -154,6 +154,24 @@ export const makeOpenCodeGatewaySource = Effect.fn("makeOpenCodeGatewaySource")(
   } satisfies OpenCodeGatewaySource;
 });
 
+/**
+ * Restricts a gateway-linked OpenCode instance's surfaced model catalog to its managed local
+ * provider (`t3-<serverId>/*`). Prevents cloud `opencode/*`, `opencode-go/*`, or other upstream
+ * provider models from leaking into a local-only OpenCode instance.
+ */
+export function filterOpenCodeGatewayModels(
+  models: ReadonlyArray<ServerProviderModel>,
+  resolution: InferenceGateway.ManagedServerResolution | undefined,
+  externalServer: boolean,
+): ReadonlyArray<ServerProviderModel> {
+  if (resolution === undefined || externalServer) return models;
+  if (!resolution.managed) {
+    return resolution.local ? [] : models;
+  }
+  const gatewayPrefix = `${openCodeGatewayProviderId(resolution.server.serverId)}/`;
+  return models.filter((model) => model.slug.startsWith(gatewayPrefix));
+}
+
 /** The status line for a linked instance: what reaches its server through the gateway, or why not. */
 export function openCodeGatewayStatusNote(
   resolution: InferenceGateway.ManagedServerResolution | undefined,
@@ -163,7 +181,11 @@ export function openCodeGatewayStatusNote(
   if (externalServer) {
     return "Alstead Workshop links a model server only to OpenCode servers it starts; clear the server URL to use it.";
   }
-  if (!resolution.managed) return `${resolution.reason} OpenCode runs on its own configuration.`;
+  if (!resolution.managed) {
+    return resolution.local
+      ? `${resolution.reason} OpenCode waits for it instead of exposing cloud models.`
+      : `${resolution.reason} OpenCode runs on its own configuration.`;
+  }
   const { serverId, models } = resolution.server;
   return `${openCodeGatewayProviderId(serverId)} offers ${models.length} model${models.length === 1 ? "" : "s"} through Alstead Workshop's gateway.`;
 }

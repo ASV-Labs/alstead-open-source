@@ -148,6 +148,7 @@ interface GitActionsControlProps {
   displayMode?: "toolbar" | "panel";
   compact?: boolean;
   onOpenChanges?: () => void;
+  openChangesDisabledReason?: string;
 }
 
 interface PendingDefaultBranchAction {
@@ -1015,6 +1016,7 @@ export default function GitActionsControl({
   displayMode = "toolbar",
   compact = false,
   onOpenChanges,
+  openChangesDisabledReason,
 }: GitActionsControlProps) {
   const isPanel = displayMode === "panel";
   const ActionGroup = isPanel ? "div" : Group;
@@ -1988,23 +1990,62 @@ export default function GitActionsControl({
       )}
 
       {isPanel && isRepo ? (
-        <ThreadDetailsControl
-          type="button"
-          variant="ghost"
-          size="sm"
-          part="row"
-          disabled={!onOpenChanges}
-          onClick={onOpenChanges}
-        >
-          <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
-          <span className={cn("flex-1 text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>Changes</span>
-          <span className="flex items-center gap-1 font-mono text-2xs tabular-nums">
-            <span className="text-success">+{formatDiffCount(changesTotals?.insertions ?? 0)}</span>
-            <span className="text-destructive">
-              -{formatDiffCount(changesTotals?.deletions ?? 0)}
+        !onOpenChanges && openChangesDisabledReason ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <ThreadDetailsControl
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  part="row"
+                  aria-disabled="true"
+                  aria-description={openChangesDisabledReason}
+                  title={openChangesDisabledReason}
+                  onClick={(event) => {
+                    event.preventDefault();
+                  }}
+                >
+                  <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
+                  <span className={cn("flex-1 text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+                    Changes
+                  </span>
+                  <span className="flex items-center gap-1 font-mono text-2xs tabular-nums">
+                    <span className="text-success">
+                      +{formatDiffCount(changesTotals?.insertions ?? 0)}
+                    </span>
+                    <span className="text-destructive">
+                      -{formatDiffCount(changesTotals?.deletions ?? 0)}
+                    </span>
+                  </span>
+                </ThreadDetailsControl>
+              }
+            />
+            <TooltipPopup side="left">{openChangesDisabledReason}</TooltipPopup>
+          </Tooltip>
+        ) : (
+          <ThreadDetailsControl
+            type="button"
+            variant="ghost"
+            size="sm"
+            part="row"
+            disabled={!onOpenChanges}
+            onClick={onOpenChanges}
+          >
+            <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
+            <span className={cn("flex-1 text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+              Changes
             </span>
-          </span>
-        </ThreadDetailsControl>
+            <span className="flex items-center gap-1 font-mono text-2xs tabular-nums">
+              <span className="text-success">
+                +{formatDiffCount(changesTotals?.insertions ?? 0)}
+              </span>
+              <span className="text-destructive">
+                -{formatDiffCount(changesTotals?.deletions ?? 0)}
+              </span>
+            </span>
+          </ThreadDetailsControl>
+        )
       ) : null}
 
       {isPanel && gitCwd !== null && activeEnvironmentId !== null ? (

@@ -169,7 +169,12 @@ describe("MorningDeskBriefCard", () => {
     expect(section?.dataset.morningBriefState).toBe("collapsed");
     expect(section?.textContent).toContain("Morning Desk Brief");
     expect(section?.textContent).toContain("$0 Local");
-    expect(section?.textContent).toContain("Nightly 3 AM");
+    expect(section?.textContent).toContain("Nightly");
+    const hourSelect = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Nightly brief hour"]',
+    );
+    expect(hourSelect).not.toBeNull();
+    expect(hourSelect?.value).toBe("3");
     expect(section?.textContent).toContain("Generate Brief");
 
     const generateButton = container.querySelector<HTMLButtonElement>(
@@ -399,6 +404,110 @@ describe("MorningDeskBriefCard", () => {
     });
 
     expect(updatePolicy).toHaveBeenNthCalledWith(2, { enabled: false });
+  });
+
+  it("displays saved runHourLocal and updates nightly brief hour via onUpdatePolicy({ runHourLocal })", async () => {
+    const updatePolicy = vi.fn<MorningBriefRpcClient["updatePolicy"]>(async (patch) =>
+      makeState({
+        policy: {
+          ...DEFAULT_MORNING_BRIEF_POLICY,
+          enabled: patch.enabled ?? true,
+          runHourLocal: patch.runHourLocal ?? 6,
+        },
+      }),
+    );
+    const rpcClient: MorningBriefRpcClient = {
+      getLatest: vi.fn(async () =>
+        makeState({
+          policy: {
+            ...DEFAULT_MORNING_BRIEF_POLICY,
+            enabled: true,
+            runHourLocal: 7,
+          },
+        }),
+      ),
+      generateNow: vi.fn(async () => null),
+      updatePolicy,
+      dismiss: vi.fn(async () => null),
+    };
+
+    await act(async () => {
+      root.render(
+        <RegistryProvider>
+          <MorningDeskBriefCard
+            environmentId={envId}
+            rpcClient={rpcClient}
+            onSelectAction={vi.fn()}
+          />
+        </RegistryProvider>,
+      );
+      await flushMicrotasks();
+    });
+
+    const hourSelect = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Nightly brief hour"]',
+    );
+    expect(hourSelect).not.toBeNull();
+    expect(hourSelect?.options).toHaveLength(24);
+    expect(hourSelect?.options[0]?.textContent).toBe("12 AM");
+    expect(hourSelect?.options[7]?.textContent).toBe("7 AM");
+    expect(hourSelect?.options[12]?.textContent).toBe("12 PM");
+    expect(hourSelect?.options[23]?.textContent).toBe("11 PM");
+    expect(hourSelect?.value).toBe("7");
+
+    await act(async () => {
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        HTMLSelectElement.prototype,
+        "value",
+      )?.set;
+      valueSetter?.call(hourSelect, "22");
+      hourSelect?.dispatchEvent(new Event("change", { bubbles: true }));
+      await flushMicrotasks();
+    });
+
+    expect(updatePolicy).toHaveBeenCalledWith({ runHourLocal: 22 });
+    expect(
+      container.querySelector<HTMLSelectElement>('select[aria-label="Nightly brief hour"]')?.value,
+    ).toBe("22");
+    expect(
+      container
+        .querySelector('[data-morning-brief-nightly-toggle="true"]')
+        ?.getAttribute("aria-label"),
+    ).toBe("Nightly 10 PM dreaming schedule");
+  });
+
+  it("allows changing runHourLocal from the expanded brief header", async () => {
+    const onUpdatePolicy = vi.fn();
+    const controller: MorningDeskBriefController = {
+      state: makeState({
+        policy: { ...DEFAULT_MORNING_BRIEF_POLICY, enabled: true, runHourLocal: 5 },
+        latest: sampleBrief,
+      }),
+      onGenerate: vi.fn(),
+      onUpdatePolicy,
+      onDismiss: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(<MorningDeskBriefCard controller={controller} onSelectAction={vi.fn()} />);
+    });
+
+    const hourSelect = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Nightly brief hour"]',
+    );
+    expect(hourSelect).not.toBeNull();
+    expect(hourSelect?.value).toBe("5");
+
+    await act(async () => {
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        HTMLSelectElement.prototype,
+        "value",
+      )?.set;
+      valueSetter?.call(hourSelect, "6");
+      hourSelect?.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    expect(onUpdatePolicy).toHaveBeenCalledWith({ runHourLocal: 6 });
   });
 
   it("calls dismiss({ briefId }) and collapses to the compact bar", async () => {

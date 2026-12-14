@@ -1,9 +1,11 @@
 /**
  * Local-first deterministic Security Scan & Patchline Advisory service.
  *
- * Scans staged/working-tree changes or full projects for leaked secrets, sensitive files,
- * static security regressions, AI-agent prompt-injection/workflow hazards, and live
- * ASV Labs Patchline advisories without ever transmitting raw secrets or source code.
+ * Scans staged/working-tree changes or full projects using Workshop's built-in deterministic
+ * rules (leaked secrets, sensitive files, static security regressions, AI-agent prompt-injection /
+ * workflow hazards) plus optional ASV Labs Patchline advisories without ever transmitting raw
+ * secrets or source code. External `gitleaks` is never executed during scans; `gitleaksAvailable`
+ * is host-PATH capability metadata only.
  *
  * @module security/SecurityScanService
  */
@@ -94,6 +96,10 @@ async function runGit(cwd: string, args: readonly string[]): Promise<string | nu
   }
 }
 
+/**
+ * Host-CLI capability probe only (cached once per service). `SecurityScanService.run` executes
+ * exclusively Workshop's built-in deterministic rules and never invokes `gitleaks` as a scanner.
+ */
 async function isGitleaksInstalled(): Promise<boolean> {
   try {
     await execFileAsync("gitleaks", ["version"], { timeout: 3000 });
@@ -420,6 +426,7 @@ export function makeSecurityScanService(options?: {
             ignoredCount,
             findings: sorted,
             counts,
+            // Host-PATH availability metadata only; scans run Workshop's built-in deterministic rules.
             gitleaksAvailable,
             patchline: patchlineStatus,
           } satisfies SecurityScanResult;

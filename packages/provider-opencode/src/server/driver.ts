@@ -55,7 +55,11 @@ import {
   type ProbedOpenCode,
 } from "./versionProbe.ts";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
-import { makeOpenCodeGatewaySource, openCodeGatewayStatusNote } from "./gateway.ts";
+import {
+  filterOpenCodeGatewayModels,
+  makeOpenCodeGatewaySource,
+  openCodeGatewayStatusNote,
+} from "./gateway.ts";
 import * as OpenCode2Client from "./v2/OpenCode2Client.ts";
 import * as OpenCode2Server from "./v2/OpenCode2Server.ts";
 import {
@@ -399,12 +403,14 @@ export const OpenCodeDriver: ProviderDriver<
         { concurrency: "unbounded" },
       ).pipe(
         Effect.map(({ provider, usageLimits, gateway }) => {
-          const note = openCodeGatewayStatusNote(
-            gateway,
-            effectiveConfig.serverUrl.trim().length > 0,
-          );
+          const isExternalServer = effectiveConfig.serverUrl.trim().length > 0;
+          const note = openCodeGatewayStatusNote(gateway, isExternalServer);
+          const models = provider.enabled
+            ? filterOpenCodeGatewayModels(provider.models, gateway, isExternalServer)
+            : provider.models;
           return {
             ...provider,
+            models,
             usageLimits,
             ...(note === undefined || !provider.enabled
               ? {}
