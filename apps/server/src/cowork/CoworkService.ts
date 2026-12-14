@@ -1036,6 +1036,49 @@ export function makeCoworkService(
         }
       }
 
+      // Defense-in-depth anti-self-minting guard: a principal that already has a frozen or revoked
+      // session on this project (or is subject to a legacy unbound freeze/revocation without an
+      // existing active bound session) cannot mint a fresh bound session to bypass lockout.
+      const boundPrincipal = serverContext?.boundPrincipalId?.trim() || undefined;
+      if (boundPrincipal) {
+        const existingProjectSessions = yield* sql<GuestSessionRow>`
+          SELECT * FROM cowork_guest_sessions
+          WHERE project_cwd = ${cwd}
+          ORDER BY updated_at DESC, created_at DESC
+        `.pipe(Effect.mapError((error) => toCoworkError("db_error", error)));
+        const strippedBoundPrincipal = boundPrincipal.replace(
+          /^(?:mcp-client|mcp-thread|session|thread):/i,
+          "",
+        );
+        const samePrincipalRows = existingProjectSessions.filter((row) => {
+          const rowBound = row.bound_principal_id?.trim();
+          if (!rowBound) return false;
+          const strippedRowBound = rowBound.replace(
+            /^(?:mcp-client|mcp-thread|session|thread):/i,
+            "",
+          );
+          return rowBound === boundPrincipal || strippedRowBound === strippedBoundPrincipal;
+        });
+        if (samePrincipalRows.some((row) => row.status === "frozen" || row.status === "revoked")) {
+          return yield* new CoworkError({
+            code: "access_denied",
+            message: `Principal ${boundPrincipal} has a frozen or revoked guest session on ${policy.projectName} and cannot create a new session.`,
+          });
+        }
+        const hasExistingActiveBound = samePrincipalRows.some((row) => row.status === "active");
+        const hasUnboundLocked = existingProjectSessions.some(
+          (row) =>
+            (row.status === "frozen" || row.status === "revoked") &&
+            !row.bound_principal_id?.trim(),
+        );
+        if (hasUnboundLocked && !hasExistingActiveBound) {
+          return yield* new CoworkError({
+            code: "access_denied",
+            message: `Project ${policy.projectName} has a frozen or revoked unbound guest session; cannot mint a replacement bound session.`,
+          });
+        }
+      }
+
       const now = nowDate();
       const createdAt = now.toISOString();
       const leaseHours = input.leaseHours ?? policy.defaultLeaseHours;

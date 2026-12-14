@@ -3512,6 +3512,15 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
   ServerWsWorkshopRpcGroup.toLayer(
     Effect.gen(function* () {
       const isHostOwner = session.scopes.includes(AuthAccessWriteScope);
+      const requireHostOwner = (action: string) =>
+        isHostOwner
+          ? Effect.void
+          : Effect.fail(
+              new CoworkError({
+                code: "access_denied",
+                message: `Only the host owner can ${action}.`,
+              }),
+            );
       const agentBoard = yield* AgentBoard.AgentBoardService;
       const alsteadBoardSync = yield* AlsteadBoardSync.AlsteadBoardSync;
       const localModels = yield* LocalModels.LocalModels;
@@ -3619,21 +3628,24 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
           ),
         [COWORK_WS_METHODS.coworkListPolicies]: (_input) => cowork.listPolicies(),
         [COWORK_WS_METHODS.coworkUpsertPolicy]: (input) =>
-          assertRegisteredCoworkCwd(input.projectCwd).pipe(
+          requireHostOwner("modify Co-Work project policies").pipe(
+            Effect.andThen(assertRegisteredCoworkCwd(input.projectCwd)),
             Effect.andThen(cowork.upsertPolicy(input)),
           ),
         [COWORK_WS_METHODS.coworkListGuestSessions]: (input) => cowork.listGuestSessions(input),
         [COWORK_WS_METHODS.coworkCreateGuestSession]: (input) =>
-          assertRegisteredCoworkCwd(input.projectCwd).pipe(
-            Effect.andThen(
-              cowork.createGuestSession(
-                input,
-                isHostOwner ? undefined : { boundPrincipalId: session.sessionId },
-              ),
-            ),
+          requireHostOwner("create Co-Work guest sessions").pipe(
+            Effect.andThen(assertRegisteredCoworkCwd(input.projectCwd)),
+            Effect.andThen(cowork.createGuestSession(input)),
           ),
-        [COWORK_WS_METHODS.coworkFreezeGuestSession]: (input) => cowork.freezeGuestSession(input),
-        [COWORK_WS_METHODS.coworkRevokeGuestSession]: (input) => cowork.revokeGuestSession(input),
+        [COWORK_WS_METHODS.coworkFreezeGuestSession]: (input) =>
+          requireHostOwner("freeze Co-Work guest sessions").pipe(
+            Effect.andThen(cowork.freezeGuestSession(input)),
+          ),
+        [COWORK_WS_METHODS.coworkRevokeGuestSession]: (input) =>
+          requireHostOwner("revoke Co-Work guest sessions").pipe(
+            Effect.andThen(cowork.revokeGuestSession(input)),
+          ),
         [COWORK_WS_METHODS.coworkQuery]: (input) =>
           assertRegisteredCoworkCwd(input.projectCwd).pipe(
             Effect.andThen(
@@ -3648,7 +3660,9 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
           ),
         [COWORK_WS_METHODS.coworkListEscalations]: (input) => cowork.listEscalations(input),
         [COWORK_WS_METHODS.coworkResolveEscalation]: (input) =>
-          withServerSettings(cowork.resolveEscalation(input)),
+          requireHostOwner("resolve Co-Work escalations").pipe(
+            Effect.andThen(withServerSettings(cowork.resolveEscalation(input))),
+          ),
         [TASK_ROUTING_WS_METHODS.localComputeBenchmarkModels]: (input) =>
           localComputeTelemetry.benchmarkLocalModels(input),
       });

@@ -1133,6 +1133,23 @@ describe("CoworkService (RFC-001)", () => {
             .pipe(Effect.flip);
           expect(revokedDisguisedErr.code).toBe("access_denied");
 
+          // Defense-in-depth: a frozen/revoked bound principal cannot mint a fresh bound session
+          const aliceSelfMintErr = yield* service
+            .createGuestSession(
+              {
+                projectCwd: repoDir,
+                projectName: "BoundProject",
+                ownerHandle: "@alice-new",
+                delegatedByHandle: "@charles",
+                agentId: "claude-sonnet",
+                slug: "alice-self-mint",
+                accessTier: "L3",
+              },
+              { boundPrincipalId: "mcp-client:guest-sess-alice" },
+            )
+            .pipe(Effect.flip);
+          expect(aliceSelfMintErr.code).toBe("access_denied");
+
           // 2. Legacy 1.4.0 unbound guest session (bound_principal_id IS NULL):
           const unboundSession = yield* service.createGuestSession({
             projectCwd: repoDir,
@@ -1206,6 +1223,24 @@ describe("CoworkService (RFC-001)", () => {
               .pipe(Effect.flip);
             expect(err.code).toBe("access_denied");
           }
+
+          // Defense-in-depth: caller without an existing active bound session cannot self-mint a
+          // bound session while an unbound session on the project is frozen!
+          const unboundBypassMintErr = yield* service
+            .createGuestSession(
+              {
+                projectCwd: repoDir,
+                projectName: "BoundProject",
+                ownerHandle: "@carol-bypass",
+                delegatedByHandle: "@charles",
+                agentId: "gemini-cli",
+                slug: "carol-bypass-mint",
+                accessTier: "L3",
+              },
+              { boundPrincipalId: "sess-paired-1" },
+            )
+            .pipe(Effect.flip);
+          expect(unboundBypassMintErr.code).toBe("access_denied");
 
           // (d) Revoking the legacy unbound session ALSO fails closed for all non-owner callers
           //     without an active server-bound session (regardless of label or empty label),

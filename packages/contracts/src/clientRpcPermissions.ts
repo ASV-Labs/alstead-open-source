@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput } from "./git.ts";
 import {
+  AuthAccessWriteScope,
   AuthFilesystemReadScope,
   AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
@@ -36,14 +37,14 @@ export const SECURITY_SCAN_RPC_SCOPES = {
 /** Scopes for `cowork.*` endpoints in `WsWorkshopRpcGroup` (RFC-001). */
 export const COWORK_RPC_SCOPES = {
   [COWORK_WS_METHODS.coworkListPolicies]: AuthOrchestrationReadScope,
-  [COWORK_WS_METHODS.coworkUpsertPolicy]: AuthSettingsWriteScope,
+  [COWORK_WS_METHODS.coworkUpsertPolicy]: AuthAccessWriteScope,
   [COWORK_WS_METHODS.coworkListGuestSessions]: AuthOrchestrationReadScope,
-  [COWORK_WS_METHODS.coworkCreateGuestSession]: AuthOrchestrationOperateScope,
-  [COWORK_WS_METHODS.coworkFreezeGuestSession]: AuthOrchestrationOperateScope,
-  [COWORK_WS_METHODS.coworkRevokeGuestSession]: AuthOrchestrationOperateScope,
+  [COWORK_WS_METHODS.coworkCreateGuestSession]: AuthAccessWriteScope,
+  [COWORK_WS_METHODS.coworkFreezeGuestSession]: AuthAccessWriteScope,
+  [COWORK_WS_METHODS.coworkRevokeGuestSession]: AuthAccessWriteScope,
   [COWORK_WS_METHODS.coworkQuery]: AuthOrchestrationOperateScope,
   [COWORK_WS_METHODS.coworkListEscalations]: AuthOrchestrationReadScope,
-  [COWORK_WS_METHODS.coworkResolveEscalation]: AuthOrchestrationOperateScope,
+  [COWORK_WS_METHODS.coworkResolveEscalation]: AuthAccessWriteScope,
 } as const;
 
 /** Incremental client enforcement; the server still authorizes every request. */
@@ -153,14 +154,15 @@ export function clientRpcRequiredScopes(
   ) {
     return [AuthSourceControlWriteScope, AuthFilesystemWriteScope];
   }
-  if (
-    method === COWORK_WS_METHODS.coworkUpsertPolicy &&
-    input !== null &&
-    typeof input === "object" &&
-    "accessTier" in input &&
-    (input as { readonly accessTier?: unknown }).accessTier === "L4"
-  ) {
-    return [AuthSettingsWriteScope, AuthTerminalOperateScope];
+  if (method === COWORK_WS_METHODS.coworkUpsertPolicy) {
+    const isFullAccess =
+      input !== null &&
+      typeof input === "object" &&
+      "accessTier" in input &&
+      (input as { readonly accessTier?: unknown }).accessTier === "L4";
+    return isFullAccess
+      ? [AuthAccessWriteScope, AuthSettingsWriteScope, AuthTerminalOperateScope]
+      : [AuthAccessWriteScope, AuthSettingsWriteScope];
   }
   if (method === COWORK_WS_METHODS.coworkCreateGuestSession) {
     const isFullAccess =
@@ -169,8 +171,13 @@ export function clientRpcRequiredScopes(
       "accessTier" in input &&
       (input as { readonly accessTier?: unknown }).accessTier === "L4";
     return isFullAccess
-      ? [AuthOrchestrationOperateScope, AuthSourceControlWriteScope, AuthTerminalOperateScope]
-      : [AuthOrchestrationOperateScope, AuthSourceControlWriteScope];
+      ? [
+          AuthAccessWriteScope,
+          AuthOrchestrationOperateScope,
+          AuthSourceControlWriteScope,
+          AuthTerminalOperateScope,
+        ]
+      : [AuthAccessWriteScope, AuthOrchestrationOperateScope, AuthSourceControlWriteScope];
   }
   if (Object.hasOwn(TASK_ROUTING_RPC_SCOPES, method)) {
     return [TASK_ROUTING_RPC_SCOPES[method as keyof typeof TASK_ROUTING_RPC_SCOPES]];

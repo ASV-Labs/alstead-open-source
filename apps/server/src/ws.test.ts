@@ -719,7 +719,7 @@ it.effect(
 );
 
 it.effect(
-  "wires live ws.ts cowork RPC handlers so non-owner guest sessions are server-bound while host owners are never locked out by unbound freezes",
+  "wires live ws.ts cowork RPC handlers so non-owners cannot create/freeze/revoke guest sessions or bypass freezes while host owners retain full control",
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -770,7 +770,7 @@ it.effect(
 
         const guestWsSession = {
           sessionId: AuthSessionId.make("sess-paired-guest-1"),
-          subject: "@paired-guest",
+          subject: "one-time-token",
           method: "bearer-access-token" as const,
           scopes: AuthStandardClientScopes,
         };
@@ -811,31 +811,9 @@ it.effect(
           ),
         );
 
-        // 1. Non-owner paired session creates a guest session -> server automatically binds sessionId
-        const boundGuest = yield* guestClient[COWORK_WS_METHODS.coworkCreateGuestSession]({
-          projectCwd: repoDir,
-          projectName: "LiveWorkshopRepo",
-          ownerHandle: "@alice",
-          delegatedByHandle: "@charles",
-          agentId: "claude-sonnet",
-          slug: "bound-via-ws",
-          accessTier: "L3",
-        });
-        assert.equal(boundGuest.boundPrincipalId, guestWsSession.sessionId);
-
-        // Freezing that session blocks the guest WS session on project root even with unrelated handle
-        yield* hostClient[COWORK_WS_METHODS.coworkFreezeGuestSession]({
-          sessionId: boundGuest.sessionId,
-        });
-        const blockedGuestQuery = yield* guestClient[COWORK_WS_METHODS.coworkQuery]({
-          projectCwd: repoDir,
-          callerHandle: "@disguised-handle",
-          prompt: "How does LiveWorkshopRepo deploy?",
-        }).pipe(Effect.result);
-        assert.isTrue(Result.isFailure(blockedGuestQuery));
-
-        // 2. Host owner creates an unbound guest session -> freezing it does NOT lock out host owner
-        const unboundGuest = yield* hostClient[COWORK_WS_METHODS.coworkCreateGuestSession]({
+        // 1. Host owner creates a guest session; non-owner CANNOT self-mint a bound session,
+        //    freeze/revoke someone else's session, or edit Co-Work policy.
+        const hostCreatedGuest = yield* hostClient[COWORK_WS_METHODS.coworkCreateGuestSession]({
           projectCwd: repoDir,
           projectName: "LiveWorkshopRepo",
           ownerHandle: "@carol",
@@ -844,11 +822,68 @@ it.effect(
           slug: "unbound-by-host",
           accessTier: "L3",
         });
-        assert.isUndefined(unboundGuest.boundPrincipalId);
+        assert.isUndefined(hostCreatedGuest.boundPrincipalId);
 
+        const nonOwnerCreateAttempt = yield* guestClient[
+          COWORK_WS_METHODS.coworkCreateGuestSession
+        ]({
+          projectCwd: repoDir,
+          projectName: "LiveWorkshopRepo",
+          ownerHandle: "@guest",
+          delegatedByHandle: "@guest",
+          agentId: "claude-sonnet",
+          slug: "self-mint-attempt",
+          accessTier: "L3",
+        }).pipe(Effect.result);
+        assert.isTrue(Result.isFailure(nonOwnerCreateAttempt));
+
+        const nonOwnerFreezeAttempt = yield* guestClient[
+          COWORK_WS_METHODS.coworkFreezeGuestSession
+        ]({
+          sessionId: hostCreatedGuest.sessionId,
+        }).pipe(Effect.result);
+        assert.isTrue(Result.isFailure(nonOwnerFreezeAttempt));
+
+        const nonOwnerRevokeAttempt = yield* guestClient[
+          COWORK_WS_METHODS.coworkRevokeGuestSession
+        ]({
+          sessionId: hostCreatedGuest.sessionId,
+        }).pipe(Effect.result);
+        assert.isTrue(Result.isFailure(nonOwnerRevokeAttempt));
+
+        const nonOwnerPolicyAttempt = yield* guestClient[COWORK_WS_METHODS.coworkUpsertPolicy]({
+          projectCwd: repoDir,
+          projectName: "LiveWorkshopRepo",
+          accessTier: "L0",
+        }).pipe(Effect.result);
+        assert.isTrue(Result.isFailure(nonOwnerPolicyAttempt));
+
+        // 2. Host owner freezes the unbound session -> non-owner query is blocked even with
+        //    "one-time-token" label, and non-owner STILL cannot self-mint a session to bypass it,
+        //    while host owner is NEVER locked out of their own project root.
         yield* hostClient[COWORK_WS_METHODS.coworkFreezeGuestSession]({
-          sessionId: unboundGuest.sessionId,
+          sessionId: hostCreatedGuest.sessionId,
         });
+        const blockedGuestQuery = yield* guestClient[COWORK_WS_METHODS.coworkQuery]({
+          projectCwd: repoDir,
+          callerHandle: "@disguised-handle",
+          prompt: "How does LiveWorkshopRepo deploy?",
+        }).pipe(Effect.result);
+        assert.isTrue(Result.isFailure(blockedGuestQuery));
+
+        const selfMintBypassAttempt = yield* guestClient[
+          COWORK_WS_METHODS.coworkCreateGuestSession
+        ]({
+          projectCwd: repoDir,
+          projectName: "LiveWorkshopRepo",
+          ownerHandle: "@bypass",
+          delegatedByHandle: "@bypass",
+          agentId: "claude-sonnet",
+          slug: "bypass-freeze",
+          accessTier: "L3",
+        }).pipe(Effect.result);
+        assert.isTrue(Result.isFailure(selfMintBypassAttempt));
+
         const hostOwnerQuery = yield* hostClient[COWORK_WS_METHODS.coworkQuery]({
           projectCwd: repoDir,
           callerHandle: "@charles",
