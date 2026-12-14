@@ -1476,6 +1476,87 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   );
 });
 
+export interface CollapsedMobilePrimaryActionButtonProps {
+  readonly canInterrupt: boolean;
+  readonly hasSendableContent: boolean;
+  readonly canOperateThread: boolean;
+  readonly showResumeAction: boolean;
+  readonly disabled: boolean;
+  readonly label: string;
+  readonly needsCompactionExpand: boolean;
+  readonly onInterrupt: () => void;
+  readonly onResume: () => void;
+  readonly onExpand: () => void;
+  readonly onSubmit: () => void;
+}
+
+export const CollapsedMobilePrimaryActionButton = memo(function CollapsedMobilePrimaryActionButton({
+  canInterrupt,
+  hasSendableContent,
+  canOperateThread,
+  showResumeAction,
+  disabled,
+  label,
+  needsCompactionExpand,
+  onInterrupt,
+  onResume,
+  onExpand,
+  onSubmit,
+}: CollapsedMobilePrimaryActionButtonProps) {
+  if (canInterrupt && !hasSendableContent) {
+    return (
+      <button
+        type="button"
+        data-chat-composer-transition-actions="true"
+        className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white shadow-xs shadow-destructive/24 inset-shadow-control-highlight transition-colors duration-150 hover:bg-destructive active:inset-shadow-control-pressed active:shadow-none disabled:cursor-not-allowed disabled:opacity-64 [&_svg]:pointer-events-none"
+        disabled={!canOperateThread}
+        aria-label="Stop generation"
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (canOperateThread) onInterrupt();
+        }}
+      >
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+          <rect x="2" y="2" width="8" height="8" rx="1.5" />
+        </svg>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      data-chat-composer-transition-actions="true"
+      className="flex size-8 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground hover:bg-message-action-hover disabled:opacity-64"
+      disabled={disabled}
+      aria-label={label}
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (showResumeAction) onResume();
+        // Compacting first only sends from the expanded composer, where the chip shows it.
+        else if (needsCompactionExpand) onExpand();
+        else onSubmit();
+      }}
+    >
+      {showResumeAction ? (
+        <PlayIcon className="size-4 fill-current" aria-hidden="true" />
+      ) : (
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path
+            d="M8 3L8 13M8 3L4 7M8 3L12 7"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      )}
+    </button>
+  );
+});
+
 // --------------------------------------------------------------------------
 // Handle exposed to ChatView
 // --------------------------------------------------------------------------
@@ -7315,36 +7396,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         : "Ask anything...")}
                 </button>
                 {collapsedComposerImagePreviews}
-                <button
-                  type="button"
-                  data-chat-composer-transition-actions="true"
-                  className="flex size-8 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground hover:bg-message-action-hover disabled:opacity-64"
+                <CollapsedMobilePrimaryActionButton
+                  canInterrupt={canInterrupt}
+                  hasSendableContent={composerSendState.hasSendableContent}
+                  canOperateThread={canOperateThread}
+                  showResumeAction={showResumeAction}
                   disabled={collapsedComposerPrimaryActionDisabled}
-                  aria-label={collapsedComposerPrimaryActionLabel}
-                  onPointerDown={(event) => event.preventDefault()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    if (showResumeAction) onResume();
-                    // Compacting first only sends from the expanded composer, where the chip shows it.
-                    else if (props.resumeCompactionTokens !== null && !props.keepFullHistory)
-                      expandMobileComposer();
-                    else submitComposer();
-                  }}
-                >
-                  {showResumeAction ? (
-                    <PlayIcon className="size-4 fill-current" aria-hidden="true" />
-                  ) : (
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M8 3L8 13M8 3L4 7M8 3L12 7"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  )}
-                </button>
+                  label={collapsedComposerPrimaryActionLabel}
+                  needsCompactionExpand={
+                    props.resumeCompactionTokens !== null && !props.keepFullHistory
+                  }
+                  onInterrupt={handleInterruptPrimaryAction}
+                  onResume={onResume}
+                  onExpand={expandMobileComposer}
+                  onSubmit={submitComposer}
+                />
               </div>
             ) : null}
 

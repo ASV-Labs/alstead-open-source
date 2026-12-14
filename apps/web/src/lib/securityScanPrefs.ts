@@ -10,6 +10,19 @@ import { connectionAtomRuntime } from "../connection/runtime";
 
 export { MAX_CUSTOM_SECURITY_KEYWORDS };
 
+export const MAX_CUSTOM_SECURITY_KEYWORD_LENGTH = 120;
+
+export function sanitizeSecurityScanWatchlist(keywords?: readonly string[]): string[] {
+  if (!keywords || keywords.length === 0) return [];
+  return normalizeCustomSecurityKeywords(
+    keywords.map((keyword) =>
+      typeof keyword === "string"
+        ? keyword.trim().slice(0, MAX_CUSTOM_SECURITY_KEYWORD_LENGTH)
+        : "",
+    ),
+  );
+}
+
 export interface SecurityScanPreferences {
   readonly policy: SecurityScanPolicy;
   readonly includePatchline: boolean;
@@ -48,7 +61,7 @@ function readPrefsFromStorage(): SecurityScanPreferences {
         ? parsed.includeBuiltInDictionary
         : DEFAULT_PREFS.includeBuiltInDictionary;
     const customKeywords = Array.isArray(parsed.customKeywords)
-      ? normalizeCustomSecurityKeywords(parsed.customKeywords)
+      ? sanitizeSecurityScanWatchlist(parsed.customKeywords)
       : DEFAULT_PREFS.customKeywords;
     return { policy, includePatchline, includeBuiltInDictionary, customKeywords };
   } catch {
@@ -71,7 +84,7 @@ export function updateSecurityScanPreferences(
     ...current,
     ...patch,
     ...(patch.customKeywords !== undefined
-      ? { customKeywords: normalizeCustomSecurityKeywords(patch.customKeywords) }
+      ? { customKeywords: sanitizeSecurityScanWatchlist(patch.customKeywords) }
       : {}),
   };
   cachedPrefs = next;
@@ -108,6 +121,25 @@ export function removeCustomSecurityKeyword(keyword: string): SecurityScanPrefer
   return updateSecurityScanPreferences({
     customKeywords: current.customKeywords.filter((item) => item.toLowerCase() !== target),
   });
+}
+
+/**
+ * Hydrates the local Custom Watchlist from `ServerSettings.securityScanWatchlist`
+ * when the browser has no local watchlist terms configured yet (fresh browser).
+ */
+export function hydrateSecurityScanWatchlistFromServer(
+  serverWatchlist: readonly string[],
+): SecurityScanPreferences | null {
+  const sanitized = sanitizeSecurityScanWatchlist(serverWatchlist);
+  if (sanitized.length === 0) return null;
+  const current = getSecurityScanPreferences();
+  if (current.customKeywords.length > 0) return null;
+  return updateSecurityScanPreferences({ customKeywords: sanitized });
+}
+
+/** Clears the in-memory preferences cache (for tests simulating a fresh browser). */
+export function resetSecurityScanPreferencesCacheForTest(): void {
+  cachedPrefs = null;
 }
 
 function subscribe(listener: () => void): () => void {

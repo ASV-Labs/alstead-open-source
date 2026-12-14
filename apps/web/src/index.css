@@ -2487,6 +2487,15 @@ html[data-scene] body {
   background-color: var(--color-scene-midnight);
 }
 
+/* Light themes over the dark Midnight backdrop apply a cool daylight scrim so
+   translucent glass surfaces never collapse dark text onto near-black navy. */
+html:not(.dark) .scene-backdrop[data-kind="midnight"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgb(241 245 249 / 0.72);
+}
+
 .scene-backdrop[data-kind="photo"]::after {
   content: "";
   position: absolute;
@@ -2504,6 +2513,10 @@ html[data-scene] .scene-see-through {
 /* The theme sync copies a surface colour onto the root; keep it opaque. */
 html[data-scene] {
   background-color: #142026 !important;
+}
+
+html:where(:not(.dark))[data-scene="midnight"] {
+  background-color: #cbd5e1 !important;
 }
 
 /* The panels are glass over the photo. Two things keep them readable at any
@@ -2557,6 +2570,32 @@ html[data-scene] [data-slot="sidebar-inset"] {
     in srgb,
     var(--background) var(--scene-panel-opacity, 45%),
     transparent
+  );
+}
+
+/* Light themes enforce a minimum glass opacity floor so dark text and muted
+   labels stay >= 4.5:1 readable even over dark backdrops such as Midnight or
+   low Panel Opacity settings. Using :where() keeps specificity aligned so
+   prefers-reduced-transparency overrides below still win cleanly. */
+html:where(:not(.dark))[data-scene] [data-slot="sidebar-inner"],
+html:where(:not(.dark))[data-scene] [data-slot="herd-panel"] {
+  background-color: color-mix(
+    in srgb,
+    var(--sidebar) max(var(--scene-panel-opacity, 45%), 82%),
+    transparent
+  );
+}
+
+html:where(:not(.dark))[data-scene] [data-slot="sidebar-inset"] {
+  background-color: color-mix(
+    in srgb,
+    var(--background) max(var(--scene-panel-opacity, 45%), 82%),
+    transparent
+  );
+  --scene-muted-foreground: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--foreground) 84%, var(--background)),
+    var(--appearance-contrast-target) var(--appearance-contrast-boost)
   );
 }
 

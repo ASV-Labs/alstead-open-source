@@ -37,7 +37,7 @@ import {
   coworkUpsertPolicyCommand,
 } from "~/lib/coworkPrefs";
 import { useProjects } from "~/state/entities";
-import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { WorktreeOwnerBadge } from "../WorktreeOwnerBadge";
@@ -185,6 +185,9 @@ export function CoworkSettingsSection({
 }: CoworkSettingsSectionProps = {}) {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const environmentId = environmentIdProp !== undefined ? environmentIdProp : primaryEnvironmentId;
+  const environment = useEnvironment(environmentId);
+  const isEnvironmentConnected =
+    Boolean(rpcClient) || environment?.connection.phase === "connected";
   const allProjects = useProjects();
 
   const canRead =
@@ -340,7 +343,7 @@ export function CoworkSettingsSection({
   }, [selectedProject, savedPolicy]);
 
   const refreshAll = useCallback(async () => {
-    if (!liveRpc || !canRead) return;
+    if (!liveRpc || !canRead || !isEnvironmentConnected) return;
     setLoading(true);
     setErrorMessage(null);
     try {
@@ -359,11 +362,12 @@ export function CoworkSettingsSection({
     } finally {
       setLoading(false);
     }
-  }, [canRead, liveRpc]);
+  }, [canRead, isEnvironmentConnected, liveRpc]);
 
   useEffect(() => {
+    if (!isEnvironmentConnected) return;
     void refreshAll();
-  }, [refreshAll]);
+  }, [isEnvironmentConnected, refreshAll]);
 
   const requiresL4Confirmation = draft.accessTier === "L4";
   const isL4Confirmed = draft.l4ConfirmText.trim() === L4_CONFIRMATION_PHRASE;

@@ -1,10 +1,10 @@
 # Contributing to Alstead Workshop
 
-Thank you for your interest in contributing to **Alstead Open Source** (**Alstead Workshop**, `ASV-Labs/alstead-open-source`). Alstead Workshop is an open-source (Apache-2.0), local-first autonomous coding and AI workstation built for privacy, speed, and developer control.
+Thank you for your interest in contributing to **Alstead Workshop** (`ASV-Labs/alstead-workshop`). Alstead Workshop is an open-source (MIT), local-first autonomous coding and AI workstation built for privacy, speed, and developer control.
 
 ## Prerequisites & Local Setup
 
-Alstead Workshop standardizes on **Node.js `24.13.1`** (managed via [`mise`](https://mise.jdx.dev/)) and **`pnpm` `11.10.0`**, with [Vite+ (`vp`)](https://viteplus.dev/guide/) wired through workspace scripts.
+Alstead Workshop standardizes on **Node.js `24.13.1`** (pinned in [`.node-version`](./.node-version) and managed via [`mise`](https://mise.jdx.dev/)) and **`pnpm` `11.10.0`**, with [Vite+ (`vp`)](https://viteplus.dev/guide/) wired through workspace scripts.
 
 ```bash
 # Install dependencies using the pinned Node toolchain
@@ -14,7 +14,7 @@ mise exec node@24.13.1 -- pnpm install
 mise exec node@24.13.1 -- pnpm dev
 ```
 
-`pnpm dev` uses isolated development state so it never touches your live `~/.alstead/workshop` data. Open the pairing URL printed by the dev runner to authenticate your browser session.
+`pnpm dev` keeps development state separate from live `userdata/` (writing `dev/` under `~/.alstead/workshop` on a main checkout, isolating per worktree in linked worktrees, and accepting `--home-dir` / `--base-dir` and `--port` for custom isolation). Open the pairing URL printed by the dev runner to authenticate your browser session.
 
 For deeper architecture and multi-surface runbooks, read:
 
@@ -84,6 +84,6 @@ Before requesting review, confirm that:
 
 ## License & Upstream Attribution
 
-Alstead Workshop is open source under the **Apache License 2.0** (see [LICENSE](./LICENSE) and [NOTICE](./NOTICE)).
+Alstead Workshop is open source under the **MIT License** (see [LICENSE](./LICENSE)).
 
-Alstead Workshop is derived from **T3 Code**, which is MIT licensed (`Copyright (c) 2026 T3 Tools Inc.`), with full upstream copyright and license attribution preserved in [LICENSE](./LICENSE) and [NOTICE](./NOTICE). Contributions submitted to this repository are licensed under the Apache License 2.0.
+Alstead Workshop is derived from **T3 Code**, which is MIT licensed (`Copyright (c) 2026 T3 Tools Inc.`), with full upstream copyright and license attribution preserved in [LICENSE](./LICENSE). Contributions submitted to this repository are licensed under the same MIT License.

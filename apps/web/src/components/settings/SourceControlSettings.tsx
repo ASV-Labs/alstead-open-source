@@ -9,13 +9,15 @@ import {
 import {
   MAX_CUSTOM_SECURITY_KEYWORDS,
   addCustomSecurityKeywords,
+  hydrateSecurityScanWatchlistFromServer,
   removeCustomSecurityKeyword,
+  sanitizeSecurityScanWatchlist,
   updateSecurityScanPreferences,
   useSecurityScanPreferences,
 } from "~/lib/securityScanPrefs";
 import * as Duration from "effect/Duration";
 import * as Option from "effect/Option";
-import { type FormEvent, useEffect, useState, type ReactNode } from "react";
+import { type FormEvent, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   BackgroundActivitySettings,
   SourceControlDiscoveryResult,
@@ -662,16 +664,43 @@ export function SourceControlSettingsPanel() {
   );
 }
 
-function SecurityScanSettingsSection() {
+export function SecurityScanSettingsSection() {
   const prefs = useSecurityScanPreferences();
+  const serverWatchlist = useScopedSettings((settings) => settings.securityScanWatchlist);
+  const updateScopedSettings = useUpdateScopedSettings();
   const [keywordDraft, setKeywordDraft] = useState("");
+  const hasMutatedWatchlistRef = useRef(false);
+
+  useEffect(() => {
+    if (hasMutatedWatchlistRef.current) return;
+    if (prefs.customKeywords.length > 0 || serverWatchlist.length === 0) return;
+    hydrateSecurityScanWatchlistFromServer(serverWatchlist);
+  }, [prefs.customKeywords.length, serverWatchlist]);
+
+  const syncWatchlistToServer = (keywords: readonly string[]) => {
+    hasMutatedWatchlistRef.current = true;
+    updateScopedSettings({
+      securityScanWatchlist: sanitizeSecurityScanWatchlist(keywords),
+    });
+  };
 
   const handleAddWatchlistKeywords = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = keywordDraft.trim();
     if (trimmed.length < 2) return;
-    addCustomSecurityKeywords(trimmed);
+    const next = addCustomSecurityKeywords(trimmed);
     setKeywordDraft("");
+    syncWatchlistToServer(next.customKeywords);
+  };
+
+  const handleRemoveWatchlistKeyword = (keyword: string) => {
+    const next = removeCustomSecurityKeyword(keyword);
+    syncWatchlistToServer(next.customKeywords);
+  };
+
+  const handleClearWatchlist = () => {
+    const next = updateSecurityScanPreferences({ customKeywords: [] });
+    syncWatchlistToServer(next.customKeywords);
   };
 
   return (
@@ -736,8 +765,8 @@ function SecurityScanSettingsSection() {
               </div>
               <p className="text-xs text-muted-foreground">
                 Block private project codenames, client names, or internal hostnames as
-                high-severity findings before committing. Stored strictly locally in your browser
-                preferences and never committed to Git.
+                high-severity findings before committing and scrub them from outbound Co-Work
+                replies. Synced to your host settings and never committed to Git.
               </p>
             </div>
             <form onSubmit={handleAddWatchlistKeywords} className="flex items-center gap-1.5">
@@ -775,7 +804,7 @@ function SecurityScanSettingsSection() {
                   <span>{keyword}</span>
                   <button
                     type="button"
-                    onClick={() => removeCustomSecurityKeyword(keyword)}
+                    onClick={() => handleRemoveWatchlistKeyword(keyword)}
                     aria-label={`Remove ${keyword} from watchlist`}
                     className="rounded-sm text-muted-foreground transition-colors hover:text-foreground"
                   >
@@ -783,12 +812,7 @@ function SecurityScanSettingsSection() {
                   </button>
                 </span>
               ))}
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => updateSecurityScanPreferences({ customKeywords: [] })}
-              >
+              <Button type="button" size="xs" variant="ghost" onClick={handleClearWatchlist}>
                 Clear all
               </Button>
             </div>

@@ -34,6 +34,7 @@ const STATUS_DOT_CLASS: Record<ScheduledTask["lastRunStatus"], string> = {
   never: "bg-muted-foreground/40",
   running: "bg-sky-500",
   succeeded: "bg-emerald-500",
+  skipped: "bg-muted-foreground/70",
   failed: "bg-destructive",
 };
 
@@ -176,6 +177,7 @@ export function ThreadAutomationsPanel(props: {
               </span>
               <p className="truncate text-2xs text-muted-foreground">
                 {scheduleLabel(task.schedule)}
+                {task.lastRunStatus === "skipped" ? " · gate skipped" : ""}
                 {task.enabled && task.nextRunAt !== null
                   ? ` · next ${relativeLabel(task.nextRunAt)}`
                   : task.enabled

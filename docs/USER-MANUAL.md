@@ -1,6 +1,6 @@
 # Alstead Complete End-to-End User Manual
 
-**Version:** 1.3.0 (Alstead Workshop OSS + Optional Alstead Anywhere)  
+**Version:** 1.3.3 (Alstead Workshop OSS + Optional Alstead Anywhere; `main` source branch also previews `v1.4` Co-Work, `L0 Off` by default)  
 **Edition:** Beginner → Intermediate → Advanced → Power User  
 **License:** Apache-2.0 Open Source (Zero Mandatory Account · Zero Telemetry by Default)  
 **Publisher:** ASV Labs (`alstead.asv-labs.com`)
@@ -14,12 +14,12 @@
 3. [Tour of the Alstead Workshop Desk](#3-tour-of-the-alstead-workshop-desk)
 4. [Appearance: Themes, Custom Themes & Frosted-Glass Backgrounds](#4-appearance-themes-custom-themes--frosted-glass-backgrounds)
 5. [Beginner Track: Local Models, $0 Auto-Tuning & Safe First Runs](#5-beginner-track-local-models-0-auto-tuning--safe-first-runs)
-6. [Intermediate Track: JEV Auto-Switching, Stakes Guard & Hybrid BYOS CLIs](#5-intermediate-track-jev-auto-switching-stakes-guard--hybrid-byos-clis)
-7. [Intermediate Track: Nightly Dreaming & Morning Desk Brief ($0 Local)](#6-intermediate-track-nightly-dreaming--morning-desk-brief-0-local)
-8. [Advanced Track: Pro IDE Engine, 6 Git Hosts, Worktrees & Checkpoints](#7-advanced-track-pro-ide-engine-6-git-hosts-worktrees--checkpoints)
-9. [Advanced Track: Scheduled Tasks, Live Preview Bridge & Ghostty Terminal](#8-advanced-track-scheduled-tasks-live-preview-bridge--ghostty-terminal)
-10. [Power-User Track: Multi-Device, Foldables, Galaxy Watch & Alstead Anywhere](#9-power-user-track-multi-device-foldables-galaxy-watch--alstead-anywhere)
-11. [Operations Reference: CLI, Storage, Backups & Troubleshooting](#10-operations-reference-cli-storage-backups--troubleshooting)
+6. [Intermediate Track: JEV Auto-Switching, Stakes Guard & Hybrid BYOS CLIs](#6-intermediate-track-jev-auto-switching-stakes-guard--hybrid-byos-clis)
+7. [Intermediate Track: Nightly Dreaming & Morning Desk Brief ($0 Local)](#7-intermediate-track-nightly-dreaming--morning-desk-brief-0-local)
+8. [Advanced Track: Pro IDE Engine, 6 Git Hosts, Worktrees & Checkpoints](#8-advanced-track-pro-ide-engine-6-git-hosts-worktrees--checkpoints)
+9. [Advanced Track: Scheduled Tasks, Live Preview Bridge & Ghostty Terminal](#9-advanced-track-scheduled-tasks-live-preview-bridge--ghostty-terminal)
+10. [Power-User Track: Multi-Device, Foldables, Galaxy Watch & Alstead Anywhere](#10-power-user-track-multi-device-foldables-galaxy-watch--alstead-anywhere)
+11. [Operations Reference: CLI, Storage, Backups & Troubleshooting](#11-operations-reference-cli-storage-backups--troubleshooting)
 
 ---
 
@@ -30,8 +30,8 @@
 Alstead consists of two clean halves (**Option 3 — "The Obsidian Playbook"**):
 
 1. **Alstead Workshop (100% Free, Apache-2.0 Open Source, Local-First):**
-   - Runs directly on your Mac (Apple Silicon Metal), Linux/Windows NVIDIA CUDA GPU workstation, or Intel Mac.
-   - Orchestrates **local models** (Ollama, llama.cpp, MLX, LM Studio, vLLM) AND **9 Bring-Your-Own-Subscription (BYOS) frontier CLIs** (**Claude Code, Codex, Gemini, Grok, Cursor, OpenCode, Hermes, Pi, and Muse**) side by side in one workspace.
+   - Runs directly on your Mac (Apple Silicon Metal — Apple-notarized `.dmg` desktop release), Intel Mac, or Linux/Windows host (built from source today, with `nvidia-smi` CUDA VRAM telemetry support on CUDA-capable hosts).
+   - Orchestrates **local models** (Ollama, llama.cpp, MLX, LM Studio, vLLM) AND **9 Bring-Your-Own-Subscription (BYOS) frontier CLIs** (**Claude Code, Codex, Gemini, Grok, Cursor, OpenCode, Pi, Muse**, plus **Hermes** via Local ACP `hermes-acp`) side by side in one workspace.
    - Features **JEV Task-Aware Local Model Auto-Switching** (`Quick` / `Code` / `Deep` / `Vision`), the **6-domain Stakes Guard**, a **1-click `$0` Local Model Benchmark & JEV Lane Auto-Tuner**, **live Unified RAM / VRAM telemetry with 1-click `Unload`**, **`$0` Local Nightly Dreaming & Morning Desk Brief**, **Ghostty WASM terminal**, **6 Git hosts**, **isolated worktrees**, **per-turn hidden-ref checkpoints**, and **self-hostable Cloudflare Relay (`infra/relay`)**.
    - **Zero mandatory account. Zero analytics or telemetry enabled by default.**
 2. **Alstead Anywhere (Strictly Optional Managed Companion):**
@@ -43,7 +43,7 @@ Alstead consists of two clean halves (**Option 3 — "The Obsidian Playbook"**):
 
 ### Option A — macOS Apple Silicon Desktop App (`.dmg`)
 
-1. Download `Alstead-Workshop-1.3.0-arm64.dmg` from GitHub Releases (once published at the v1.3.0 public release).
+1. Download the Apple-notarized `Alstead-Workshop-1.3.3-arm64.dmg` from GitHub Releases (once published at the v1.3.3 public release).
 2. Double-click the `.dmg` and drag **Alstead Workshop** into **Applications**.
 3. Launch **Alstead Workshop** from Applications or Spotlight (`⌘ + Space` → `Alstead Workshop`).
 4. When the welcome screen appears, click **Start Locally** — no account, login, or API key is required to enter your workspace.
@@ -118,9 +118,9 @@ Open **Settings → Appearance**:
 
 Scroll down to the **Background** section on **Settings → Appearance**:
 
-![Settings — Appearance Background gallery showing 14 bundled scenic photographs, custom Upload a photo, and Contrast / Glass opacity sliders](./images/18-settings-appearance-scenes.png)
+![Settings — Appearance Background gallery showing 13 bundled scenic photographs plus Midnight, custom Upload a photo, and Contrast / Glass opacity sliders](./images/18-settings-appearance-scenes.png)
 
-1. **14 Bundled Offline Photographs + Midnight:** Choose from _Lake & clouds_, _Forest mist_, _Quiet boardwalk_, _Moss garden_, _Forest path_, _Autumn reflections_, _Open sky_, _Golden evening_, _Above the clouds_, _Coastal blue_, _Quiet shore_, _Winter waterfront_, _Alpine_, _Midnight_, or _None_. The sidebar and main workspace panels automatically switch to translucent frosted glass over your chosen photograph.
+1. **13 Bundled Offline Photographs + Midnight:** Choose from _Lake & clouds_, _Forest mist_, _Quiet boardwalk_, _Moss garden_, _Forest path_, _Autumn reflections_, _Open sky_, _Golden evening_, _Above the clouds_, _Coastal blue_, _Quiet shore_, _Winter waterfront_, _Alpine_, _Midnight_, or _None_. The sidebar and main workspace panels automatically switch to translucent frosted glass over your chosen photograph.
 2. **Upload Your Own Photo:** Click **`Upload a photo`** to use any local `.jpg`, `.png`, or `.webp` image (kept strictly inside your local browser storage — never uploaded or synced off-device).
 3. **Fine-Tune Readability:** Adjust **Contrast** and **Glass opacity** sliders in real time so text and buttons stay crisp at any translucency level.
 
@@ -179,7 +179,7 @@ Return to the main workspace (click **`← Back`** in the bottom-left sidebar).
 
 ---
 
-## 5. Intermediate Track: JEV Auto-Switching, Stakes Guard & Hybrid BYOS CLIs
+## 6. Intermediate Track: JEV Auto-Switching, Stakes Guard & Hybrid BYOS CLIs
 
 Once you're comfortable running local models, unlock Alstead's signature superpower: **combining JEV Task-Aware Local Auto-Switching with 9 frontier BYOS coding CLIs inside one workspace.**
 
@@ -218,12 +218,12 @@ Alstead never charges a token markup. Bring the subscriptions you already pay fo
 
 ![Settings — Providers showing Codex and Claude Code BYOS integrations](./images/10-settings-providers.png)
 
-2. Toggle on any detected CLI (**Claude Code, Codex, Gemini, Grok, Cursor, OpenCode, Hermes, Pi, Muse**) or click **`+ Add provider`** to configure another driver.
+2. Toggle on any detected CLI (**Claude Code, Codex, Gemini, Grok, Cursor, OpenCode, Pi, Muse**) or click **`+ Add provider`** to configure another driver. For **Hermes**, use Local ACP: **Settings → Providers → Add provider → ACP Registry → Local command → `hermes-acp`**.
 3. **Link Local Models to a Coding CLI (Optional):** On any Pi, OpenCode, or Codex provider card, select your registered Ollama/LM Studio server under **Model server** to route that agent harness directly through Workshop's local inference gateway (with live `Auto-JEV` per-turn switching, request logging, and the 2-hour runaway-run watchdog!).
 
 ---
 
-## 6. Intermediate Track: Nightly Dreaming & Morning Desk Brief ($0 Local)
+## 7. Intermediate Track: Nightly Dreaming & Morning Desk Brief ($0 Local)
 
 Start every morning with an instant, grounded briefing of your active projects — generated **100% locally at `$0.00` cloud spend**.
 
@@ -242,7 +242,7 @@ Start every morning with an instant, grounded briefing of your active projects �
 
 ---
 
-## 7. Advanced Track: Pro IDE Engine, 6 Git Hosts, Worktrees & Checkpoints
+## 8. Advanced Track: Pro IDE Engine, 6 Git Hosts, Worktrees & Checkpoints
 
 Alstead Workshop is not a chat wrapper — it is a full multi-agent software engineering workstation.
 
@@ -270,7 +270,7 @@ When running multiple agents in parallel on the same repository:
 
 ---
 
-## 8. Advanced Track: Scheduled Tasks, Live Preview Bridge & Ghostty Terminal
+## 9. Advanced Track: Scheduled Tasks, Live Preview Bridge & Ghostty Terminal
 
 ### Autonomous Scheduled Tasks
 
@@ -292,9 +292,9 @@ Open **Settings → Scheduled Tasks** to automate recurring engineering workflow
 
 ---
 
-## 9. Power-User Track: Multi-Device, Foldables, Galaxy Watch & Alstead Anywhere
+## 10. Power-User Track: Multi-Device, Foldables, Galaxy Watch & Alstead Anywhere
 
-Control your home MacBook Pro or NVIDIA CUDA workstation from your phone, foldable tablet (`Z Fold` / `iPhone Duo`), or **Galaxy Watch (Wear OS 3D mascot)** — using **whichever connectivity mode you prefer, with zero vendor lock-in**:
+Control your home MacBook Pro or Linux/Windows workstation from your phone, foldable tablet (`Z Fold` / `iPhone Duo`), or **Galaxy Watch (Wear OS Jetpack Compose 2D sprite stage + Bluetooth Data Layer quick-reply approvals)** — using **whichever connectivity mode you prefer, with zero vendor lock-in**:
 
 Open **Settings → Connections** to inspect your host address, permissions, paired remote computers, and Board sync:
 
@@ -320,7 +320,7 @@ Open **Settings → Connections** to inspect your host address, permissions, pai
 
 ---
 
-## 10. Operations Reference: CLI, Storage, Backups & Troubleshooting
+## 11. Operations Reference: CLI, Storage, Backups & Troubleshooting
 
 ### Essential CLI Commands
 
@@ -349,5 +349,5 @@ Open **Settings → Connections** to inspect your host address, permissions, pai
 | **Local models not appearing in top bar**                   | Open **Settings → Local models**, confirm Ollama (`127.0.0.1:11434/v1`) or LM Studio is running, and click **Scan again**.                                                                                                      |
 | **MacBook RAM feels tight after a big local run**           | Click the **`Unload`** button directly on the top-right **Local Compute Bar** (sends `keep_alive=0` immediately and reclaims unified memory).                                                                                   |
 | **Slow local responses on thinking models (Qwen3.5/Qwen4)** | Workshop automatically sends `reasoning_effort: "none"` for fast JSON/benchmark calls. For interactive quick chats, switch to the **`QUICK`** effort pill or let **Auto (JEV)** route trivial turns to your `Quick` lane model. |
-| **Benchmark skipped a server**                              | By design, `Run $0 Local Benchmark` strictly requires loopback URLs (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials or redirects so it can never incur cloud spend.                                            |
+| **Benchmark skipped a server**                              | By design, `Run $0 Local Benchmark` strictly requires loopback URLs (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials and `redirect: "error"` so it can never incur cloud spend.                                 |
 | **Want to reset a bad agent edit**                          | Open the right-hand **Changes** drawer and restore the previous hidden-ref turn checkpoint in one click.                                                                                                                        |

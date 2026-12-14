@@ -29,6 +29,7 @@ import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
 import { threadEnvironment } from "../../state/threads";
+import { useEnvironment } from "../../state/environments";
 import { useThreadShell } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -85,6 +86,33 @@ export function resolveRenameCommit(input: {
   return { action: "commit", title: trimmed };
 }
 
+/**
+ * Picks the newest guest session matching `branchName` (including revoked
+ * sessions) so reopening a revoked cowork thread stays marked `Revoked`
+ * instead of reverting to a default active `L3` badge.
+ */
+export function selectMatchingGuestSession(
+  sessions: ReadonlyArray<CoworkGuestSession>,
+  branchName: string,
+): CoworkGuestSession | null {
+  let newest: CoworkGuestSession | null = null;
+  let newestTimestampMs = Number.NEGATIVE_INFINITY;
+  for (const session of sessions) {
+    if (session.branchName !== branchName) continue;
+    const updatedMs = Date.parse(session.updatedAt);
+    const createdMs = Date.parse(session.createdAt);
+    const timestampMs = Math.max(
+      Number.isFinite(updatedMs) ? updatedMs : 0,
+      Number.isFinite(createdMs) ? createdMs : 0,
+    );
+    if (newest === null || timestampMs > newestTimestampMs) {
+      newest = session;
+      newestTimestampMs = timestampMs;
+    }
+  }
+  return newest;
+}
+
 // How long a click on the thread title waits before opening the action menu,
 // so a double-click-to-rename can cancel it first. Only the native desktop
 // menu needs this: it swallows input while open, so the wait must cover the
@@ -136,6 +164,8 @@ export const ChatHeader = memo(function ChatHeader({
     label: "revoke guest worktree session",
     reportFailure: false,
   });
+  const activeEnvironment = useEnvironment(activeThreadEnvironmentId);
+  const isEnvironmentConnected = activeEnvironment?.connection.phase === "connected";
   const [matchingGuestSession, setMatchingGuestSession] = useState<CoworkGuestSession | null>(null);
   const [guestActionBusy, setGuestActionBusy] = useState(false);
 
@@ -144,19 +174,28 @@ export const ChatHeader = memo(function ChatHeader({
       setMatchingGuestSession(null);
       return;
     }
+    setMatchingGuestSession((prev) => (prev?.branchName === activeBranch ? prev : null));
+    if (!isEnvironmentConnected) {
+      return;
+    }
     let cancelled = false;
     void listGuestSessions({
       environmentId: activeThreadEnvironmentId,
-      input: { includeRevoked: false },
+      input: { includeRevoked: true },
     }).then((result) => {
       if (cancelled || result._tag !== "Success") return;
-      const found = result.value.find((session) => session.branchName === activeBranch) ?? null;
-      setMatchingGuestSession(found);
+      setMatchingGuestSession(selectMatchingGuestSession(result.value, activeBranch));
     });
     return () => {
       cancelled = true;
     };
-  }, [activeBranch, activeThreadEnvironmentId, isCoworkBranch, listGuestSessions]);
+  }, [
+    activeBranch,
+    activeThreadEnvironmentId,
+    isCoworkBranch,
+    isEnvironmentConnected,
+    listGuestSessions,
+  ]);
 
   const handleFreezeGuestSession = useCallback(
     async (sessionId: string) => {

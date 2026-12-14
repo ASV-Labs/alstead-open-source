@@ -2,7 +2,7 @@
 
 **The local-first autonomous AI coding workstation — open source (Apache 2.0), zero mandatory account, zero telemetry, and zero-egress on fresh installs.**
 
-Alstead Open Source (**Alstead Workshop**) runs local models and frontier coding agents directly on your hardware and lets you drive them from the macOS/Windows/Linux Electron desktop app, single-origin web app, foldable-ready mobile app, and Wear OS companion. Start locally in 5 seconds with no account required — optional network features (Patchline Security Desk advisories, Co-Work team agents `L0 Off` by default, self-hosted [`infra/relay`](./infra/relay/README.md), and **Alstead Anywhere**) are opt-in on fresh installs (upgraders from `1.3.1`/`1.3.2` who saved Source Control preferences in `localStorage` can toggle Patchline off anytime in **Settings → Source Control**).
+Alstead Open Source (**Alstead Workshop**) runs local models and frontier coding agents directly on your hardware and lets you drive them from the Electron desktop app (Apple-notarized macOS `v1.3.3` `.dmg` release; Windows/Linux build from source today; `main` source branch also includes the `v1.4` Co-Work preview, `L0 Off` by default), single-origin web app, foldable-ready mobile app, and Wear OS companion. Start locally in 5 seconds with no account required — optional network features (Patchline Security Desk advisories, Co-Work team agents `L0 Off` by default, self-hosted [`infra/relay`](./infra/relay/README.md), and **Alstead Anywhere**) are opt-in on fresh installs (upgraders from `1.3.1`/`1.3.2` who saved Source Control preferences in `localStorage` can toggle Patchline off anytime in **Settings → Source Control**).
 
 <p align="center">
   <img src="./docs/images/18-settings-appearance-scenes.png" alt="Alstead Workshop — Frosted-Glass Theme & Background Scene Studio" width="100%" />
@@ -46,16 +46,16 @@ Kick off common workflows in one click (**Review open PRs / diff**, **Triage & f
 
 ### 4. Custom Themes, Pure Custom Colors & Frosted-Glass Scenes
 
-Make Workshop yours: choose from built-in Light/Dark/System palettes (**Alstead**, **Workshop Classic**, **Orchid**, **Grove**, **Ocean**, **Ember**, **Iris**), build custom color palettes with **Create theme**, or layer any of **14 built-in photography scenes** (plus **Upload a photo** for your own custom wallpaper) with live **Background dim** and **Panel opacity** frosted-glass controls — or choose **None** for clean solid custom colors.
+Make Workshop yours: choose from built-in Light/Dark/System palettes (**Alstead**, **Workshop Classic**, **Orchid**, **Grove**, **Ocean**, **Ember**, **Iris**), build custom color palettes with **Create theme**, or layer any of **13 bundled offline photographs + Midnight** (plus **Upload a photo** for your own custom wallpaper) with live **Contrast** and **Glass opacity** frosted-glass controls — or choose **None** for clean solid custom colors.
 
 <p align="center">
   <img src="./docs/images/17-settings-appearance-themes.png" alt="Appearance Settings — Custom Themes & Color Palettes" width="49%" />
-  <img src="./docs/images/18-settings-appearance-scenes.png" alt="Appearance Settings — 14 Scenes, Custom Photo Upload & Glass Controls" width="49%" />
+  <img src="./docs/images/18-settings-appearance-scenes.png" alt="Appearance Settings — 13 Bundled Offline Photographs + Midnight, Custom Photo Upload & Contrast / Glass Opacity Controls" width="49%" />
 </p>
 
 ### 5. 9 BYOS Frontier Coding CLIs + Local Models Side-by-Side
 
-Bring your own subscriptions — drive **Claude Code**, **Codex** (including local Ollama `/v1/responses` support with automatic developer-message coalescing), **Gemini**, **Grok**, **Cursor**, **OpenCode**, **Hermes**, **Pi**, and **Muse** alongside Ollama, llama.cpp, and MLX.
+Bring your own subscriptions — drive **Claude Code**, **Codex** (including local Ollama `/v1/responses` support with automatic developer-message coalescing), **Gemini**, **Grok**, **Cursor**, **OpenCode**, **Pi**, and **Muse**, plus **Hermes** via Local ACP (`Settings → Providers → Add provider → ACP Registry → Local command → hermes-acp`), alongside Ollama, llama.cpp, and MLX.
 
 <p align="center">
   <img src="./docs/images/10-settings-providers.png" alt="Settings — BYOS Frontier & Local Providers" width="49%" />
@@ -74,7 +74,7 @@ Bring your own subscriptions — drive **Claude Code**, **Codex** (including loc
 
 ### Prerequisites
 
-- **Node.js `24.13.1`** (via `mise`, `nvm`, or official installer)
+- **Node.js `24.13.1`** (pinned in `.node-version` for `mise`, `nvm`, or `fnm`)
 - **pnpm `11.x`** (`corepack enable` or `pnpm` on `PATH`)
 - Optional: [Ollama](https://ollama.com) running locally on `http://127.0.0.1:11434` for `$0` local models, JEV auto-routing, and Morning Desk Brief
 
@@ -87,7 +87,7 @@ pnpm test
 pnpm dev
 ```
 
-`pnpm dev` starts the Workshop server and web UI with isolated worktree-local state so it never touches your live `~/.alstead/workshop` data. Open the pairing URL printed in your terminal to launch the workspace.
+`pnpm dev` starts the Workshop server and web UI without touching your live `userdata/`: a main checkout writes under `~/.alstead/workshop/dev/`, linked Git worktrees isolate state per worktree, and you can pass `--home-dir` / `--base-dir` and `--port` for custom isolation. Open the pairing URL printed in your terminal to launch the workspace.
 
 ### Build Production Server & Desktop
 

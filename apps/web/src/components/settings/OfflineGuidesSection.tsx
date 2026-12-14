@@ -6,7 +6,7 @@ import {
   WifiOffIcon,
   XIcon,
 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
 
 import {
   OFFLINE_GUIDES,
@@ -23,6 +23,28 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 
 type CategoryFilter = OfflineGuideCategory | "all";
+
+/**
+ * Renders inline `` `code` `` spans in offline guide copy as styled `<code>`
+ * elements so technical identifiers never display literal backticks.
+ */
+export function renderOfflineGuideText(text: string): ReactNode {
+  if (!text.includes("`")) return text;
+  const segments = text.split(/(`[^`]+`)/g);
+  return segments.map((segment, index) => {
+    if (segment.startsWith("`") && segment.endsWith("`") && segment.length > 2) {
+      return (
+        <code
+          key={`code-${String(index)}`}
+          className="rounded bg-muted px-1 py-px font-mono text-[11px] text-foreground"
+        >
+          {segment.slice(1, -1)}
+        </code>
+      );
+    }
+    return segment;
+  });
+}
 
 function OfflineGuideCard({
   guide,
@@ -48,7 +70,9 @@ function OfflineGuideCard({
                 {OFFLINE_GUIDE_CATEGORY_LABELS[guide.category]}
               </Badge>
             </div>
-            <p className="text-xs leading-normal text-muted-foreground">{guide.summary}</p>
+            <p className="text-xs leading-normal text-muted-foreground">
+              {renderOfflineGuideText(guide.summary)}
+            </p>
           </div>
         </CollapsibleTrigger>
 
@@ -67,7 +91,7 @@ function OfflineGuideCard({
                     >
                       {index + 1}
                     </span>
-                    <span className="min-w-0 flex-1">{step}</span>
+                    <span className="min-w-0 flex-1">{renderOfflineGuideText(step)}</span>
                   </li>
                 ))}
               </ol>
@@ -87,7 +111,7 @@ function OfflineGuideCard({
                         key={`${guide.id}-tip-${String(index)}`}
                         className="text-xs leading-relaxed text-muted-foreground"
                       >
-                        • {tip}
+                        • {renderOfflineGuideText(tip)}
                       </li>
                     ))}
                   </ul>

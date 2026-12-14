@@ -104,7 +104,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   {
     key: "escape",
     command: "thread.stop",
-    when: "turnRunning && !editableFocus && !terminalFocus && !modelPickerOpen",
+    when: "turnRunning && !editableFocus && !terminalFocus && !modelPickerOpen && !overlayOpen",
   },
   ...THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
     key: `mod+${index + 1}`,

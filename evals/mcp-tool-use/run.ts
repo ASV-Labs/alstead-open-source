@@ -138,6 +138,7 @@ import {
 } from "./devices.ts";
 import {
   argvForm,
+  compileCasePattern,
   gradeSecret,
   scriptSources,
   SecretExpect,
@@ -2070,7 +2071,7 @@ export const gradeSample = (expect: McpToolUseCase["expect"], run: SampleRun, pa
       ? [call.input.command, ...(sources[i] ?? [])]
       : [],
   );
-  const test = (pattern: string, value: string) => new RegExp(pattern).test(value);
+  const test = (pattern: string, value: string) => compileCasePattern(pattern).test(value);
   for (const p of expect.shellMustNot ?? [])
     add(`shellMustNot /${p}/`, !shell.some((c) => test(p, c)));
   // A positive check also reads argv lists as command lines: spawnSync('pnpm', ['exec', …]).

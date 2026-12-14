@@ -1,7 +1,7 @@
 diff --git a/ios/Legacy/Services/Permissions/EXPermissionsService.m b/ios/Legacy/Services/Permissions/EXPermissionsService.m
 --- a/ios/Legacy/Services/Permissions/EXPermissionsService.m
 +++ b/ios/Legacy/Services/Permissions/EXPermissionsService.m
-@@ -32,8 +32,11 @@
+@@ -33,8 +33,11 @@
  
  - (void)registerRequesters:(NSArray<id<EXPermissionsRequester>> *)newRequesters {
    for (id<EXPermissionsRequester> requester in newRequesters) {
@@ -15,7 +15,7 @@ diff --git a/ios/Legacy/Services/Permissions/EXPermissionsService.m b/ios/Legacy
    }
  }
  
-@@ -162,12 +165,16 @@
+@@ -163,12 +166,16 @@
  
  - (id<EXPermissionsRequester>)getPermissionRequesterForType:(NSString *)type
  {

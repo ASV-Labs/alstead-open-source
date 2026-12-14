@@ -229,11 +229,17 @@ function deliveryOutcomeVariant(outcome: ScheduledTaskWebhookDeliveryOutcome) {
   return "error";
 }
 
-function statusVariant(status: ScheduledTask["lastRunStatus"]) {
+export function statusVariant(status: ScheduledTask["lastRunStatus"]) {
   if (status === "failed") return "error";
   if (status === "succeeded") return "success";
   if (status === "running") return "info";
+  if (status === "skipped") return "secondary";
   return "outline";
+}
+
+export function statusLabel(status: ScheduledTask["lastRunStatus"]): string {
+  if (status === "skipped") return "gate skipped";
+  return status;
 }
 
 export function ScheduledTasksSettings(target: {
@@ -463,7 +469,9 @@ function ScheduledTaskRow({
           </span>
           {task.gateScript ? <Badge variant="outline">gated</Badge> : null}
           {task.lastRunStatus !== "never" ? (
-            <Badge variant={statusVariant(task.lastRunStatus)}>{task.lastRunStatus}</Badge>
+            <Badge variant={statusVariant(task.lastRunStatus)}>
+              {statusLabel(task.lastRunStatus)}
+            </Badge>
           ) : null}
           {task.lastRunError ? <span className="text-destructive">{task.lastRunError}</span> : null}
         </div>
@@ -1370,7 +1378,17 @@ function ScheduledTaskEditorDialog({
                   className="text-xs text-muted-foreground"
                 >
                   Optional shell command run before scheduled runs (60s limit). Exit 0 to start the
-                  agent; non-zero skips with 0 tokens. User-set only.
+                  agent; non-zero skips with 0 tokens. Runs via host shell (
+                  <code className="rounded bg-muted px-1 py-px font-mono text-[11px]">
+                    bash -lc
+                  </code>{" "}
+                  / <code className="rounded bg-muted px-1 py-px font-mono text-[11px]">sh</code>)
+                  outside thread permission mode and requires the{" "}
+                  <strong className="font-medium text-foreground">Use terminals</strong> (
+                  <code className="rounded bg-muted px-1 py-px font-mono text-[11px]">
+                    terminal:operate
+                  </code>
+                  ) scope. User-set only.
                 </p>
               </Field>
             ) : null}

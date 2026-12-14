@@ -82,3 +82,20 @@ it("rejects a retained toggle after task permission is revoked", async () => {
   });
   expect(state.toggle).not.toHaveBeenCalled();
 });
+
+it("renders gate skipped indicator when a scheduled task was skipped by its gate script", async () => {
+  const originalStatus = task.lastRunStatus;
+  (task as { lastRunStatus: ScheduledTask["lastRunStatus"] }).lastRunStatus = "skipped";
+  try {
+    await act(async () => {
+      renderer = create(
+        <ThreadAutomationsPanel environmentId={environmentId} threadId={threadId} />,
+      );
+    });
+    const text = JSON.stringify(renderer.toJSON());
+    expect(text).toContain("gate skipped");
+    expect(text).toContain("bg-muted-foreground/70");
+  } finally {
+    (task as { lastRunStatus: ScheduledTask["lastRunStatus"] }).lastRunStatus = originalStatus;
+  }
+});

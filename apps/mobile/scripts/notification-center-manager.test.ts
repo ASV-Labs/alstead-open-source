@@ -28,12 +28,25 @@ describe.skipIf(NodeOS.platform() !== "darwin")(
         manager,
         source.replace(/^import (ExpoModulesCore|UserNotifications)\n/gm, ""),
       );
+      const bridgingHeader = NodePath.join(directory, "UserNotificationsStub.h");
+      NodeFS.writeFileSync(
+        bridgingHeader,
+        [
+          "#import <Foundation/Foundation.h>",
+          "typedef NS_OPTIONS(NSUInteger, UNNotificationPresentationOptions) {",
+          "  UNNotificationPresentationOptionNone = 0,",
+          "};",
+          "",
+        ].join("\n"),
+      );
       NodeChildProcess.execFileSync(
         "swiftc",
         [
           "-swift-version",
           "5",
           "-sanitize=thread",
+          "-import-objc-header",
+          bridgingHeader,
           manager,
           NodeURL.fileURLToPath(
             new URL("./fixtures/NotificationCenterManagerRegression.swift", import.meta.url),

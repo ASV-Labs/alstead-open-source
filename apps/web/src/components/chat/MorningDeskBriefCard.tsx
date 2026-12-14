@@ -33,6 +33,7 @@ import { memo, useCallback, useEffect, useId, useMemo, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { connectionAtomRuntime } from "../../connection/runtime";
+import { useEnvironment } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Switch } from "../ui/switch";
@@ -884,12 +885,17 @@ function ConnectedMorningDeskBriefCard({
     [environmentId, rpcClient, rpcDismiss, rpcGenerateNow, rpcGetLatest, rpcUpdatePolicy],
   );
 
+  const environment = useEnvironment(environmentId);
+  const isEnvironmentConnected =
+    Boolean(rpcClient) || environment?.connection.phase === "connected";
+
   const [state, setState] = useState<MorningBriefStateResponse>(INITIAL_MORNING_BRIEF_STATE);
   const [busy, setBusy] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!isEnvironmentConnected) return;
     let cancelled = false;
     void liveRpc.getLatest().then((remote) => {
       if (cancelled || remote === null) return;
@@ -898,7 +904,7 @@ function ConnectedMorningDeskBriefCard({
     return () => {
       cancelled = true;
     };
-  }, [liveRpc]);
+  }, [isEnvironmentConnected, liveRpc]);
 
   const handleGenerate = useCallback(
     async (force = true) => {

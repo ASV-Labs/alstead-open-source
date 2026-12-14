@@ -255,7 +255,7 @@ export function BackgroundSceneSettings() {
       {scene !== "none" ? (
         <SettingsRow
           {...searchableSetting("setting-background-panel-opacity")}
-          description="Lower values show more of the photo through the sidebar and main panel. Text and buttons stay readable at any setting."
+          description="Lower values let more of the background show through the sidebar and main panel. Light themes enforce a minimum contrast floor so text and controls stay readable."
           resetAction={
             settings.backgroundPanelOpacity !== DEFAULT_UNIFIED_SETTINGS.backgroundPanelOpacity ? (
               <SettingResetButton

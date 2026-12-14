@@ -1,6 +1,6 @@
 {
   "name": "@t3tools/desktop",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "private": true,
   "type": "module",
   "main": "dist-electron/boot.cjs",
@@ -8,7 +8,7 @@
     "ensure:electron": "node scripts/ensure-electron-runtime.mjs",
     "start": "node scripts/start-electron.mjs",
     "typecheck": "tsc-rs --noEmit",
-    "test": "vp test run --passWithNoTests",
+    "test": "node scripts/ensure-electron-runtime.mjs && vp test run --passWithNoTests",
     "smoke-test": "node scripts/smoke-test.mjs"
   },
   "dependencies": {

@@ -760,6 +760,37 @@ const TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR = [
   '[data-slot="autocomplete-popup"]:is([data-open],[data-ending-style])',
 ].join(",");
 
+const OPEN_OVERLAY_SELECTOR = [
+  '[role="dialog"]:not([data-closed]):not([hidden])',
+  '[role="alertdialog"]:not([data-closed]):not([hidden])',
+  '[role="menu"]:not([data-closed]):not([hidden])',
+  '[data-slot="dialog-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="alert-dialog-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="command-dialog-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="sheet-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="menu-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="select-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="popover-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="combobox-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="autocomplete-popup"]:not([data-closed]):not([hidden])',
+].join(",");
+
+/**
+ * Returns true while a dialog, alertdialog, menu, or popup overlay is open in
+ * the document so global Escape shortcuts (such as `thread.stop`) let the
+ * active overlay dismiss first instead of interrupting a running turn behind it.
+ */
+export function hasOpenOverlayElement(
+  root: Pick<Document, "querySelectorAll"> = document,
+): boolean {
+  for (const element of root.querySelectorAll(OPEN_OVERLAY_SELECTOR)) {
+    if (element.closest("[hidden], [data-closed]") === null) {
+      return true;
+    }
+  }
+  return false;
+}
+
 type EnvironmentUnavailableState = {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -8079,6 +8110,7 @@ export default function ChatView(props: ChatViewProps) {
       previewOpen: previewPanelOpen,
       editableFocus: isEditableFocused(eventTarget),
       modelPickerOpen: composerRef.current?.isModelPickerOpen() ?? false,
+      overlayOpen: hasOpenOverlayElement(),
       composerFocus: document.activeElement?.getAttribute("data-testid") === "composer-editor",
       draftThreadRoute: routeKind === "draft",
       turnRunning: phase === "running",
@@ -8376,6 +8408,7 @@ export default function ChatView(props: ChatViewProps) {
       if (command === "thread.stop") {
         // An unavailable command should not shadow contextual shortcuts such as Escape to close a dialog.
         if (!canInterruptRunningThread) return;
+        if (event.key === "Escape" && shortcutContext.overlayOpen) return;
         event.preventDefault();
         event.stopPropagation();
         if (event.repeat) return;
@@ -8402,7 +8435,13 @@ export default function ChatView(props: ChatViewProps) {
       )
         return;
       const context = getShortcutContext(event.target);
-      if (context.terminalFocus || context.previewFocus || context.modelPickerOpen) return;
+      if (
+        context.terminalFocus ||
+        context.previewFocus ||
+        context.modelPickerOpen ||
+        context.overlayOpen
+      )
+        return;
       event.preventDefault();
       closeThreadFind();
       focusComposer();

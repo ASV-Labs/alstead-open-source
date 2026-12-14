@@ -2,6 +2,7 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   // Exported types are part of our contracts even before they have consumers.
   "rules": { "types": "off", "nsTypes": "off" },
+  "ignoreExportsUsedInFile": true,
   // These executables are supplied by the OS or installed separately from npm.
   "ignoreBinaries": ["eas", "file", "mkfifo", "pkill", "pkg-config", "plutil", "sips"],
   "workspaces": {
@@ -21,9 +22,15 @@
       "ignoreBinaries": ["codex", "opencode", "pi"],
     },
     "scripts": {
-      // Knip loads its preprocessor through a CLI option; native verification and
-      // worktree setup (from t3.json) run directly.
-      "entry": ["knip-schemas.ts", "mobile-native-client.ts", "setup-worktree.ts"],
+      // Knip loads its preprocessor through a CLI option; native verification,
+      // worktree setup (from t3.json), and local benchmark/eval CLIs run directly.
+      "entry": [
+        "benchmark-local-models.ts",
+        "eval-task-router.ts",
+        "knip-schemas.ts",
+        "mobile-native-client.ts",
+        "setup-worktree.ts",
+      ],
     },
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.
@@ -48,6 +55,11 @@
         "@napi-rs/keyring",
         "transcribe-cpp",
       ],
+      // Canonical Effect layer & compatibility re-export kept for external callers/tests.
+      "ignoreIssues": {
+        "src/inference/LocalComputeTelemetry.ts": ["exports"],
+        "src/inference/loopbackUrl.ts": ["exports"],
+      },
     },
     "apps/desktop": {
       // Electron loads these bundles by filename rather than importing them.
@@ -71,14 +83,21 @@
       "ignoreDependencies": ["playwright-core", "electron-builder"],
     },
     "apps/web": {
-      // Vitest loads this through the per-file @vitest-environment directive.
-      "ignoreDependencies": ["jsdom"],
+      // Vitest loads jsdom through @vitest-environment; fonts are loaded via @font-face url() in src/index.css.
+      "ignoreDependencies": ["jsdom", "@fontsource/ibm-plex-mono", "@fontsource/ibm-plex-sans"],
       // Worktree setup (scripts/setup-worktree.ts) runs this directly.
       "entry": ["scripts/warm-dep-cache.ts"],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
-      "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
+      "ignoreIssues": {
+        "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"],
+        "src/components/agentBoard/agentTemplates.ts": ["exports"],
+        "src/components/Sidebar.logic.ts": ["exports"],
+        "src/components/TaskModelSwitcherPopover.tsx": ["exports"],
+        "src/environments/primary/index.ts": ["exports"],
+        "src/lib/coworkPrefs.ts": ["exports"],
+      },
     },
     "apps/mobile": {
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
@@ -93,6 +112,8 @@
       // Fonts are configured as asset paths; Expo autolinks the native packages.
       "ignoreDependencies": [
         "@expo-google-fonts/dm-sans",
+        "@expo-google-fonts/ibm-plex-mono",
+        "@expo-google-fonts/ibm-plex-sans",
         "@t3tools/mobile-review-diff-native",
         "@t3tools/mobile-terminal-native",
       ],
@@ -102,11 +123,27 @@
       "entry": ["src/*NativeComponent.ts!"],
     },
     "infra/relay": {
-      "entry": ["alchemy.run.ts!", "src/persistence/schema.ts!"],
+      "entry": [
+        "alchemy.run.ts!",
+        "src/auth/AlsteadConnectJwt.check.ts",
+        "src/persistence/schema.ts!",
+      ],
     },
     "packages/*": {
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,
+    },
+    "packages/client-runtime": {
+      "includeEntryExports": true,
+      "ignoreIssues": { "src/agentTemplates.ts": ["exports"] },
+    },
+    "packages/provider-acp-registry": {
+      "includeEntryExports": true,
+      "ignoreIssues": { "src/server/AcpRegistrySupport.ts": ["exports"] },
+    },
+    "packages/shared": {
+      "includeEntryExports": true,
+      "ignoreIssues": { "src/keybindings.ts": ["exports"] },
     },
     "packages/effect-acp": {
       "includeEntryExports": true,

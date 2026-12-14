@@ -2,25 +2,51 @@ import Foundation
 
 // The registry runs on macOS without starting a simulator. Only the OS-facing
 // types are replaced; the tests compile the dependency's actual Swift source.
+public final class Mutex<Value>: @unchecked Sendable {
+  private var _value: Value
+  private let _lock = NSLock()
+
+  public init(_ initialValue: Value) {
+    _value = initialValue
+  }
+
+  @discardableResult
+  public func withLock<T>(_ body: (inout Value) throws -> T) rethrows -> T {
+    _lock.lock()
+    defer { _lock.unlock() }
+    return try body(&_value)
+  }
+}
+
 public enum UIBackgroundFetchResult {
   case noData
 }
 
-public struct UNNotificationPresentationOptions: OptionSet {
-  public let rawValue: Int
-  public init(rawValue: Int) { self.rawValue = rawValue }
-}
+@objc public final class UNNotification: NSObject {}
 
-public final class UNNotification: NSObject {}
-
-public final class UNNotificationResponse: NSObject {
+@objc public final class UNNotificationResponse: NSObject {
   let identifier: String
   init(_ identifier: String) { self.identifier = identifier }
 }
 
-public protocol UNUserNotificationCenterDelegate: AnyObject {}
+@objc public protocol UNUserNotificationCenterDelegate: AnyObject {
+  @objc optional func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  )
+  @objc optional func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  )
+  @objc optional func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    openSettingsFor notification: UNNotification?
+  )
+}
 
-public final class UNUserNotificationCenter: NSObject {
+@objc public final class UNUserNotificationCenter: NSObject {
   private static let instance = UNUserNotificationCenter()
   public weak var delegate: UNUserNotificationCenterDelegate?
   public static func current() -> UNUserNotificationCenter { instance }

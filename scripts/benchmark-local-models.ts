@@ -201,6 +201,23 @@ async function benchmarkSingleModel(
   };
 }
 
+function printUsage() {
+  console.log(`benchmark-local-models.ts — Reproducible $0 local model benchmark & JEV lane recommender
+
+Strictly loopback-only (127.0.0.1 / localhost / ::1) so it never calls paid cloud APIs.
+Benchmarks installed Ollama models sequentially (1 resident at a time), measures TTFT +
+decode tok/s, recommends Quick/Code/Deep/Vision JEV lanes, and unloads each model (keep_alive: 0).
+
+Usage:
+  node scripts/benchmark-local-models.ts [options]
+
+Options:
+  --base-url <url>     Loopback Ollama base URL (default: http://127.0.0.1:11434)
+  --max-tokens <n>     Max output tokens per model, clamped to 8..256 (default: 48)
+  --json               Print structured JSON summary instead of line-by-line progress
+  -h, --help           Show this usage message and exit 0`);
+}
+
 async function main() {
   const args = process.argv.slice(2);
   let baseUrl = "http://127.0.0.1:11434";
@@ -209,7 +226,10 @@ async function main() {
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === "--base-url" && args[i + 1]) {
+    if (arg === "-h" || arg === "--help") {
+      printUsage();
+      return;
+    } else if (arg === "--base-url" && args[i + 1]) {
       baseUrl = args[++i]!;
     } else if (arg === "--max-tokens" && args[i + 1]) {
       maxTokens = Math.max(8, Math.min(256, Number(args[++i]) || 48));

@@ -2,7 +2,7 @@
 
 ## First checkout
 
-Install `vp` using the [root README](../../README.md#build-from-source). The checkout requires Node 24;
+Install `vp` using the [root README](../../README.md#prerequisites). The checkout requires Node 24;
 Bun is optional. From the repository root:
 
 ```sh
@@ -31,7 +31,7 @@ Linked worktrees default to their own gitignored `.haven/userdata`, even when
 defaults to `dev` under the default home: `~/.haven/dev` where `~/.haven` exists (the owner's
 machines), otherwise `~/.alstead/workshop/dev`. An explicit `--home-dir` wins in both cases.
 Never run a development server against the live `userdata` of either home.
-See [test data](../../AGENTS.md#test-data) for copying a consistent database snapshot.
+See [testing rules](../../AGENTS.md#testing-rules) for test isolation and snapshot conventions.
 
 Read ports from the `[dev-runner]` output. Worktrees derive stable preferences from their paths,
 but occupied ports can shift them. `T3CODE_PORT_OFFSET` or `T3CODE_DEV_INSTANCE` can select a
@@ -203,7 +203,7 @@ private key as the secret; never commit it:
 
 ```sh
 openssl genpkey -algorithm ed25519 -out workshop-runtime-signing.pem
-gh secret set WORKSHOP_RUNTIME_SIGNING_KEY --repo <owner>/<private-release-repo> < workshop-runtime-signing.pem
+gh secret set WORKSHOP_RUNTIME_SIGNING_KEY --repo ASV-Labs/alstead-workshop < workshop-runtime-signing.pem
 openssl pkey -in workshop-runtime-signing.pem -pubout -outform DER | base64   # the public key
 ```
 
@@ -222,7 +222,7 @@ On the VPS, as a user with sudo, for version `<version>`:
 ```sh
 VERSION=<version>
 mkdir -p "/tmp/workshop-runtime-$VERSION" && cd "/tmp/workshop-runtime-$VERSION"
-gh release download "workshop-v$VERSION" --repo <owner>/<private-release-repo> \
+gh release download "workshop-v$VERSION" --repo ASV-Labs/alstead-workshop \
   --pattern "t3-$VERSION-*.tar.gz" --pattern SHA256SUMS --pattern SHA256SUMS.sig
 sha256sum -c SHA256SUMS
 sudo install -d -m 755 "/opt/alstead-workshop-runtime/v$VERSION"

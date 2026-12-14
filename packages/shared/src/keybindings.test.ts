@@ -28,12 +28,12 @@ function evaluateWhen(
 }
 
 describe("DEFAULT_KEYBINDINGS thread.stop", () => {
-  it("binds Escape to thread.stop only when a turn is running outside editable, terminal, and picker focus", () => {
+  it("binds Escape to thread.stop only when a turn is running outside editable, terminal, picker, and overlay focus", () => {
     const rawRule = DEFAULT_KEYBINDINGS.find((rule) => rule.command === "thread.stop");
     expect(rawRule).toEqual({
       key: "escape",
       command: "thread.stop",
-      when: "turnRunning && !editableFocus && !terminalFocus && !modelPickerOpen",
+      when: "turnRunning && !editableFocus && !terminalFocus && !modelPickerOpen && !overlayOpen",
     });
 
     const resolved = DEFAULT_RESOLVED_KEYBINDINGS.find((rule) => rule.command === "thread.stop");
@@ -53,12 +53,14 @@ describe("DEFAULT_KEYBINDINGS thread.stop", () => {
     // Idle turn does not trigger thread.stop.
     expect(evaluateWhen(resolved?.whenAst, { turnRunning: false })).toBe(false);
 
-    // Typing in an editable field, using the terminal, or browsing the model picker must not trigger thread.stop.
+    // Typing in an editable field, using the terminal, browsing the model picker,
+    // or interacting with an open dialog/menu/popover must not trigger thread.stop.
     expect(evaluateWhen(resolved?.whenAst, { turnRunning: true, editableFocus: true })).toBe(false);
     expect(evaluateWhen(resolved?.whenAst, { turnRunning: true, terminalFocus: true })).toBe(false);
     expect(evaluateWhen(resolved?.whenAst, { turnRunning: true, modelPickerOpen: true })).toBe(
       false,
     );
+    expect(evaluateWhen(resolved?.whenAst, { turnRunning: true, overlayOpen: true })).toBe(false);
   });
 
   it("allows custom keybindings to override the default thread.stop shortcut", () => {

@@ -175,7 +175,7 @@ export const OFFLINE_GUIDES: readonly OfflineGuideEntry[] = [
     ],
     steps: [
       "Open the Security Scan panel for your repository to run a deterministic local scan for hardcoded secrets, workflow issues, and risky instruction files.",
-      "Enable the Pre-Commit Gate to block commits automatically whenever critical or high-severity findings are detected in staged changes.",
+      'Enable the Pre-Commit Gate to block Workshop UI commits automatically whenever critical or high-severity findings are detected across working-tree changes (`scope: "changes"`). Note: this guards commits initiated in Workshop rather than direct CLI `git commit` commands.',
       "Add internal project codenames, private domains, or sensitive identifiers to the Custom Keyword Watchlist so they are flagged alongside built-in secret rules.",
       "Review Patchline Advisories to match declared npm and PyPI packages against known security advisories and KEV urgency signals, with one-click fix prompts.",
       "Triage false positives safely by reviewing the file path and fingerprint rather than disabling the entire gate.",
@@ -291,10 +291,12 @@ export const OFFLINE_GUIDES: readonly OfflineGuideEntry[] = [
     title: "Scheduled Tasks & 0-Token Pre-Check Gate Scripts",
     category: "workflows",
     summary:
-      "Automate recurring repo checks with cron or interval schedules and save 100% of tokens when nothing changed using Pre-Check Gate scripts.",
+      "Automate recurring repo checks on fixed time-of-day or repeating interval schedules (plus webhooks) and save 100% of tokens when nothing changed using Pre-Check Gate scripts.",
     keywords: [
       "scheduled tasks",
-      "cron",
+      "fixed time",
+      "interval",
+      "webhook",
       "automation",
       "pre-check",
       "gate script",
@@ -305,13 +307,14 @@ export const OFFLINE_GUIDES: readonly OfflineGuideEntry[] = [
       "schedule",
       "poll",
       "exit code",
+      "gate skipped",
     ],
     steps: [
-      "Open Settings > Scheduled Tasks and create a new task bound to a specific project and schedule (interval or cron expression).",
+      "Open Settings > Scheduled Tasks and create a new task bound to a specific project and schedule (fixed time-of-day on chosen weekdays, repeating interval, or incoming webhook).",
       "Write a focused task prompt describing what the agent should inspect, test, or summarize when the run triggers.",
-      "Add a 0-Token Pre-Check Gate script (for example, checking `git status`, new commits, failing tests, or an outdated lockfile).",
-      "Have the gate script exit with code 0 when work is needed, or any non-zero exit code when nothing changed — Workshop will skip launching the model and spend 0 tokens.",
-      "Review run history, gate outcomes, and task logs directly inside the Scheduled Tasks view.",
+      "For scheduled runs, add a 0-Token Pre-Check Gate script (for example, checking `git status`, new commits, failing tests, or an outdated lockfile). Gate scripts execute via the host shell (`bash -lc` / `sh`) outside thread permission mode and require the `terminal:operate` scope.",
+      "Have the gate script exit with code 0 when work is needed, or any non-zero exit code when nothing changed — Workshop marks the task `gate skipped`, skips launching the model, and spends 0 tokens.",
+      "Monitor each task's latest run status (`succeeded`, `gate skipped`, `failed`, or `running`) and next scheduled run time inside Settings > Scheduled Tasks or the thread's Automations panel.",
     ],
     tips: [
       "Keep pre-check scripts fast, read-only, and deterministic so they run cleanly in seconds with zero side effects.",

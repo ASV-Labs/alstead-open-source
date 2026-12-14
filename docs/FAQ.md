@@ -1,6 +1,6 @@
 # Alstead — Complete Frequently Asked Questions (FAQ)
 
-**Version:** 1.3.0 (Alstead Workshop OSS + Optional Alstead Anywhere)  
+**Version:** 1.3.3 (Alstead Workshop OSS + Optional Alstead Anywhere; `main` source branch also previews `v1.4` Co-Work, `L0 Off` by default)  
 **Publisher:** ASV Labs (`alstead.asv-labs.com`)
 
 ---
@@ -47,7 +47,7 @@ Just like Obsidian gives away the full local-first core app free forever and cha
 
 ### Q5. How is Alstead related to T3 Code?
 
-Alstead Workshop is derived from **T3 Code** (`Copyright (c) 2026 T3 Tools Inc.`, MIT License), with full upstream attribution preserved in `LICENSE` and `README.md`. Alstead extends that foundation with the JEV Task-Aware Local Model Router, 6-domain Stakes Guard, cross-platform Metal/CUDA VRAM telemetry + 1-click `Unload`, `$0` Local Model Auto-Tuner, `$0` Local Nightly Dreaming / Morning Desk Brief, `QuickRunsDeck` & effort pills, safe `contextIsolation` Live Preview Error Bridge, Foldable Mobile (`Z Fold` / `iPhone Duo`), Galaxy Watch Wear OS 3D companion, and security/reliability hardening (`SEC-001`–`SEC-022`).
+Alstead Workshop is derived from **T3 Code** (`Copyright (c) 2026 T3 Tools Inc.`, MIT License), with full upstream attribution preserved in `LICENSE` and `README.md`. Alstead extends that foundation with the JEV Task-Aware Local Model Router, 6-domain Stakes Guard, cross-platform Metal/CUDA VRAM telemetry + 1-click `Unload`, `$0` Local Model Auto-Tuner, `$0` Local Nightly Dreaming / Morning Desk Brief, `QuickRunsDeck` & effort pills, safe `contextIsolation` Live Preview Error Bridge, Foldable Mobile (`Z Fold` / `iPhone Duo`), Galaxy Watch Wear OS companion (Jetpack Compose 2D sprite stage + Bluetooth Data Layer quick-reply approvals), and security/reliability hardening (`SEC-001`–`SEC-022`).
 
 ---
 
@@ -55,10 +55,10 @@ Alstead Workshop is derived from **T3 Code** (`Copyright (c) 2026 T3 Tools Inc.`
 
 ### Q6. Which operating systems and GPUs does Alstead Workshop support?
 
-- **macOS Apple Silicon (M1 / M2 / M3 / M4 / M5):** First-class native support with Apple Metal Unified Memory telemetry (`vm_stat` + `memory_pressure`), Ollama/MLX/llama.cpp support, and native `arm64` `.dmg` packaging.
-- **Linux & Windows with NVIDIA CUDA GPUs:** Native `nvidia-smi` VRAM + GPU utilization telemetry in the top `LocalComputeBar` and `TaskModelSwitcherPopover`, plus full local server & CLI support (built from source today; signed Windows/Linux desktop installers are on the roadmap).
+- **macOS Apple Silicon (M1 / M2 / M3 / M4 / M5):** First-class native support with Apple Metal Unified Memory telemetry (`vm_stat` + `memory_pressure`), Ollama/MLX/llama.cpp support, and Apple-notarized `arm64` `.dmg` packaging (`v1.3.3`).
+- **Linux & Windows (including NVIDIA CUDA GPUs):** Supported when built from source today; `nvidia-smi` VRAM + GPU utilization telemetry is implemented in `LocalComputeBar` and `TaskModelSwitcherPopover` for CUDA-capable hosts (unit-tested in CI; signed Windows/Linux desktop installers and bare-metal CUDA end-to-end validation are on the roadmap).
 - **Intel Macs (`x86_64`):** Supported with explicit `Intel Mac (CPU)` hardware detection and memory/speed advisory so Workshop never misreports unified GPU memory on Intel hardware.
-- **Mobile & Wearables:** Expo React Native iOS/Android app (with adaptive two-pane layouts for `Z Fold` / `iPhone Duo`) plus Galaxy Watch Wear OS 3D companion.
+- **Mobile & Wearables:** Expo React Native iOS/Android app (with adaptive two-pane layouts for `Z Fold` / `iPhone Duo`) plus a Wear OS companion featuring a Jetpack Compose 2D sprite stage and Bluetooth Data Layer quick-reply approvals.
 
 ### Q7. How much RAM / VRAM do I need for local models?
 
@@ -84,10 +84,10 @@ Yes. Run `alstead import-t3-state` once to copy your existing conversations and 
 
 ### Q10b. Can I add my own custom backgrounds or just use custom colors?
 
-**Yes — you can do either (or combine both), and all themes and backgrounds are 100% preserved in v1.3.0.** Open **Settings → Appearance**:
+**Yes — you can do either (or combine both), and all themes and backgrounds are 100% preserved in v1.3.3.** Open **Settings → Appearance**:
 
 - **Custom Colors Only (No Background Photo Required):** Set Background to **`None`** (or **`Midnight`**) and choose from **7 built-in color themes** (_Workshop Classic_, _Alstead_, _Orchid_, _Grove_, _Ocean_, _Ember_, _Iris_) across `System`, `Light`, or `Dark` modes — you can even assign different color themes to your Light and Dark halves independently. Want your own exact palette? Click **`Create theme`** to open the live **Theme Color Picker** (with built-in readability contrast checks) and dial in your own custom colors, or click **`+ Add theme`** to import a custom theme file.
-- **Custom Backgrounds & Bundled Scenic Gallery (Frosted Glass):** Under **Background**, click **`Upload a photo`** to add any of your own `.jpg`, `.png`, or `.webp` images as a custom workspace background (kept strictly local on your device — never uploaded), or pick from **14 bundled offline backgrounds** (_Forest mist_, _Alpine_, _Lake & clouds_, _Quiet boardwalk_, _Moss garden_, _Forest path_, _Autumn reflections_, _Open sky_, _Golden evening_, _Above the clouds_, _Coastal blue_, _Quiet shore_, _Winter waterfront_, and _Midnight_). Workshop turns the sidebar and main workspace into translucent frosted glass, with live **Contrast** and **Glass opacity** sliders so text stays crisp at every setting.
+- **Custom Backgrounds & Bundled Scenic Gallery (Frosted Glass):** Under **Background**, click **`Upload a photo`** to add any of your own `.jpg`, `.png`, or `.webp` images as a custom workspace background (kept strictly local on your device — never uploaded), or pick from **13 bundled offline photographs + Midnight** (_Forest mist_, _Alpine_, _Lake & clouds_, _Quiet boardwalk_, _Moss garden_, _Forest path_, _Autumn reflections_, _Open sky_, _Golden evening_, _Above the clouds_, _Coastal blue_, _Quiet shore_, _Winter waterfront_, plus _Midnight_). Workshop turns the sidebar and main workspace into translucent frosted glass, with live **Contrast** and **Glass opacity** sliders so text stays crisp at every setting.
 
 ---
 
@@ -129,7 +129,7 @@ You never have to guess. Every routed turn produces an immutable **`RoutingRecei
 
 Open **Settings → Local models** (or click **`Auto-Tune ($0)`** inside the top compute bar popover) and click **`Run $0 Local Benchmark`**:
 
-- **Strict `$0` Loopback Guarantee:** Only probes `127.0.0.1`, `localhost`, or `[::1]` servers with no embedded credentials and `redirect: "manual"` — remote/cloud servers are skipped cleanly with zero network traffic.
+- **Strict `$0` Loopback Guarantee:** Only probes `127.0.0.1`, `localhost`, or `[::1]` servers with no embedded credentials and `redirect: "error"` — remote/cloud servers are skipped cleanly with zero network traffic.
 - **Sequential 1-at-a-Time:** Benchmarks one model at a time so two large models never collide in unified RAM or VRAM.
 - **Guaranteed Auto-Unload:** Runs `Effect.ensuring` with `keep_alive: 0` after every single model (even on HTTP errors or timeouts), leaving `{"models":[]}` resident when complete.
 - **Real Streaming Metrics:** Measures true streaming Time-To-First-Token (`TTFT`) and decode speed (`tok/s`) using `reasoning_effort: "none"`.
@@ -154,7 +154,7 @@ Ollama keeps the last-used model warm in memory for 5 minutes by default. Whenev
 
 ### Q18. Which 9 frontier coding CLIs does Workshop support?
 
-Workshop orchestrates **Claude Code, Codex, Gemini, Grok, Cursor, OpenCode, Hermes, Pi, and Muse** side by side with local models.
+Workshop orchestrates **Claude Code, Codex, Gemini, Grok, Cursor, OpenCode, Pi, and Muse**, plus **Hermes** via Local ACP (**Settings → Providers → Add provider → ACP Registry → Local command → `hermes-acp`**), side by side with local models.
 
 ### Q19. Does Alstead charge any markup or per-token fee on frontier CLIs?
 
@@ -205,7 +205,7 @@ You can use **Claude Code** or **Codex** (`DEEP` effort) to design an architectu
 - Untrusted repository titles, commit messages, and board strings in Morning Desk Brief are isolated inside per-call randomized 16-hex delimiter tags.
 - JEV Stage-2 prompt templates neutralize delimiter spoofing and run strictly read-only (`max_tokens: 1`).
 - Agent execution defaults to `Supervised` (`approval-required`) so untrusted repo instructions cannot silently run shell commands.
-- Local inference benchmarks and logprob scorers enforce `redirect: "manual"` and strict loopback-only URLs to block SSRF.
+- Local inference benchmarks and logprob scorers enforce `redirect: "error"` and strict loopback-only URLs to block SSRF.
 
 ### Q27. How does Alstead protect my local database from corruption?
 
@@ -258,7 +258,7 @@ Alstead Anywhere is for engineers and teams who value their time and want turnke
 ### Q35. What makes the Foldable and Galaxy Watch experience different from generic SSH apps?
 
 - **Foldables (`Z Fold` / `iPhone Duo`):** Adaptive multi-pane UI sharing `packages/client-runtime` — view your agent thread alongside live diffs, Agent Board cards, and approval prompts without pinching or zooming.
-- **Galaxy Watch (Wear OS):** Native 60fps 3D Alstead mascot stage showing live agent run status at a glance plus tap-to-approve notifications away from your desk.
+- **Galaxy Watch (Wear OS):** Jetpack Compose 2D sprite mascot stage showing live agent run status at a glance plus Bluetooth Data Layer quick-reply approval notifications away from your desk.
 
 ---
 
@@ -278,7 +278,7 @@ Workshop enforces **ACP fast-fail** (immediately surfacing non-retryable auth/bi
 
 ### Q39. How do I report a security vulnerability?
 
-Follow `.github/SECURITY.md` in `ASV-Labs/alstead-open-source` to report vulnerabilities privately via GitHub Security Advisories (available publicly as soon as the repository flips public) or the security contact listed in `SECURITY.md`. Please never open a public GitHub issue for an unpatched security vulnerability.
+Follow `.github/SECURITY.md` in `ASV-Labs/alstead-open-source` to report vulnerabilities privately via GitHub Security Advisories (available publicly as soon as the repository flips public) or the security contact listed in `.github/SECURITY.md`. Please never open a public GitHub issue for an unpatched security vulnerability.
 
 ### Q40. What if I want to verify Alstead's speed on my own machine before trusting any benchmark?
 

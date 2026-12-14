@@ -83,4 +83,32 @@ describe("searchOfflineGuides", () => {
       "remote-mobile-watch-connections",
     ]);
   });
+
+  it("accurately documents Scheduled Tasks schedules and Workshop UI Pre-Commit Gate scope", () => {
+    const scheduledGuide = OFFLINE_GUIDES.find(
+      (guide) => guide.id === "scheduled-tasks-precheck-gates",
+    );
+    expect(scheduledGuide).toBeDefined();
+    const scheduledBlob = [
+      scheduledGuide!.summary,
+      ...scheduledGuide!.keywords,
+      ...scheduledGuide!.steps,
+      ...(scheduledGuide!.tips ?? []),
+    ]
+      .join(" ")
+      .toLowerCase();
+    expect(scheduledBlob).not.toContain("cron");
+    expect(scheduledBlob).not.toContain("task logs");
+    expect(scheduledBlob).toContain("gate skipped");
+    expect(scheduledBlob).toContain("terminal:operate");
+
+    const securityGuide = OFFLINE_GUIDES.find(
+      (guide) => guide.id === "security-scan-precommit-patchline",
+    );
+    expect(securityGuide).toBeDefined();
+    const precommitStep = securityGuide!.steps[1] ?? "";
+    expect(precommitStep).toContain("Workshop UI commits");
+    expect(precommitStep).toContain('scope: "changes"');
+    expect(precommitStep).toContain("CLI `git commit`");
+  });
 });
