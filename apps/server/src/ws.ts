@@ -41,6 +41,11 @@ import {
   GitCommandError,
   GitManagerError,
   type GitManagerServiceError,
+  type VcsCreateRefInput,
+  type VcsCreateWorktreeInput,
+  type VcsPullInput,
+  type VcsRemoveWorktreeInput,
+  type VcsSwitchRefInput,
   type MessageId,
   type AcpRegistryImportSessionInput,
   type AcpRegistryDeleteSessionInput,
@@ -287,6 +292,173 @@ const resolveDiscoveryForConfig = <A, E, R>(
     Effect.timeoutOption(CONFIG_DISCOVERY_TIMEOUT),
     Effect.map(Option.getOrElse(onTimeout)),
   );
+
+export function createGuestGuardedVcsAndProjectHandlers<
+  TProjectResult,
+  TProjectErr extends { readonly _tag: string; readonly message: string },
+  TPullResult,
+  TCreateWorktreeResult,
+  TRemoveWorktreeResult,
+  TCreateRefResult,
+  TSwitchRefResult,
+  TVcsErr,
+>(deps: {
+  readonly assertGuestAccess: (input: {
+    readonly cwd?: string | undefined;
+    readonly branchName?: string | undefined;
+    readonly operation: "read" | "write";
+  }) => Effect.Effect<void, CoworkError>;
+  readonly getExistingProjectRoot: (
+    projectId: ProjectId,
+  ) => Effect.Effect<Option.Option<string>, never>;
+  readonly executeProjectMutation: (
+    mutation: ProjectMutation,
+  ) => Effect.Effect<TProjectResult, TProjectErr>;
+  readonly pullCurrentBranch: (cwd: string) => Effect.Effect<TPullResult, TVcsErr>;
+  readonly createWorktree: (
+    input: VcsCreateWorktreeInput,
+  ) => Effect.Effect<TCreateWorktreeResult, TVcsErr>;
+  readonly removeWorktree: (
+    input: VcsRemoveWorktreeInput,
+  ) => Effect.Effect<TRemoveWorktreeResult, TVcsErr>;
+  readonly createRef: (input: VcsCreateRefInput) => Effect.Effect<TCreateRefResult, TVcsErr>;
+  readonly switchRef: (input: VcsSwitchRefInput) => Effect.Effect<TSwitchRefResult, TVcsErr>;
+  readonly refreshGitStatus: (cwd: string) => Effect.Effect<void, never>;
+}) {
+  return {
+    projectsMutate: (mutation: ProjectMutation) =>
+      Effect.gen(function* () {
+        if ("workspaceRoot" in mutation && mutation.workspaceRoot) {
+          yield* deps.assertGuestAccess({ cwd: mutation.workspaceRoot, operation: "write" });
+        }
+        const existingRoot = yield* deps.getExistingProjectRoot(mutation.projectId);
+        if (Option.isSome(existingRoot)) {
+          yield* deps.assertGuestAccess({ cwd: existingRoot.value, operation: "write" });
+        }
+        return yield* deps.executeProjectMutation(mutation);
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectMutationError({
+              commandId: mutation.commandId,
+              message:
+                cause._tag === "ProjectNotEmptyError" || cause._tag === "CoworkError"
+                  ? cause.message
+                  : "Failed to mutate project.",
+              cause,
+            }),
+        ),
+      ),
+    vcsPull: (input: VcsPullInput) =>
+      deps.assertGuestAccess({ cwd: input.cwd, operation: "write" }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new GitCommandError({
+              operation: "vcs.pull",
+              command: "git pull",
+              cwd: input.cwd,
+              detail: cause.message,
+              cause,
+            }),
+        ),
+        Effect.andThen(deps.pullCurrentBranch(input.cwd)),
+        Effect.matchCauseEffect({
+          onFailure: (cause) => Effect.failCause(cause),
+          onSuccess: (result) =>
+            deps.refreshGitStatus(input.cwd).pipe(Effect.ignore({ log: true }), Effect.as(result)),
+        }),
+      ),
+    vcsCreateWorktree: (input: VcsCreateWorktreeInput) =>
+      deps
+        .assertGuestAccess({
+          cwd: input.cwd,
+          branchName: input.newRefName ?? input.refName,
+          operation: "write",
+        })
+        .pipe(
+          Effect.andThen(
+            input.baseRefName
+              ? deps.assertGuestAccess({ branchName: input.baseRefName, operation: "write" })
+              : Effect.void,
+          ),
+          Effect.andThen(
+            input.path
+              ? deps.assertGuestAccess({ cwd: input.path, operation: "write" })
+              : Effect.void,
+          ),
+          Effect.mapError(
+            (cause) =>
+              new GitCommandError({
+                operation: "vcs.createWorktree",
+                command: "git worktree add",
+                cwd: input.cwd,
+                detail: cause.message,
+                cause,
+              }),
+          ),
+          Effect.andThen(deps.createWorktree(input)),
+          Effect.tap(() => deps.refreshGitStatus(input.cwd)),
+        ),
+    vcsRemoveWorktree: (input: VcsRemoveWorktreeInput) =>
+      deps.assertGuestAccess({ cwd: input.path, operation: "write" }).pipe(
+        Effect.andThen(deps.assertGuestAccess({ cwd: input.cwd, operation: "write" })),
+        Effect.mapError(
+          (cause) =>
+            new GitCommandError({
+              operation: "vcs.removeWorktree",
+              command: "git worktree remove",
+              cwd: input.cwd,
+              detail: cause.message,
+              cause,
+            }),
+        ),
+        Effect.andThen(deps.removeWorktree(input)),
+        Effect.tap(() => deps.refreshGitStatus(input.cwd)),
+      ),
+    vcsCreateRef: (input: VcsCreateRefInput) =>
+      deps
+        .assertGuestAccess({
+          cwd: input.cwd,
+          branchName: input.refName,
+          operation: "write",
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new GitCommandError({
+                operation: "vcs.createRef",
+                command: "git branch",
+                cwd: input.cwd,
+                detail: cause.message,
+                cause,
+              }),
+          ),
+          Effect.andThen(deps.createRef(input)),
+          Effect.tap(() => deps.refreshGitStatus(input.cwd)),
+        ),
+    vcsSwitchRef: (input: VcsSwitchRefInput) =>
+      deps
+        .assertGuestAccess({
+          cwd: input.cwd,
+          branchName: input.refName,
+          operation: "write",
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new GitCommandError({
+                operation: "vcs.switchRef",
+                command: "git checkout",
+                cwd: input.cwd,
+                detail: cause.message,
+                cause,
+              }),
+          ),
+          Effect.andThen(deps.switchRef(input)),
+          Effect.tap(() => deps.refreshGitStatus(input.cwd)),
+        ),
+  };
+}
 
 export const resolveAvailableEditorsForConfig = <A, E, R>(
   discovery: Effect.Effect<ReadonlyArray<A>, E, R>,
@@ -1310,6 +1482,21 @@ const layerWsRpc = (
             yield* cowork.assertGuestTargetAllowed({ branchName, operation: input.operation });
           }
         });
+      const guardedVcsAndProjectHandlers = createGuestGuardedVcsAndProjectHandlers({
+        assertGuestAccess,
+        getExistingProjectRoot: (projectId) =>
+          projectService.getById(projectId).pipe(
+            Effect.map(Option.map((project) => project.workspaceRoot)),
+            Effect.orElseSucceed(() => Option.none()),
+          ),
+        executeProjectMutation: (mutation) => startup.enqueueCommand(mutateProject(mutation)),
+        pullCurrentBranch: (cwd) => gitWorkflow.pullCurrentBranch(cwd),
+        createWorktree: (input) => gitWorkflow.createWorktree(input),
+        removeWorktree: (input) => gitWorkflow.removeWorktree(input),
+        createRef: (input) => gitWorkflow.createRef(input),
+        switchRef: (input) => gitWorkflow.switchRef(input),
+        refreshGitStatus: (cwd) => refreshGitStatus(cwd).pipe(Effect.ignore),
+      });
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
@@ -2792,34 +2979,7 @@ const layerWsRpc = (
               ),
             ),
           ),
-        [WS_METHODS.projectsMutate]: (mutation) =>
-          Effect.gen(function* () {
-            if ("workspaceRoot" in mutation && mutation.workspaceRoot) {
-              yield* assertGuestAccess({ cwd: mutation.workspaceRoot, operation: "write" });
-            }
-            const existing = yield* projectService
-              .getById(mutation.projectId)
-              .pipe(Effect.orElseSucceed(() => Option.none()));
-            if (Option.isSome(existing)) {
-              yield* assertGuestAccess({
-                cwd: existing.value.workspaceRoot,
-                operation: "write",
-              });
-            }
-            return yield* startup.enqueueCommand(mutateProject(mutation));
-          }).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectMutationError({
-                  commandId: mutation.commandId,
-                  message:
-                    cause._tag === "ProjectNotEmptyError" || cause._tag === "CoworkError"
-                      ? cause.message
-                      : "Failed to mutate project.",
-                  cause,
-                }),
-            ),
-          ),
+        [WS_METHODS.projectsMutate]: guardedVcsAndProjectHandlers.projectsMutate,
         [WS_METHODS.shellOpenInEditor]: (input) => externalLauncher.launchEditor(input),
         [WS_METHODS.filesystemGetMetadata]: (input) => workspaceFileSystem.getMetadata(input),
         [WS_METHODS.filesystemBrowse]: (input) =>
@@ -2933,25 +3093,7 @@ const layerWsRpc = (
             .cancel(input.threadId)
             .pipe(Effect.map((cancelled) => ({ cancelled }))),
         [WS_METHODS.vcsRefreshStatus]: (input) => vcsStatusBroadcaster.refreshStatus(input.cwd),
-        [WS_METHODS.vcsPull]: (input) =>
-          assertGuestAccess({ cwd: input.cwd, operation: "write" }).pipe(
-            Effect.mapError(
-              (cause) =>
-                new GitCommandError({
-                  operation: "vcs.pull",
-                  command: "git pull",
-                  cwd: input.cwd,
-                  detail: cause.message,
-                  cause,
-                }),
-            ),
-            Effect.andThen(gitWorkflow.pullCurrentBranch(input.cwd)),
-            Effect.matchCauseEffect({
-              onFailure: (cause) => Effect.failCause(cause),
-              onSuccess: (result) =>
-                refreshGitStatus(input.cwd).pipe(Effect.ignore({ log: true }), Effect.as(result)),
-            }),
-          ),
+        [WS_METHODS.vcsPull]: guardedVcsAndProjectHandlers.vcsPull,
         [WS_METHODS.gitRunStackedAction]: (input) =>
           Stream.callback<GitActionProgressEvent, GitManagerServiceError>((queue) =>
             assertGuestAccess({
@@ -3008,87 +3150,10 @@ const layerWsRpc = (
             .preparePullRequestThread(input)
             .pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
         [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
-        [WS_METHODS.vcsCreateWorktree]: (input) =>
-          assertGuestAccess({
-            cwd: input.cwd,
-            branchName: input.newRefName ?? input.refName,
-            operation: "write",
-          }).pipe(
-            Effect.andThen(
-              input.baseRefName
-                ? assertGuestAccess({ branchName: input.baseRefName, operation: "write" })
-                : Effect.void,
-            ),
-            Effect.andThen(
-              input.path ? assertGuestAccess({ cwd: input.path, operation: "write" }) : Effect.void,
-            ),
-            Effect.mapError(
-              (cause) =>
-                new GitCommandError({
-                  operation: "vcs.createWorktree",
-                  command: "git worktree add",
-                  cwd: input.cwd,
-                  detail: cause.message,
-                  cause,
-                }),
-            ),
-            Effect.andThen(gitWorkflow.createWorktree(input)),
-            Effect.tap(() => refreshGitStatus(input.cwd)),
-          ),
-        [WS_METHODS.vcsRemoveWorktree]: (input) =>
-          assertGuestAccess({ cwd: input.path, operation: "write" }).pipe(
-            Effect.andThen(assertGuestAccess({ cwd: input.cwd, operation: "write" })),
-            Effect.mapError(
-              (cause) =>
-                new GitCommandError({
-                  operation: "vcs.removeWorktree",
-                  command: "git worktree remove",
-                  cwd: input.cwd,
-                  detail: cause.message,
-                  cause,
-                }),
-            ),
-            Effect.andThen(gitWorkflow.removeWorktree(input)),
-            Effect.tap(() => refreshGitStatus(input.cwd)),
-          ),
-        [WS_METHODS.vcsCreateRef]: (input) =>
-          assertGuestAccess({
-            cwd: input.cwd,
-            branchName: input.refName,
-            operation: "write",
-          }).pipe(
-            Effect.mapError(
-              (cause) =>
-                new GitCommandError({
-                  operation: "vcs.createRef",
-                  command: "git branch",
-                  cwd: input.cwd,
-                  detail: cause.message,
-                  cause,
-                }),
-            ),
-            Effect.andThen(gitWorkflow.createRef(input)),
-            Effect.tap(() => refreshGitStatus(input.cwd)),
-          ),
-        [WS_METHODS.vcsSwitchRef]: (input) =>
-          assertGuestAccess({
-            cwd: input.cwd,
-            branchName: input.refName,
-            operation: "write",
-          }).pipe(
-            Effect.mapError(
-              (cause) =>
-                new GitCommandError({
-                  operation: "vcs.switchRef",
-                  command: "git checkout",
-                  cwd: input.cwd,
-                  detail: cause.message,
-                  cause,
-                }),
-            ),
-            Effect.andThen(gitWorkflow.switchRef(input)),
-            Effect.tap(() => refreshGitStatus(input.cwd)),
-          ),
+        [WS_METHODS.vcsCreateWorktree]: guardedVcsAndProjectHandlers.vcsCreateWorktree,
+        [WS_METHODS.vcsRemoveWorktree]: guardedVcsAndProjectHandlers.vcsRemoveWorktree,
+        [WS_METHODS.vcsCreateRef]: guardedVcsAndProjectHandlers.vcsCreateRef,
+        [WS_METHODS.vcsSwitchRef]: guardedVcsAndProjectHandlers.vcsSwitchRef,
         [WS_METHODS.vcsInit]: (input) =>
           vcsProvisioning.initRepository(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
         [WS_METHODS.reviewGetDiffPreview]: (input) => review.getDiffPreview(input),

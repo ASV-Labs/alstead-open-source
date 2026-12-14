@@ -175,6 +175,7 @@ interface GuestSessionRow {
   readonly created_at: string;
   readonly updated_at: string;
   readonly lease_expires_at: string | null;
+  readonly bound_principal_id: string | null;
 }
 
 interface EscalationRow {
@@ -368,6 +369,7 @@ function rowToGuestSession(row: GuestSessionRow): CoworkGuestSession {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     leaseExpiresAt: row.lease_expires_at,
+    ...(row.bound_principal_id !== null ? { boundPrincipalId: row.bound_principal_id } : {}),
   };
 }
 
@@ -1044,6 +1046,9 @@ export function makeCoworkService(
         createdAt,
         updatedAt: createdAt,
         leaseExpiresAt,
+        ...(input.boundPrincipalId?.trim()
+          ? { boundPrincipalId: input.boundPrincipalId.trim() }
+          : {}),
       };
 
       yield* sql`
@@ -1064,7 +1069,8 @@ export function makeCoworkService(
           status,
           created_at,
           updated_at,
-          lease_expires_at
+          lease_expires_at,
+          bound_principal_id
         ) VALUES (
           ${session.sessionId},
           ${session.projectCwd},
@@ -1082,7 +1088,8 @@ export function makeCoworkService(
           ${session.status},
           ${session.createdAt},
           ${session.updatedAt},
-          ${session.leaseExpiresAt}
+          ${session.leaseExpiresAt},
+          ${session.boundPrincipalId ?? null}
         )
       `.pipe(Effect.mapError((error) => toCoworkError("db_error", error)));
 
@@ -1287,8 +1294,14 @@ export function makeCoworkService(
         });
       }
 
-      // 2. Deny queries from any principal, agent ID, session ID, or claimed handle tied to a
-      // frozen or revoked guest session on this project (covering both WS cowork.query and MCP).
+      // 2. Session-level lockout enforcement on project root queries (WS cowork.query and MCP):
+      //    (a) Exact transport-session principal binding (`bound_principal_id`): freezing or
+      //        revoking a bound guest session blocks THAT authenticated session even if its
+      //        display label or callerHandle does not match `owner_handle`.
+      //    (b) Fail-closed unbound freeze guard: if an unbound guest session (`bound_principal_id IS NULL`)
+      //        is frozen on this project, external queries to the project root fail closed unless the
+      //        caller proves membership in a separate explicitly `active` bound session.
+      //    (c) Additional handle/agent-id denial for defense in depth.
       const projectGuestSessions = yield* sql<GuestSessionRow>`
         SELECT * FROM cowork_guest_sessions
         WHERE project_cwd = ${cwd}
@@ -1314,6 +1327,44 @@ export function makeCoworkService(
           callerNorms.add(normalizeHandle(input.callerHandle));
         }
 
+        const principalMatchesRow = (row: GuestSessionRow): boolean => {
+          const bound = row.bound_principal_id?.trim();
+          if (!bound) return false;
+          const strippedBound = bound.replace(/^(?:mcp-client|mcp-thread|session|thread):/i, "");
+          return rawCallerTokens.has(bound) || rawCallerTokens.has(strippedBound);
+        };
+
+        // (a) Bound-principal session lockout (label-independent)
+        const boundMatches = projectGuestSessions.filter(principalMatchesRow);
+        const frozenBound = boundMatches.find((row) => row.status === "frozen");
+        if (frozenBound) {
+          return yield* new CoworkError({
+            code: "access_denied",
+            message: `Co-Work guest session ${frozenBound.session_id} (bound principal) is frozen on ${policy.projectName}.`,
+          });
+        }
+        const hasActiveBound = boundMatches.some((row) => row.status === "active");
+        const revokedBound = boundMatches.find((row) => row.status === "revoked");
+        if (!hasActiveBound && revokedBound) {
+          return yield* new CoworkError({
+            code: "access_denied",
+            message: `Co-Work guest session ${revokedBound.session_id} (bound principal) has been revoked on ${policy.projectName}.`,
+          });
+        }
+
+        // (b) Unbound frozen guest session fails closed on project root unless caller holds a
+        //     distinct explicitly active bound session.
+        const unboundFrozen = projectGuestSessions.find(
+          (row) => row.status === "frozen" && !row.bound_principal_id?.trim(),
+        );
+        if (unboundFrozen && !hasActiveBound) {
+          return yield* new CoworkError({
+            code: "access_denied",
+            message: `Co-Work guest session ${unboundFrozen.session_id} for ${unboundFrozen.owner_handle} is frozen on ${policy.projectName}.`,
+          });
+        }
+
+        // (c) Defense-in-depth match on session_id, agent_id, or owner_handle
         const matchingSessions = projectGuestSessions.filter(
           (row) =>
             rawCallerTokens.has(row.session_id) ||

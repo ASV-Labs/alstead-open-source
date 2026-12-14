@@ -14,7 +14,7 @@ layer("065_CoworkTeamAgents", (it) => {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations({ toMigrationInclusive: 64 });
 
-      const executed = yield* runMigrations();
+      const executed = yield* runMigrations({ toMigrationInclusive: 65 });
       assert.deepStrictEqual(executed, [[65, "CoworkTeamAgents"]]);
 
       const tables = yield* sql<{ readonly name: string }>`

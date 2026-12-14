@@ -1012,4 +1012,138 @@ describe("CoworkService (RFC-001)", () => {
         }
       }).pipe(Effect.provide(makeSqliteLayer())),
   );
+
+  it.effect(
+    "ties query lockout to the authenticated session principal (blocking project-root queries even when display label differs) and fails closed on unbound frozen sessions",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const service = CoworkService.makeCoworkService(sql);
+        const repoDir = yield* Effect.promise(() =>
+          makeTempRepo("alstead-cowork-session-binding-"),
+        );
+
+        try {
+          yield* Effect.promise(async () => {
+            await runGit(repoDir, ["init"]);
+            await runGit(repoDir, ["config", "user.name", "Charles"]);
+            await runGit(repoDir, ["config", "user.email", "charles@example.com"]);
+            await NodeFSP.writeFile(NodePath.join(repoDir, "README.md"), "# Session Binding\n");
+            await runGit(repoDir, ["add", "README.md"]);
+            await runGit(repoDir, ["commit", "-m", "init"]);
+          });
+
+          yield* service.upsertPolicy({
+            projectCwd: repoDir,
+            projectName: "BoundProject",
+            agentHandle: "@bound-concierge",
+            accessTier: "L3",
+            publishedSummary: "BoundProject deploys via signed artifacts.",
+          });
+
+          // 1. Two distinct bound guest sessions on the same project
+          const aliceSession = yield* service.createGuestSession({
+            projectCwd: repoDir,
+            projectName: "BoundProject",
+            ownerHandle: "@alice",
+            delegatedByHandle: "@charles",
+            agentId: "claude-sonnet",
+            slug: "alice-bound",
+            accessTier: "L3",
+            boundPrincipalId: "mcp-client:guest-sess-alice",
+          });
+          const bobSession = yield* service.createGuestSession({
+            projectCwd: repoDir,
+            projectName: "BoundProject",
+            ownerHandle: "@bob",
+            delegatedByHandle: "@charles",
+            agentId: "codex",
+            slug: "bob-bound",
+            accessTier: "L3",
+            boundPrincipalId: "mcp-client:guest-sess-bob",
+          });
+          expect(aliceSession.boundPrincipalId).toBe("mcp-client:guest-sess-alice");
+          expect(bobSession.boundPrincipalId).toBe("mcp-client:guest-sess-bob");
+
+          // Freeze Alice's bound session: querying the PROJECT ROOT from Alice's transport session
+          // with a completely unrelated display label and callerHandle MUST still be blocked!
+          yield* service.freezeGuestSession({ sessionId: aliceSession.sessionId });
+          const frozenDisguisedErr = yield* service
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@totally-unrelated",
+                prompt: "How does BoundProject deploy?",
+              },
+              {
+                authenticatedCallerId: "mcp-client:guest-sess-alice",
+                authenticatedCallerLabel: "@disguised-display-label",
+              },
+            )
+            .pipe(Effect.flip);
+          expect(frozenDisguisedErr.code).toBe("access_denied");
+
+          // Bob's distinct active bound session is NOT affected by Alice's freeze
+          const bobReply = yield* service.query(
+            {
+              projectCwd: repoDir,
+              callerHandle: "@bob-alias",
+              prompt: "How does BoundProject deploy?",
+            },
+            {
+              authenticatedCallerId: "mcp-client:guest-sess-bob",
+              authenticatedCallerLabel: "@bob-other-label",
+            },
+          );
+          expect(bobReply.answer).toContain("signed artifacts");
+
+          // Revoking Alice's bound session keeps blocking her session even with a disguised label
+          yield* service.revokeGuestSession({ sessionId: aliceSession.sessionId });
+          const revokedDisguisedErr = yield* service
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@another-unrelated-name",
+                prompt: "How does BoundProject deploy?",
+              },
+              {
+                authenticatedCallerId: "mcp-client:guest-sess-alice",
+                authenticatedCallerLabel: "@another-disguised-label",
+              },
+            )
+            .pipe(Effect.flip);
+          expect(revokedDisguisedErr.code).toBe("access_denied");
+
+          // 2. Unbound frozen guest session (no boundPrincipalId): fails closed on PROJECT ROOT
+          // even when caller's label and handle do NOT match ownerHandle!
+          const unboundSession = yield* service.createGuestSession({
+            projectCwd: repoDir,
+            projectName: "BoundProject",
+            ownerHandle: "@carol",
+            delegatedByHandle: "@charles",
+            agentId: "gemini-cli",
+            slug: "carol-unbound",
+            accessTier: "L3",
+          });
+          yield* service.freezeGuestSession({ sessionId: unboundSession.sessionId });
+
+          const unboundFrozenErr = yield* service
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@completely-different",
+                prompt: "How does BoundProject deploy?",
+              },
+              {
+                authenticatedCallerId: "mcp-client:unknown-sess-77",
+                authenticatedCallerLabel: "@non-matching-label",
+              },
+            )
+            .pipe(Effect.flip);
+          expect(unboundFrozenErr.code).toBe("access_denied");
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(repoDir, { recursive: true, force: true }));
+        }
+      }).pipe(Effect.provide(makeSqliteLayer())),
+  );
 });
