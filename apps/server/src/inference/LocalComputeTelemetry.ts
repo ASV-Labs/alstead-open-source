@@ -62,6 +62,7 @@ import * as Settings from "../serverSettings.ts";
 import * as InferenceServerRegistry from "./InferenceServerRegistry.ts";
 import { getRecentDecodeTokensPerSecond } from "./inferenceUsage.ts";
 import {
+  AUTO_DISCOVERED_OLLAMA_SERVER_ID,
   DEFAULT_LOOPBACK_OLLAMA_URL,
   discoverLoopbackOllamaServer,
   unloadLoopbackOllamaModel,
@@ -1083,11 +1084,29 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           { concurrency: "unbounded" },
         );
         const snapshots = yield* resolveEffectiveServers(rawSnapshots);
+        const migrated = TaskModelRouter.migrateStaleLoopbackOllamaPolicy(policy, snapshots);
+        const effectivePolicy = migrated.changed
+          ? yield* router.updatePolicy({ laneModels: migrated.policy.laneModels })
+          : policy;
         const loadedModels = yield* queryLoadedModels(snapshots);
         const availableModels = collectAvailableModels(snapshots);
 
         // Derive active model: explicit selection -> currently loaded model -> first available model
         let activeModel = storedActive;
+        if (activeModel !== null && activeModel.serverId === AUTO_DISCOVERED_OLLAMA_SERVER_ID) {
+          const registeredLoopback = TaskModelRouter.findRegisteredLoopbackOllamaServer(snapshots);
+          if (registeredLoopback !== undefined) {
+            activeModel = {
+              ...activeModel,
+              serverId: registeredLoopback.id,
+              endpoint: registeredLoopback.baseUrl,
+              ...(registeredLoopback.engine !== undefined
+                ? { engine: registeredLoopback.engine }
+                : {}),
+            };
+            yield* router.setActiveModel(activeModel);
+          }
+        }
         if (activeModel === null && loadedModels.length > 0) {
           const loaded = loadedModels[0]!;
           const srv = snapshots.find((s) => s.id === loaded.serverId);
@@ -1119,7 +1138,7 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           availableModels: [...availableModels],
           activeModel,
           tokensPerSecond,
-          policy,
+          policy: effectivePolicy,
           latestReceipt,
         };
       });
@@ -1197,7 +1216,7 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
                   [input.lane]: { serverId: input.serverId, modelId: input.modelId },
                 },
               })
-            : yield* router.getPolicy;
+            : yield* router.updatePolicy({ mode: "manual" });
 
         const tokensPerSecond = yield* readTokensPerSecond(activeModel);
         const decidedLane = input.lane ?? "code";

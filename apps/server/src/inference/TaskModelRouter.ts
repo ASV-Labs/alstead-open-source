@@ -51,6 +51,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import { AUTO_DISCOVERED_OLLAMA_SERVER_ID } from "./loopbackOllama.ts";
 import {
   isRedirectFetchError,
   isStrictLoopbackUrl,
@@ -309,6 +310,12 @@ const NANO_PATTERNS = [
   /^(hey|hi|hello|yo|sup|thanks|thank you|thx|ok|okay|gm|good (morning|evening|night)|howdy)[\s!.?]*$/i,
 ];
 
+const SIMPLE_REPLY_PATTERNS = [
+  /^(reply|respond|answer|say|echo|output|return|print)\b.*\b(exact|word|phrase|only|nothing else|just|ok|yes|no|ping|pong|hello|hi)\b/,
+  /^(reply|respond|answer|say|echo)\s+(with\s+)?(the\s+)?(exact\s+)?(word|phrase|string|text|number|letter)\b/,
+  /\b(only|nothing else)[.!?]*$/,
+];
+
 const TOOL_PATTERNS = [
   /\bsearch\b/,
   /\blook up\b/,
@@ -358,6 +365,14 @@ export function classifyWithHeuristic(userMessage: string): HeuristicVerdict {
   scores.fast += fastHits * 1.2;
   if (words <= 6 && /^(what is|what's|define|meaning of)\b/.test(lower)) {
     scores.fast += 2;
+  }
+  if (
+    words <= 16 &&
+    balancedHits === 0 &&
+    frontierHits === 0 &&
+    SIMPLE_REPLY_PATTERNS.some((pattern) => pattern.test(lower))
+  ) {
+    scores.fast += 2.6;
   }
   scores.balanced += balancedHits * 1.35;
   scores.frontier += frontierHits * 1.8;
@@ -908,6 +923,68 @@ function collectReadyCandidates(
     );
 }
 
+/**
+ * Finds the registered loopback Ollama server when a user registered Ollama explicitly (e.g. as
+ * `"ollama"`) after earlier auto-discovery saved `"ollama-loopback"` in `task-routing-policy.json`.
+ */
+export function findRegisteredLoopbackOllamaServer(
+  servers: ReadonlyArray<InferenceServerSnapshot>,
+): InferenceServerSnapshot | undefined {
+  const candidates = servers.filter(
+    (s) =>
+      s.id !== AUTO_DISCOVERED_OLLAMA_SERVER_ID &&
+      s.enabled &&
+      isStrictLoopbackUrl(s.baseUrl) &&
+      (s.engine === "Ollama" || s.id === "ollama"),
+  );
+  return candidates.find((s) => s.id === "ollama") ?? candidates[0];
+}
+
+/**
+ * Rewrites stale `"ollama-loopback"` lane references to the registered loopback `"ollama"` server
+ * once Ollama is explicitly registered, preventing lane dropdowns from resetting to Auto-match.
+ */
+export function migrateStaleLoopbackOllamaPolicy(
+  policy: TaskRoutingPolicy,
+  servers: ReadonlyArray<InferenceServerSnapshot>,
+): { readonly policy: TaskRoutingPolicy; readonly changed: boolean } {
+  if (servers.some((s) => s.id === AUTO_DISCOVERED_OLLAMA_SERVER_ID)) {
+    return { policy, changed: false };
+  }
+  const target = findRegisteredLoopbackOllamaServer(servers);
+  if (target === undefined) {
+    return { policy, changed: false };
+  }
+  let changed = false;
+  const migrateLane = (
+    laneModel: TaskRoutingLaneModel | undefined,
+  ): TaskRoutingLaneModel | undefined => {
+    if (laneModel === undefined) return undefined;
+    if (laneModel.serverId !== AUTO_DISCOVERED_OLLAMA_SERVER_ID) return laneModel;
+    changed = true;
+    return { serverId: target.id, modelId: laneModel.modelId };
+  };
+  const quick = migrateLane(policy.laneModels.quick);
+  const code = migrateLane(policy.laneModels.code);
+  const deep = migrateLane(policy.laneModels.deep);
+  const vision = migrateLane(policy.laneModels.vision);
+  if (!changed) {
+    return { policy, changed: false };
+  }
+  return {
+    changed: true,
+    policy: {
+      ...policy,
+      laneModels: {
+        ...(quick !== undefined ? { quick } : {}),
+        ...(code !== undefined ? { code } : {}),
+        ...(deep !== undefined ? { deep } : {}),
+        ...(vision !== undefined ? { vision } : {}),
+      },
+    },
+  };
+}
+
 function findConfiguredCandidate(
   configured: TaskRoutingLaneModel,
   servers: ReadonlyArray<InferenceServerSnapshot>,
@@ -919,7 +996,11 @@ function findConfiguredCandidate(
       readonly engine?: string;
     }
   | undefined {
-  const server = servers.find((s) => s.id === configured.serverId);
+  const server =
+    servers.find((s) => s.id === configured.serverId) ??
+    (configured.serverId === AUTO_DISCOVERED_OLLAMA_SERVER_ID
+      ? findRegisteredLoopbackOllamaServer(servers)
+      : undefined);
   if (server === undefined) {
     return {
       serverId: configured.serverId,
@@ -1639,7 +1720,11 @@ export const make = (
       runtime: Omit<RouteTaskContext, "policy" | "activeModel">,
     ) =>
       Effect.gen(function* () {
-        const policy = yield* Ref.get(policyRef);
+        const currentPolicy = yield* Ref.get(policyRef);
+        const migrated = migrateStaleLoopbackOllamaPolicy(currentPolicy, runtime.servers);
+        const policy = migrated.changed
+          ? yield* updatePolicy({ laneModels: migrated.policy.laneModels })
+          : currentPolicy;
         const activeModel = yield* Ref.get(activeModelRef);
         const receipt = yield* Effect.promise(() =>
           routeTaskWithJev(input, { ...runtime, policy, activeModel }),

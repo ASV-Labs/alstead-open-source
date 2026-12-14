@@ -420,6 +420,17 @@ describe("InferenceDiscovery", () => {
       expect(target.seen).toEqual([]);
     }),
   );
+
+  it.effect("identifies MLX loopback servers via owned_by: 'mlx' (P2)", () =>
+    Effect.gen(function* () {
+      const mlxServer = yield* modelServer([
+        { id: "mlx-community/Qwen3-8B-4bit", owned_by: "mlx" },
+      ]);
+      const result = yield* discover({ wellKnownPorts: [mlxServer.port] });
+      expect(result.servers).toHaveLength(1);
+      expect(result.servers[0]?.engine).toBe("MLX");
+    }),
+  );
 });
 
 describe("candidatePorts", () => {

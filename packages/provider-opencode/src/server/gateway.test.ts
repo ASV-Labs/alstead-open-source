@@ -9,6 +9,7 @@ import {
   makeOpenCodeGatewaySource,
   OPENCODE_GATEWAY_TOKEN_ENV,
   openCodeGatewayStatusNote,
+  openCodeOutputLimit,
   withOpenCodeGateway,
 } from "./gateway.ts";
 
@@ -68,6 +69,43 @@ it("adds the managed provider to the user's config overlay without writing the t
   // An overlay that isn't plain JSON stays the user's.
   const unparseable = { OPENCODE_CONFIG_CONTENT: "{ // jsonc" };
   expect(withOpenCodeGateway(unparseable, { server, credential })).toBe(unparseable);
+});
+
+it("caps default and oversized output limits so Ollama models never trigger an infinite compaction loop (P0-4)", () => {
+  const ollamaServer: InferenceGateway.ManagedInferenceServer = {
+    serverId: "ollama",
+    displayName: "Ollama",
+    models: [
+      { id: "qwen3.5:9b", contextWindow: 32768 },
+      { id: "qwen3-coder:30b", contextWindow: 32768, maxOutputTokens: 32768 },
+      { id: "oversized:latest", contextWindow: 32768, maxOutputTokens: 65536 },
+      { id: "medium:latest", contextWindow: 16384 },
+      { id: "small:latest", contextWindow: 4096 },
+      { id: "large:latest", contextWindow: 131072 },
+    ],
+  };
+  const env = withOpenCodeGateway(
+    {},
+    {
+      server: ollamaServer,
+      credential: { serverId: "ollama", baseUrl: "http://t3/inference/ollama/v1", token: "tok" },
+    },
+  );
+  const parsed = JSON.parse(env.OPENCODE_CONFIG_CONTENT!) as {
+    provider: {
+      "t3-ollama": { models: Record<string, { limit?: { context: number; output: number } }> };
+    };
+  };
+  const models = parsed.provider["t3-ollama"].models;
+
+  expect(models["qwen3.5:9b"]?.limit).toEqual({ context: 32768, output: 8192 });
+  expect(32768 - models["qwen3.5:9b"]!.limit!.output).toBeGreaterThanOrEqual(24576);
+  expect(models["qwen3-coder:30b"]?.limit).toEqual({ context: 32768, output: 8192 });
+  expect(models["oversized:latest"]?.limit).toEqual({ context: 32768, output: 8192 });
+  expect(models["medium:latest"]?.limit).toEqual({ context: 16384, output: 4096 });
+  expect(models["small:latest"]?.limit).toEqual({ context: 4096, output: 1024 });
+  expect(models["large:latest"]?.limit).toEqual({ context: 131072, output: 8192 });
+  expect(openCodeOutputLimit(1024, undefined)).toBe(512);
 });
 
 const access = (resolution: InferenceGateway.ManagedServerResolution) =>

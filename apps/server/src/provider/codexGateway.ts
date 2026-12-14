@@ -5,7 +5,11 @@
  *
  * @module provider/codexGateway
  */
-import type { ProviderInstanceId, ServerProviderModel } from "@t3tools/contracts";
+import type {
+  ProviderInstanceId,
+  ProviderOptionDescriptor,
+  ServerProviderModel,
+} from "@t3tools/contracts";
 import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import { createModelCapabilities } from "@t3tools/shared/model";
@@ -49,31 +53,59 @@ const CODEX_REASONING_EFFORTS = new Set([
   "ultra",
 ]);
 
+const CODEX_REASONING_EFFORT_LABELS: Readonly<Record<string, string>> = {
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  max: "Max",
+  ultra: "Ultra",
+};
+
+/** Context windows at or below this threshold enable compact local Codex defaults. */
+export const COMPACT_LOCAL_CONTEXT_WINDOW = 65_536;
+
+/** Concise base instructions for compact local models (<= 64K) so initial turns stay well inside budget. */
+export const CODEX_COMPACT_LOCAL_BASE_INSTRUCTIONS =
+  "You are a concise, precise coding agent running in Codex CLI against a local model. Answer directly and accurately. Only use tools when needed to inspect or edit files or run commands, keep tool outputs brief, and avoid unnecessary preamble.";
+
+const isCompactContextWindow = (contextWindow: number | undefined): boolean =>
+  contextWindow !== undefined && contextWindow <= COMPACT_LOCAL_CONTEXT_WINDOW;
+
 /**
  * Codex's model metadata for each served model. Beyond the served window and the efforts the
  * server reports, entries match what Codex assumes for a model it has no metadata for, minus image
- * input, so requests stay as they were apart from those.
+ * input, so requests stay as they were apart from those. Compact local models (<= 65,536 context)
+ * receive concise base instructions and tighter tool-output truncation to avoid overflowing
+ * small local windows.
  */
 export function codexModelCatalog(server: InferenceGateway.ManagedInferenceServer) {
   return {
-    models: server.models.map((model) => ({
-      slug: model.id,
-      display_name: model.id,
-      ...(model.contextWindow === undefined ? {} : { context_window: model.contextWindow }),
-      supported_reasoning_levels: (model.reasoningEfforts ?? [])
-        .filter((effort) => CODEX_REASONING_EFFORTS.has(effort))
-        .map((effort) => ({ effort, description: effort })),
-      shell_type: "unified_exec",
-      visibility: "list",
-      supported_in_api: true,
-      priority: 0,
-      base_instructions: CODEX_FALLBACK_BASE_INSTRUCTIONS,
-      support_verbosity: false,
-      truncation_policy: { mode: "bytes", limit: 10_000 },
-      supports_parallel_tool_calls: true,
-      experimental_supported_tools: [],
-      input_modalities: ["text"],
-    })),
+    models: server.models.map((model) => {
+      const compact = isCompactContextWindow(model.contextWindow);
+      return {
+        slug: model.id,
+        display_name: model.id,
+        ...(model.contextWindow === undefined ? {} : { context_window: model.contextWindow }),
+        supported_reasoning_levels: (model.reasoningEfforts ?? [])
+          .filter((effort) => CODEX_REASONING_EFFORTS.has(effort))
+          .map((effort) => ({ effort, description: effort })),
+        shell_type: "unified_exec",
+        visibility: "list",
+        supported_in_api: true,
+        priority: 0,
+        base_instructions: compact
+          ? CODEX_COMPACT_LOCAL_BASE_INSTRUCTIONS
+          : CODEX_FALLBACK_BASE_INSTRUCTIONS,
+        support_verbosity: false,
+        truncation_policy: { mode: "bytes", limit: compact ? 4_000 : 10_000 },
+        supports_parallel_tool_calls: true,
+        experimental_supported_tools: [],
+        input_modalities: ["text"],
+      };
+    }),
   };
 }
 
@@ -82,9 +114,11 @@ const codexModelCatalogJson = (server: InferenceGateway.ManagedInferenceServer) 
 
 /**
  * App-server and `exec` take `-c` overrides. Web search is a hosted tool that servers running
- * function tools only reject, and multi-agent spawns agents Workshop does not route. With a model
- * catalog Codex knows each served model's window; without one it has no metadata for local models,
- * so it is told the smallest window the server serves.
+ * function tools only reject, and multi-agent spawns agents Workshop does not route. When a local
+ * server has a compact context window (<= 65,536), disable host MCP servers, browser/computer-use
+ * apps, and cap project docs & auto-compaction so initial turns stay well inside the local window.
+ * With a model catalog Codex knows each served model's window; without one it has no metadata for
+ * local models, so it is told the smallest window the server serves.
  */
 export function codexGatewayLaunch(
   { server, credential }: InferenceGateway.ManagedServerCredential,
@@ -92,6 +126,10 @@ export function codexGatewayLaunch(
 ): CodexGatewayLaunch {
   const provider = codexGatewayProviderId(server.serverId);
   const windows = server.models.flatMap((model) => model.contextWindow ?? []);
+  const minWindow = windows.length === 0 ? undefined : Math.min(...windows);
+  const compactLocal = isCompactContextWindow(minWindow);
+  const autoCompactLimit =
+    minWindow === undefined ? undefined : Math.max(4_096, Math.floor(minWindow * 0.75));
   return {
     args: [
       "-c",
@@ -102,11 +140,28 @@ export function codexGatewayLaunch(
       "features.multi_agent=false",
       "-c",
       'web_search="disabled"',
+      ...(compactLocal
+        ? [
+            "-c",
+            "features.apps=false",
+            "-c",
+            "features.browser_use=false",
+            "-c",
+            "features.computer_use=false",
+            "-c",
+            "mcp_servers={}",
+            "-c",
+            "project_doc_max_bytes=8192",
+            ...(autoCompactLimit === undefined
+              ? []
+              : ["-c", `model_auto_compact_token_limit=${autoCompactLimit}`]),
+          ]
+        : []),
       ...(modelCatalogPath !== undefined
         ? ["-c", `model_catalog_json=${tomlString(modelCatalogPath)}`]
-        : windows.length === 0
+        : minWindow === undefined
           ? []
-          : ["-c", `model_context_window=${Math.min(...windows)}`]),
+          : ["-c", `model_context_window=${minWindow}`]),
     ],
     environment: { [CODEX_GATEWAY_TOKEN_ENV]: credential.token },
   };
@@ -235,6 +290,28 @@ export const makeCodexGatewaySource = Effect.fn("makeCodexGatewaySource")(functi
   } satisfies CodexGatewaySource;
 });
 
+function codexGatewayModelCapabilities(reasoningEfforts: ReadonlyArray<string> | undefined) {
+  const validEfforts = (reasoningEfforts ?? []).filter((effort) =>
+    CODEX_REASONING_EFFORTS.has(effort),
+  );
+  const optionDescriptors: ProviderOptionDescriptor[] = [];
+  if (validEfforts.length > 0) {
+    const defaultEffort = validEfforts.includes("medium") ? "medium" : validEfforts[0]!;
+    optionDescriptors.push({
+      id: "reasoningEffort",
+      label: "Reasoning",
+      type: "select",
+      options: validEfforts.map((effort) => ({
+        id: effort,
+        label: CODEX_REASONING_EFFORT_LABELS[effort] ?? effort,
+        ...(effort === defaultEffort ? { isDefault: true } : {}),
+      })),
+      currentValue: defaultEffort,
+    });
+  }
+  return createModelCapabilities({ optionDescriptors });
+}
+
 /**
  * A managed instance offers only its server's models, since every thread it opens talks to that
  * server; otherwise the status says why the link is not used.
@@ -268,7 +345,7 @@ export function withCodexGatewayStatus<
       subProvider: displayName,
       isCustom: false,
       ...(index === 0 ? { isDefault: true } : {}),
-      capabilities: createModelCapabilities({ optionDescriptors: [] }),
+      capabilities: codexGatewayModelCapabilities(model.reasoningEfforts),
     })),
   };
 }

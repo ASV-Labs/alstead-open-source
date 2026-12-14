@@ -26,6 +26,26 @@ function parseConfigObject(content: string): Record<string, unknown> | undefined
 }
 
 /**
+ * Computes OpenCode's `limit.output` without starving usable input context.
+ *
+ * When a local model server (such as Ollama) does not report `maxOutputTokens`, setting
+ * `limit.output === limit.context` leaves OpenCode with ~0 usable input tokens and causes an
+ * infinite compaction loop. Cap undefined or oversized output limits to at most 8192 tokens and
+ * 1/4 of the context window (floored at 1024, clamped to half of tiny windows).
+ */
+export function openCodeOutputLimit(
+  contextWindow: number,
+  maxOutputTokens: number | undefined,
+): number {
+  const defaultLimit = Math.min(8192, Math.max(1024, Math.floor(contextWindow / 4)));
+  const safeCap = Math.min(defaultLimit, Math.max(1, Math.floor(contextWindow / 2)));
+  if (maxOutputTokens === undefined || maxOutputTokens >= contextWindow) {
+    return safeCap;
+  }
+  return maxOutputTokens;
+}
+
+/**
  * Adds `t3-<serverId>` to the OPENCODE_CONFIG_CONTENT overlay, keeping the user's overlay. OpenCode
  * merges the overlay over its config files; 1.x and 2.x read this `provider` shape.
  */
@@ -67,10 +87,7 @@ export function withOpenCodeGateway(
                   : {
                       limit: {
                         context: model.contextWindow,
-                        output: Math.min(
-                          model.maxOutputTokens ?? model.contextWindow,
-                          model.contextWindow,
-                        ),
+                        output: openCodeOutputLimit(model.contextWindow, model.maxOutputTokens),
                       },
                     }),
               },

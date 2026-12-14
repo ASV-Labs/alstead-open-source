@@ -1406,4 +1406,114 @@ describe("LocalComputeTelemetry benchmark & JEV lane auto-tuner", () => {
         expect(result.costUsd).toBe(0);
       }),
   );
+
+  it.effect(
+    "migrates stale ollama-loopback lane policy references to registered loopback ollama and switches explicit model selection to manual mode (P1-6c)",
+    () =>
+      Effect.gen(function* () {
+        const staleId = InferenceServerId.make("ollama-loopback");
+        const router = yield* TaskModelRouter.make({
+          enabled: true,
+          mode: "auto-jev",
+          useLocalLogprobScorer: false,
+          stakesGuardEnabled: true,
+          laneModels: {
+            quick: { serverId: staleId, modelId: "qwen3:8b" },
+            code: { serverId: staleId, modelId: "qwen3-coder:30b" },
+          },
+          confidenceBumpThreshold: 0.55,
+        });
+        const layer = Layer.effect(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          LocalComputeTelemetry.makeWith({
+            nowIso: () => "2026-12-13T12:00:00.000Z",
+            defaultLoopbackOllamaUrl: null,
+          }),
+        ).pipe(
+          Layer.provide([
+            FetchHttpClient.layer,
+            Layer.succeed(TaskModelRouter.TaskModelRouter, router),
+            Settings.layerTest({
+              inferenceServers: {
+                [ollamaId]: {
+                  baseUrl: "http://127.0.0.1:11434/v1",
+                  apiKey: "",
+                  enabled: true,
+                },
+              },
+            }),
+            Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+              current: Effect.succeed([
+                {
+                  id: ollamaId,
+                  displayName: "Ollama",
+                  baseUrl: "http://127.0.0.1:11434/v1",
+                  enabled: true,
+                  status: "ready",
+                  checkedAt: "2026-12-13T12:00:00.000Z",
+                  engine: "Ollama",
+                  onThisComputer: true,
+                  models: [{ id: "qwen3:8b" }, { id: "qwen3-coder:30b" }],
+                },
+              ]),
+            }),
+            Layer.succeed(InferenceRequests.InferenceRequestLog, {
+              record: () => Effect.void,
+              summarize: () =>
+                Effect.succeed({
+                  window: "24h",
+                  generatedAt: "2026-12-13T12:00:00.000Z",
+                  rows: [],
+                }),
+              latestForThread: () => Effect.succeed(null),
+            }),
+            Layer.succeed(ComputerHardware.ComputerHardware, {
+              read: Effect.succeed({
+                totalMemoryBytes: 64 * GIB,
+                unifiedMemory: true,
+                gpus: [],
+              }),
+            }),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: () =>
+                Effect.succeed({
+                  code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                  signal: null,
+                  timedOut: false,
+                  stdout: "",
+                  stderr: "",
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                }),
+            }),
+          ]),
+        );
+
+        const { snapshot, switched } = yield* Effect.gen(function* () {
+          const telemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
+          const snapshot = yield* telemetry.getSnapshot();
+          const switched = yield* telemetry.switchLocalModel({
+            serverId: ollamaId,
+            modelId: "qwen3-coder:30b",
+          });
+          return { snapshot, switched };
+        }).pipe(Effect.provide(layer));
+
+        // Stale "ollama-loopback" refs migrated to registered "ollama"
+        expect(snapshot.policy.laneModels.quick).toEqual({
+          serverId: ollamaId,
+          modelId: "qwen3:8b",
+        });
+        expect(snapshot.policy.laneModels.code).toEqual({
+          serverId: ollamaId,
+          modelId: "qwen3-coder:30b",
+        });
+        // Explicit 1-click model switch without a lane switches mode to manual so Auto-JEV does not override it
+        expect(switched.activeModel.modelId).toBe("qwen3-coder:30b");
+        expect(switched.policy.mode).toBe("manual");
+      }),
+  );
 });

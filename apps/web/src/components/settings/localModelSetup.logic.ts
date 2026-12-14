@@ -57,11 +57,16 @@ export function localModelAgents(
 ): ReadonlyArray<LocalModelAgent> {
   return LOCAL_MODEL_AGENTS.map((agent) => {
     const instances = providers.filter((provider) => provider.driver === agent.driver);
-    const unavailableReason = instances.some((provider) => provider.enabled && provider.installed)
+    const hasEnabledInstalled = instances.some(
+      (provider) => provider.enabled && provider.installed,
+    );
+    const hasEnabledMissing = instances.some((provider) => provider.enabled && !provider.installed);
+    const hasDisabled = instances.some((provider) => !provider.enabled);
+    const unavailableReason = hasEnabledInstalled
       ? server.apiProtocols?.includes(agent.protocol) === true
         ? undefined
         : `The server did not answer the ${PROTOCOL_LABELS[agent.protocol]} API ${agent.label} needs.`
-      : instances.some((provider) => provider.installed)
+      : instances.some((provider) => provider.installed) || (hasDisabled && !hasEnabledMissing)
         ? `${agent.label} is turned off on ${computerLabel}.`
         : `${agent.label} is not installed on ${computerLabel}.`;
     return {
@@ -332,7 +337,8 @@ export function planLocalModelSetup(input: {
         instanceId,
         modelSlug,
         mutation:
-          instance.enabled === false
+          instance.enabled === false ||
+          (instance.driver === "opencode" && instance.enabled !== true)
             ? { operation: "upsert", instanceId, instance: { ...instance, enabled: true } }
             : null,
       },
@@ -348,6 +354,7 @@ export function planLocalModelSetup(input: {
     driver: input.agent.driver,
     displayName: `${input.agent.label} · ${serverName}`,
     inferenceServerId: serverId,
+    enabled: true,
   };
   return {
     serverId,

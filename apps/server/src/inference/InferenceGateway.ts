@@ -478,17 +478,261 @@ function coalesceResponsesDeveloperMessages(
   };
 }
 
+const CORE_LOCAL_RESPONSES_TOOL_PATTERN =
+  /^(shell|exec|exec_command|write_stdin|apply_patch|update_plan|read_file|write_file|edit_file|list_dir|grep|glob|find|bash)$/i;
+
+const RESPONSES_TRUNCATION_SUFFIX = "\n\n[Truncated to fit local model context window]";
+
+/**
+ * Ensures an OpenAI Responses API payload fits inside a local server's `servedContextWindow`
+ * (e.g. Ollama's 32,768 window). Returns `undefined` when the payload already fits within the
+ * 75% input budget so normal requests pass through untouched.
+ *
+ * When Codex CLI or another client attaches huge host MCP tool schemas or oversized instructions
+ * (e.g. >300k tokens on a trivial prompt), trims in priority order:
+ * 1. Prune bloated non-core tools (preserving core coding tools within budget)
+ * 2. Cap oversized `instructions`
+ * 3. Trim oldest `input` history items while preserving the latest prompt
+ */
+export function fitResponsesBodyToContextWindow(
+  body: Record<string, unknown>,
+  contextWindow: number,
+): Record<string, unknown> | undefined {
+  if (!Number.isFinite(contextWindow) || contextWindow <= 0) return undefined;
+  const inputBudgetTokens = Math.max(2_048, Math.floor(contextWindow * 0.75));
+  const inputBudgetChars = inputBudgetTokens * 4;
+  if (JSON.stringify(body).length <= inputBudgetChars) return undefined;
+
+  let next: Record<string, unknown> = { ...body };
+
+  // 1. Prune oversized `tools` array (most common cause of >100k-token local Codex overflow).
+  if (Array.isArray(next.tools) && next.tools.length > 0) {
+    const toolsBudgetChars = Math.floor(inputBudgetChars * 0.3);
+    const toolsJsonLen = JSON.stringify(next.tools).length;
+    if (toolsJsonLen > toolsBudgetChars) {
+      const toolNameOf = (tool: unknown): string =>
+        isRecord(tool) && typeof tool.name === "string" ? tool.name : "";
+      const coreTools = next.tools.filter((tool) =>
+        CORE_LOCAL_RESPONSES_TOOL_PATTERN.test(toolNameOf(tool)),
+      );
+      const compactTool = (tool: unknown): unknown => {
+        if (!isRecord(tool)) return tool;
+        const description =
+          typeof tool.description === "string" && tool.description.length > 200
+            ? `${tool.description.slice(0, 197)}...`
+            : tool.description;
+        return description === tool.description ? tool : { ...tool, description };
+      };
+      const keptTools: unknown[] = [];
+      let keptChars = 2; // "[]"
+      for (const tool of coreTools) {
+        const candidate = compactTool(tool);
+        const size = JSON.stringify(candidate).length + 1;
+        if (keptChars + size <= toolsBudgetChars) {
+          keptTools.push(candidate);
+          keptChars += size;
+        }
+      }
+      next = { ...next, tools: keptTools };
+    }
+  }
+
+  // 2. Cap oversized `instructions` if the body is still over budget.
+  if (
+    JSON.stringify(next).length > inputBudgetChars &&
+    typeof next.instructions === "string" &&
+    next.instructions.length > Math.floor(inputBudgetChars * 0.25)
+  ) {
+    const instructionsBudgetChars = Math.max(1_024, Math.floor(inputBudgetChars * 0.25));
+    const keep = Math.max(256, instructionsBudgetChars - RESPONSES_TRUNCATION_SUFFIX.length);
+    next = {
+      ...next,
+      instructions: `${next.instructions.slice(0, keep)}${RESPONSES_TRUNCATION_SUFFIX}`,
+    };
+  }
+
+  // 3. If still over budget and `input` has multiple items, keep the latest item + newest fitting history.
+  if (
+    JSON.stringify(next).length > inputBudgetChars &&
+    Array.isArray(next.input) &&
+    next.input.length > 1
+  ) {
+    const baseWithoutInput = JSON.stringify({ ...next, input: [] }).length;
+    const remainingChars = Math.max(2_048, inputBudgetChars - baseWithoutInput);
+    const kept: unknown[] = [];
+    let usedChars = 0;
+    for (let index = next.input.length - 1; index >= 0; index -= 1) {
+      const item = next.input[index]!;
+      const itemLen = JSON.stringify(item).length + 1;
+      if (kept.length === 0 || usedChars + itemLen <= remainingChars) {
+        kept.unshift(item);
+        usedChars += itemLen;
+      } else {
+        break;
+      }
+    }
+    next = { ...next, input: kept };
+  }
+
+  return next;
+}
+
+/**
+ * Fits an OpenAI `/v1/chat/completions` request body inside a local model's context window.
+ *
+ * Clients such as OpenCode can send >60k tokens of system prompts, tool schemas, and prior turns
+ * to a 32k-context local Ollama model. Trims in priority order only when the body exceeds the
+ * conservative input budget:
+ * 1. Prune bloated non-core `tools` (preserving core coding tools within budget)
+ * 2. Cap oversized `system`/`developer` message content
+ * 3. Trim oldest non-system `messages` (preserving system messages + the latest message, truncating
+ *    oversized individual message strings if needed)
+ */
+export function fitChatCompletionsBodyToContextWindow(
+  body: Record<string, unknown>,
+  contextWindow: number,
+): Record<string, unknown> | undefined {
+  if (!Number.isFinite(contextWindow) || contextWindow <= 0) return undefined;
+  // Code/JSON tool schemas tokenize densely (~3 chars/token); target 65% of context for input.
+  const inputBudgetTokens = Math.max(2_048, Math.floor(contextWindow * 0.65));
+  const inputBudgetChars = inputBudgetTokens * 3;
+  if (JSON.stringify(body).length <= inputBudgetChars) return undefined;
+
+  let next: Record<string, unknown> = { ...body };
+
+  // 1. Prune oversized `tools` array (OpenAI chat-completions uses `{ type: "function", function: { name, description, parameters } }`).
+  if (Array.isArray(next.tools) && next.tools.length > 0) {
+    const toolsBudgetChars = Math.floor(inputBudgetChars * 0.25);
+    const toolsJsonLen = JSON.stringify(next.tools).length;
+    if (toolsJsonLen > toolsBudgetChars) {
+      const toolNameOf = (tool: unknown): string => {
+        if (!isRecord(tool)) return "";
+        if (typeof tool.name === "string") return tool.name;
+        if (isRecord(tool.function) && typeof tool.function.name === "string") {
+          return tool.function.name;
+        }
+        return "";
+      };
+      const coreTools = next.tools.filter((tool) =>
+        CORE_LOCAL_RESPONSES_TOOL_PATTERN.test(toolNameOf(tool)),
+      );
+      const compactTool = (tool: unknown): unknown => {
+        if (!isRecord(tool)) return tool;
+        if (isRecord(tool.function) && typeof tool.function.description === "string") {
+          const desc =
+            tool.function.description.length > 200
+              ? `${tool.function.description.slice(0, 197)}...`
+              : tool.function.description;
+          return desc === tool.function.description
+            ? tool
+            : { ...tool, function: { ...tool.function, description: desc } };
+        }
+        if (typeof tool.description === "string" && tool.description.length > 200) {
+          return { ...tool, description: `${tool.description.slice(0, 197)}...` };
+        }
+        return tool;
+      };
+      const keptTools: unknown[] = [];
+      let keptChars = 2; // "[]"
+      for (const tool of coreTools) {
+        const candidate = compactTool(tool);
+        const size = JSON.stringify(candidate).length + 1;
+        if (keptChars + size <= toolsBudgetChars) {
+          keptTools.push(candidate);
+          keptChars += size;
+        }
+      }
+      next = { ...next, tools: keptTools };
+    }
+  }
+
+  const truncateContent = (content: unknown, maxChars: number): unknown => {
+    if (typeof content === "string" && content.length > maxChars) {
+      const keep = Math.max(256, maxChars - RESPONSES_TRUNCATION_SUFFIX.length);
+      return `${content.slice(0, keep)}${RESPONSES_TRUNCATION_SUFFIX}`;
+    }
+    if (Array.isArray(content)) {
+      const textParts = content
+        .map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
+        .filter((text) => text.length > 0)
+        .join("\n");
+      if (textParts.length > maxChars) {
+        const keep = Math.max(256, maxChars - RESPONSES_TRUNCATION_SUFFIX.length);
+        return `${textParts.slice(0, keep)}${RESPONSES_TRUNCATION_SUFFIX}`;
+      }
+    }
+    return content;
+  };
+
+  // 2. Cap oversized system/developer messages if still over budget.
+  if (JSON.stringify(next).length > inputBudgetChars && Array.isArray(next.messages)) {
+    const systemBudgetChars = Math.max(1_024, Math.floor(inputBudgetChars * 0.25));
+    next = {
+      ...next,
+      messages: next.messages.map((msg) => {
+        if (!isRecord(msg)) return msg;
+        if (msg.role === "system" || msg.role === "developer") {
+          const trimmed = truncateContent(msg.content, systemBudgetChars);
+          return trimmed === msg.content ? msg : { ...msg, content: trimmed };
+        }
+        return msg;
+      }),
+    };
+  }
+
+  // 3. Trim oldest non-system messages while keeping system messages + newest fitting turns.
+  if (JSON.stringify(next).length > inputBudgetChars && Array.isArray(next.messages)) {
+    const systemMsgs: unknown[] = [];
+    const nonSystemMsgs: unknown[] = [];
+    for (const msg of next.messages) {
+      if (isRecord(msg) && (msg.role === "system" || msg.role === "developer")) {
+        systemMsgs.push(msg);
+      } else {
+        nonSystemMsgs.push(msg);
+      }
+    }
+    const baseWithoutNonSystem = JSON.stringify({ ...next, messages: systemMsgs }).length;
+    const remainingChars = Math.max(2_048, inputBudgetChars - baseWithoutNonSystem);
+    const kept: unknown[] = [];
+    let usedChars = 0;
+    for (let index = nonSystemMsgs.length - 1; index >= 0; index -= 1) {
+      let item = nonSystemMsgs[index]!;
+      let itemLen = JSON.stringify(item).length + 1;
+      if (kept.length === 0 && itemLen > remainingChars && isRecord(item)) {
+        const maxItemChars = Math.max(1_024, remainingChars - 256);
+        item = { ...item, content: truncateContent(item.content, maxItemChars) };
+        itemLen = JSON.stringify(item).length + 1;
+      }
+      if (kept.length === 0 || usedChars + itemLen <= remainingChars) {
+        kept.unshift(item);
+        usedChars += itemLen;
+      } else {
+        break;
+      }
+    }
+    next = { ...next, messages: [...systemMsgs, ...kept] };
+  }
+
+  return next;
+}
+
 function encodePreparedBody(
   protocol: InferenceApiProtocol,
   parsed: Record<string, unknown>,
   raw: Uint8Array | undefined,
   promptEstimate: number,
+  responsesContextWindow?: number,
 ) {
   const model =
     typeof parsed.model === "string" && parsed.model.trim() !== ""
       ? parsed.model.trim()
       : "unknown";
   const streaming = parsed.stream === true;
+  const maxOutputTokens = Math.max(
+    tokenCount(parsed.max_tokens),
+    tokenCount(parsed.max_completion_tokens),
+    tokenCount(parsed.max_output_tokens),
+  );
   const shape = {
     model,
     streaming,
@@ -498,13 +742,7 @@ function encodePreparedBody(
       protocol === "responses" && typeof parsed.previous_response_id === "string"
         ? parsed.previous_response_id
         : undefined,
-    contextTokens:
-      promptEstimate +
-      Math.max(
-        tokenCount(parsed.max_tokens),
-        tokenCount(parsed.max_completion_tokens),
-        tokenCount(parsed.max_output_tokens),
-      ),
+    contextTokens: promptEstimate + maxOutputTokens,
     namespaces: undefined,
   };
   if (protocol === "responses") {
@@ -513,25 +751,70 @@ function encodePreparedBody(
     const flat = flattenNamespaceTools(parsed);
     const baseBody = flat?.body ?? parsed;
     const coalesced = coalesceResponsesDeveloperMessages(baseBody);
-    if (flat !== undefined || coalesced !== undefined) {
-      const nextBody = coalesced ?? baseBody;
+    const candidateBody = coalesced ?? baseBody;
+    const fitted =
+      responsesContextWindow !== undefined
+        ? fitResponsesBodyToContextWindow(candidateBody, responsesContextWindow)
+        : undefined;
+    if (flat !== undefined || coalesced !== undefined || fitted !== undefined) {
+      const nextBody = fitted ?? candidateBody;
       const body = new TextEncoder().encode(JSON.stringify(nextBody));
-      return { ...shape, body, namespaces: flat?.names };
+      return {
+        ...shape,
+        ...(fitted === undefined
+          ? {}
+          : {
+              staticPrefix: inferenceStaticPrefix(protocol, nextBody),
+              contextTokens: Math.ceil(body.length / 4) + maxOutputTokens,
+            }),
+        body,
+        namespaces: flat?.names,
+      };
     }
   }
-  const options = parsed.stream_options;
+  let workingParsed = parsed;
+  let chatFitted = false;
+  if (protocol === "chat-completions" && responsesContextWindow !== undefined) {
+    const fitted = fitChatCompletionsBodyToContextWindow(parsed, responsesContextWindow);
+    if (fitted !== undefined) {
+      workingParsed = fitted;
+      chatFitted = true;
+    }
+  }
+  const options = workingParsed.stream_options;
   if (
     streaming &&
     (protocol === "chat-completions" || protocol === "completions") &&
     (options === undefined || (isRecord(options) && options.include_usage === undefined))
   ) {
-    const body = {
-      ...parsed,
+    const nextBody = {
+      ...workingParsed,
       stream_options: { ...(isRecord(options) ? options : {}), include_usage: true },
     };
-    return { ...shape, body: new TextEncoder().encode(JSON.stringify(body)) };
+    const encoded = new TextEncoder().encode(JSON.stringify(nextBody));
+    return {
+      ...shape,
+      ...(chatFitted
+        ? {
+            parsed: workingParsed,
+            staticPrefix: inferenceStaticPrefix(protocol, workingParsed),
+            contextTokens: Math.ceil(encoded.length / 4) + maxOutputTokens,
+          }
+        : {}),
+      body: encoded,
+    };
   }
-  return { ...shape, body: raw ?? new TextEncoder().encode(JSON.stringify(parsed)) };
+  if (chatFitted) {
+    const encoded = new TextEncoder().encode(JSON.stringify(workingParsed));
+    return {
+      ...shape,
+      parsed: workingParsed,
+      staticPrefix: inferenceStaticPrefix(protocol, workingParsed),
+      contextTokens: Math.ceil(encoded.length / 4) + maxOutputTokens,
+      body: encoded,
+    };
+  }
+  return { ...shape, body: raw ?? new TextEncoder().encode(JSON.stringify(workingParsed)) };
 }
 
 /** Model and stream flag for accounting, plus the body to send: OpenAI streams ask for usage. */
@@ -903,6 +1186,32 @@ const make = Effect.gen(function* () {
             }
           }
         }
+      }
+    }
+
+    if (
+      (protocol === "responses" || protocol === "chat-completions") &&
+      prepared.parsed !== undefined &&
+      Option.isSome(serverRegistryOption)
+    ) {
+      const snapshots = yield* serverRegistryOption.value.current;
+      const targetSnapshot = snapshots.find((s) => s.id === effectiveServerId);
+      const targetModel = targetSnapshot?.models.find(
+        (m) => prepared.model === m.id || prepared.model.endsWith(`/${m.id}`),
+      );
+      const servedContextWindow = targetModel?.servedContextWindow;
+      const fitThresholdChars =
+        protocol === "chat-completions"
+          ? Math.max(2_048, Math.floor((servedContextWindow ?? 0) * 0.65)) * 3
+          : Math.max(2_048, Math.floor((servedContextWindow ?? 0) * 0.75)) * 4;
+      if (servedContextWindow !== undefined && prepared.body.length > fitThresholdChars) {
+        prepared = encodePreparedBody(
+          protocol,
+          prepared.parsed,
+          undefined,
+          Math.ceil(prepared.body.length / 4),
+          servedContextWindow,
+        );
       }
     }
 

@@ -103,6 +103,59 @@ describe("TaskModelRouter — Stage 1 Heuristic & Stakes Guard", () => {
     expect(qa.selectedModel).toBe("qwen3:8b");
   });
 
+  it("routes short non-code reply/echo directives to the quick lane instead of escalating to code (P1-6c)", async () => {
+    const prompts = [
+      "Reply with the exact word LOCAL_QUICK_OK and nothing else.",
+      "Respond with OK only.",
+      "Echo PING and nothing else.",
+      "Say just the word READY.",
+    ];
+    for (const prompt of prompts) {
+      const receipt = await TaskModelRouter.routeTaskWithJev(
+        { prompt },
+        { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+      );
+      expect(receipt.decidedLane, prompt).toBe("quick");
+      expect(receipt.selectedModel, prompt).toBe("qwen3:8b");
+      expect(receipt.stakesTriggered, prompt).toBe(false);
+    }
+
+    // Coding requests that also end in "only" still route to code, not quick.
+    const codingOnly = await TaskModelRouter.routeTaskWithJev(
+      { prompt: "Write a TypeScript function to sum numbers and return the code only." },
+      { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+    );
+    expect(codingOnly.decidedLane).toBe("code");
+  });
+
+  it("resolves and migrates stale ollama-loopback lane references to registered loopback ollama (P1-6c)", async () => {
+    const staleId = InferenceServerId.make("ollama-loopback");
+    const stalePolicy: TaskRoutingPolicy = {
+      ...DEFAULT_TASK_ROUTING_POLICY,
+      laneModels: {
+        quick: { serverId: staleId, modelId: "qwen3:8b" },
+        code: { serverId: staleId, modelId: "qwen3-coder:30b" },
+      },
+    };
+
+    const migrated = TaskModelRouter.migrateStaleLoopbackOllamaPolicy(stalePolicy, localServers);
+    expect(migrated.changed).toBe(true);
+    expect(migrated.policy.laneModels.quick).toEqual({ serverId: ollamaId, modelId: "qwen3:8b" });
+    expect(migrated.policy.laneModels.code).toEqual({
+      serverId: ollamaId,
+      modelId: "qwen3-coder:30b",
+    });
+
+    const receipt = await TaskModelRouter.routeTaskWithJev(
+      { prompt: "Reply with the exact word LOCAL_QUICK_OK and nothing else." },
+      { policy: stalePolicy, servers: localServers },
+    );
+    expect(receipt.decidedLane).toBe("quick");
+    expect(receipt.selectedServerId).toBe(ollamaId);
+    expect(receipt.selectedEndpoint).toBe("http://127.0.0.1:11434/v1");
+    expect(receipt.selectedModel).toBe("qwen3:8b");
+  });
+
   it("routes coding, debugging, and refactoring tasks to the code lane with specialist coder model", async () => {
     const receipt = await TaskModelRouter.routeTaskWithJev(
       { prompt: "Debug this TypeScript function and refactor the diff to fix the bug" },

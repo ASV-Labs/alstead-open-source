@@ -2069,4 +2069,198 @@ describe("InferenceGateway Auto-JEV live task-aware switching", () => {
         yield* settledOnce();
       }),
   );
+
+  it("trims oversized Codex /v1/responses payloads (~389k tokens) to fit a 32,768 local context window while preserving core tools and the user prompt (P1-6b)", () => {
+    // Small payloads that already fit are untouched.
+    const smallBody = {
+      model: "qwen3.5:9b",
+      instructions: "Be concise.",
+      tools: [{ type: "function", name: "exec_command", description: "Run shell" }],
+      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Hi" }] }],
+    };
+    expect(InferenceGateway.fitResponsesBodyToContextWindow(smallBody, 32_768)).toBeUndefined();
+
+    // Simulate a 389,506-token (~1.55 MB) Codex request with 120 bloated MCP tools + huge instructions.
+    const bloatedTools = [
+      {
+        type: "function",
+        name: "exec_command",
+        description: "Run a shell command in the workspace.",
+        parameters: { type: "object", properties: { cmd: { type: "string" } } },
+      },
+      {
+        type: "function",
+        name: "apply_patch",
+        description: "Apply a patch to workspace files.",
+        parameters: { type: "object", properties: { patch: { type: "string" } } },
+      },
+      ...Array.from({ length: 120 }, (_, idx) => ({
+        type: "function",
+        name: `host_mcp_connector__tool_${idx}`,
+        description: `Connector schema ${idx}: ${"x".repeat(12_000)}`,
+        parameters: { type: "object", properties: { payload: { type: "string" } } },
+      })),
+    ];
+    const oversizedBody = {
+      model: "qwen3.5:9b",
+      instructions: "System instructions. ".repeat(3_000),
+      tools: bloatedTools,
+      input: [
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Reply with LOCAL_OK." }],
+        },
+      ],
+    };
+    const originalTokens = Math.ceil(JSON.stringify(oversizedBody).length / 4);
+    expect(originalTokens).toBeGreaterThan(350_000);
+
+    const fitted = InferenceGateway.fitResponsesBodyToContextWindow(oversizedBody, 32_768);
+    expect(fitted).toBeDefined();
+    const fittedTokens = Math.ceil(JSON.stringify(fitted).length / 4);
+    expect(fittedTokens).toBeLessThan(24_576);
+    expect(fittedTokens).toBeLessThan(32_768);
+    expect(fitted?.input).toEqual(oversizedBody.input);
+    const keptToolNames = ((fitted?.tools as Array<{ name: string }>) ?? []).map((t) => t.name);
+    expect(keptToolNames).toContain("exec_command");
+    expect(keptToolNames).toContain("apply_patch");
+    expect(keptToolNames.some((name) => name.startsWith("host_mcp_connector__"))).toBe(false);
+  });
+
+  it.effect(
+    "live /v1/responses gateway route trims oversized Codex payloads to fit the local server's 32,768 servedContextWindow (P1-6b)",
+    () =>
+      Effect.gen(function* () {
+        const { send, seen } = yield* makeAutoJevHarness({
+          policy: { enabled: true, mode: "manual" },
+          snapshots: [
+            snapshotOf(rtx, {
+              engine: "Ollama",
+              models: [{ id: QUICK_MODEL, servedContextWindow: 32_768 }],
+            }),
+          ],
+        });
+
+        const response = yield* send(
+          {
+            model: QUICK_MODEL,
+            stream: true,
+            instructions: "Verbose base instructions. ".repeat(2_000),
+            tools: [
+              { type: "function", name: "exec_command", description: "Run shell" },
+              ...Array.from({ length: 80 }, (_, idx) => ({
+                type: "function",
+                name: `mcp_host__tool_${idx}`,
+                description: "z".repeat(4_000),
+              })),
+            ],
+            input: [
+              {
+                type: "message",
+                role: "user",
+                content: [{ type: "input_text", text: "Reply with LOCAL_QUICK_OK." }],
+              },
+            ],
+          },
+          "responses",
+        );
+
+        expect(response.status).toBe(200);
+        const upstream = yield* Queue.take(seen);
+        const forwardedJson = JSON.stringify(upstream.body);
+        expect(Math.ceil(forwardedJson.length / 4)).toBeLessThan(24_576);
+        const forwarded = upstream.body as {
+          tools?: Array<{ name: string }>;
+          input?: Array<{ role?: string }>;
+        };
+        expect(forwarded.tools?.map((t) => t.name)).toEqual(["exec_command"]);
+        expect(forwarded.input).toHaveLength(1);
+      }),
+  );
+
+  it.effect(
+    "trims oversized /v1/chat/completions OpenCode payloads to fit a 32k served context window",
+    () =>
+      Effect.gen(function* () {
+        const directFitted = InferenceGateway.fitChatCompletionsBodyToContextWindow(
+          {
+            model: QUICK_MODEL,
+            messages: [
+              { role: "system", content: "System instruction. ".repeat(3_000) },
+              { role: "user", content: "old turn ".repeat(3_000) },
+              { role: "user", content: "Reply with the exact word LOCAL_QUICK_OK." },
+            ],
+            tools: [
+              {
+                type: "function",
+                function: { name: "read_file", description: "Read a file", parameters: {} },
+              },
+              ...Array.from({ length: 60 }, (_, idx) => ({
+                type: "function",
+                function: {
+                  name: `mcp_extra__tool_${idx}`,
+                  description: "x".repeat(3_500),
+                  parameters: {},
+                },
+              })),
+            ],
+          },
+          32_768,
+        );
+        expect(directFitted).toBeDefined();
+        expect(JSON.stringify(directFitted).length).toBeLessThanOrEqual(
+          Math.floor(32_768 * 0.65) * 3,
+        );
+
+        const { send, seen } = yield* makeAutoJevHarness({
+          policy: { enabled: true, mode: "manual" },
+          snapshots: [
+            snapshotOf(rtx, {
+              engine: "Ollama",
+              models: [{ id: QUICK_MODEL, servedContextWindow: 32_768 }],
+            }),
+          ],
+        });
+
+        const response = yield* send(
+          {
+            model: QUICK_MODEL,
+            stream: true,
+            messages: [
+              { role: "system", content: "Verbose OpenCode system prompt. ".repeat(3_000) },
+              { role: "user", content: "Reply with the exact word LOCAL_QUICK_OK." },
+            ],
+            tools: [
+              {
+                type: "function",
+                function: { name: "read_file", description: "Read a file", parameters: {} },
+              },
+              ...Array.from({ length: 60 }, (_, idx) => ({
+                type: "function",
+                function: {
+                  name: `mcp_extra__tool_${idx}`,
+                  description: "y".repeat(3_500),
+                  parameters: {},
+                },
+              })),
+            ],
+          },
+          "chat/completions",
+        );
+
+        expect(response.status).toBe(200);
+        const upstream = yield* Queue.take(seen);
+        const forwardedJson = JSON.stringify(upstream.body);
+        expect(forwardedJson.length).toBeLessThanOrEqual(Math.floor(32_768 * 0.65) * 3 + 128);
+        const forwarded = upstream.body as {
+          tools?: Array<{ function?: { name?: string } }>;
+          messages?: Array<{ role?: string; content?: string }>;
+          stream_options?: { include_usage?: boolean };
+        };
+        expect(forwarded.tools?.map((t) => t.function?.name)).toEqual(["read_file"]);
+        expect(forwarded.stream_options?.include_usage).toBe(true);
+        expect(forwarded.messages?.at(-1)?.content).toContain("LOCAL_QUICK_OK");
+      }),
+  );
 });

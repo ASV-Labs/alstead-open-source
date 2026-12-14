@@ -197,6 +197,7 @@ export function readOllamaShow(show: unknown): {
   readonly trainedContextWindow?: number;
   readonly kvCacheBytesPerToken?: number;
   readonly kvCacheWindowBytes?: number;
+  readonly reasoningEfforts?: ReadonlyArray<string>;
   /** Whether `capabilities` lists "vision"; absent when Ollama does not list capabilities. */
   readonly vision?: boolean;
 } {
@@ -204,6 +205,9 @@ export function readOllamaShow(show: unknown): {
   const vision = Array.isArray(show.capabilities)
     ? show.capabilities.includes("vision")
     : undefined;
+  const thinking = Array.isArray(show.capabilities)
+    ? show.capabilities.includes("thinking")
+    : false;
   const info = isRecord(show.model_info) ? show.model_info : {};
   const architecture = info["general.architecture"];
   const field = (key: string) =>
@@ -220,6 +224,7 @@ export function readOllamaShow(show: unknown): {
     ...(trained === undefined ? {} : { trainedContextWindow: trained }),
     ...(kv === undefined ? {} : { kvCacheBytesPerToken: kv.perToken }),
     ...(kv === undefined || kv.windowBytes === 0 ? {} : { kvCacheWindowBytes: kv.windowBytes }),
+    ...(thinking ? { reasoningEfforts: ["low", "medium", "high"] } : {}),
     ...(vision === undefined ? {} : { vision }),
   };
 }
@@ -332,6 +337,8 @@ const ENGINE_BY_OWNER: Readonly<Record<string, string>> = {
   vllm: "vLLM",
   llamacpp: "llama.cpp",
   organization_owner: "LM Studio",
+  mlx: "MLX",
+  "mlx-lm": "MLX",
 };
 
 /** llama.cpp's /props: the one loaded model, with or without a vision projector. */
@@ -682,9 +689,10 @@ export function readModelList(
 ): { readonly models: ReadonlyArray<InferenceServerModel>; readonly engine?: string } | undefined {
   const list = decodeModelList(body);
   if (list._tag === "None") return undefined;
-  const owner = list.value.data.find(isRecord)?.owned_by;
+  const rawOwner = list.value.data.find(isRecord)?.owned_by;
+  const owner = typeof rawOwner === "string" ? rawOwner.trim().toLowerCase() : undefined;
   const engine =
-    typeof owner === "string" && Object.hasOwn(ENGINE_BY_OWNER, owner)
+    owner !== undefined && Object.hasOwn(ENGINE_BY_OWNER, owner)
       ? ENGINE_BY_OWNER[owner]
       : undefined;
   const models = list.value.data.flatMap((raw) => {

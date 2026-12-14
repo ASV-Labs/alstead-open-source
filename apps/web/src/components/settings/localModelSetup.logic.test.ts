@@ -59,6 +59,29 @@ describe("localModelAgents", () => {
       "Pi is not installed on rtx.",
     );
   });
+
+  it("distinguishes disabled unprobed OpenCode from not-installed OpenCode (P1-6a)", () => {
+    const disabledUnprobed = localModelAgents(
+      found,
+      [
+        // OpenCode skips CLI probing when disabled in settings, so `installed` reports false.
+        { driver: opencode, installed: false, enabled: false },
+      ],
+      "Mac Studio",
+    );
+    expect(disabledUnprobed.find((a) => a.driver === opencode)?.unavailableReason).toBe(
+      "OpenCode is turned off on Mac Studio.",
+    );
+
+    const enabledMissing = localModelAgents(
+      found,
+      [{ driver: opencode, installed: false, enabled: true }],
+      "Mac Studio",
+    );
+    expect(enabledMissing.find((a) => a.driver === opencode)?.unavailableReason).toBe(
+      "OpenCode is not installed on Mac Studio.",
+    );
+  });
 });
 
 describe("localModelDefaultOffer", () => {
@@ -113,7 +136,12 @@ describe("planLocalModelSetup", () => {
       providerInstanceMutation: {
         operation: "create",
         instanceId,
-        instance: { driver: pi, displayName: "Pi · Ollama", inferenceServerId: ollama },
+        instance: {
+          driver: pi,
+          displayName: "Pi · Ollama",
+          inferenceServerId: ollama,
+          enabled: true,
+        },
       },
     });
     expect(localModelSetupWrite(plan!, false)?.patch).not.toHaveProperty("defaultModelSelection");
@@ -169,6 +197,46 @@ describe("planLocalModelSetup", () => {
         instanceId,
         instance: { driver: pi, inferenceServerId: ollama, enabled: true },
       },
+    });
+  });
+
+  it("creates OpenCode · Ollama with enabled: true and re-enables legacy opencode links without enabled flag (P1-6a)", () => {
+    const createdPlan = planLocalModelSetup({
+      settings: empty,
+      server: found,
+      modelId: "qwen3",
+      agent: { driver: opencode, label: "OpenCode" },
+    });
+    expect(createdPlan).not.toBeNull();
+    expect(localModelSetupWrite(createdPlan!, true)?.providerInstanceMutation).toEqual({
+      operation: "create",
+      instanceId: ProviderInstanceId.make("opencode-ollama"),
+      instance: {
+        driver: opencode,
+        displayName: "OpenCode · Ollama",
+        inferenceServerId: ollama,
+        enabled: true,
+      },
+    });
+
+    const legacyId = ProviderInstanceId.make("opencode-ollama");
+    const legacyPlan = planLocalModelSetup({
+      settings: {
+        inferenceServers: {
+          [ollama]: { baseUrl: found.baseUrl, apiKey: "", enabled: true },
+        },
+        providerInstances: {
+          [legacyId]: { driver: opencode, inferenceServerId: ollama },
+        },
+      },
+      server: { ...found, registeredServerId: ollama },
+      modelId: "qwen3",
+      agent: { driver: opencode, label: "OpenCode" },
+    });
+    expect(localModelSetupWrite(legacyPlan!, false)?.providerInstanceMutation).toEqual({
+      operation: "upsert",
+      instanceId: legacyId,
+      instance: { driver: opencode, inferenceServerId: ollama, enabled: true },
     });
   });
 

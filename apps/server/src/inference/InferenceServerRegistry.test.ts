@@ -1016,4 +1016,49 @@ describe("InferenceServerRegistry — Responses API 400 guard, preflight health 
       }
     }).pipe(Effect.scoped),
   );
+
+  it.effect(
+    "detects owned_by: 'mlx' as MLX engine and exposes default reasoningEfforts for Ollama thinking models (P2)",
+    () =>
+      Effect.gen(function* () {
+        const mlx = yield* stubServer(({ path }) =>
+          path === "/v1/models"
+            ? { json: { data: [{ id: "mlx-community/Qwen3-32B-4bit", owned_by: "mlx" }] } }
+            : undefined,
+        );
+        const { snapshot: mlxSnap } = yield* probeOnce(
+          registered(`http://127.0.0.1:${mlx.port}/v1`),
+        );
+        expect(mlxSnap.engine).toBe("MLX");
+
+        const ollama = yield* stubServer(({ method, path, body }) => {
+          if (path === "/v1/models") {
+            return { json: { data: [{ id: "qwen3.5:9b", owned_by: "library" }] } };
+          }
+          if (path === "/api/tags") {
+            return { json: { models: [{ name: "qwen3.5:9b", digest: "sha256:think" }] } };
+          }
+          if (method === "POST" && path === "/api/show") {
+            const parsed = JSON.parse(body || "{}") as { model?: string };
+            if (parsed.model === "qwen3.5:9b") {
+              return {
+                json: {
+                  capabilities: ["completion", "tools", "thinking"],
+                  parameters: "num_ctx 32768",
+                },
+              };
+            }
+          }
+          return undefined;
+        });
+        const { snapshot: ollamaSnap } = yield* probeOnce(
+          registered(`http://127.0.0.1:${ollama.port}/v1`),
+        );
+        expect(ollamaSnap.models[0]).toMatchObject({
+          id: "qwen3.5:9b",
+          servedContextWindow: 32768,
+          reasoningEfforts: ["low", "medium", "high"],
+        });
+      }).pipe(Effect.scoped),
+  );
 });

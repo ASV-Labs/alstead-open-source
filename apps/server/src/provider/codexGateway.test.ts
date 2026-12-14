@@ -9,6 +9,7 @@ import * as Path from "effect/Path";
 import { expect } from "vite-plus/test";
 
 import {
+  CODEX_COMPACT_LOCAL_BASE_INSTRUCTIONS,
   CODEX_GATEWAY_TOKEN_ENV,
   codexGatewayLaunch,
   codexModelCatalog,
@@ -45,11 +46,32 @@ it("points Codex at the gateway's Responses route with the token only in its env
       "-c",
       'web_search="disabled"',
       "-c",
+      "features.apps=false",
+      "-c",
+      "features.browser_use=false",
+      "-c",
+      "features.computer_use=false",
+      "-c",
+      "mcp_servers={}",
+      "-c",
+      "project_doc_max_bytes=8192",
+      "-c",
+      "model_auto_compact_token_limit=24576",
+      "-c",
       "model_context_window=32768",
     ],
     environment: { [CODEX_GATEWAY_TOKEN_ENV]: "secret" },
   });
   expect(launch.args.join(" ")).not.toContain("secret");
+  // Large-context servers (> 65,536) do not force compact local overrides.
+  const largeOnly = codexGatewayLaunch({
+    server: { ...server, models: [server.models[0]!] },
+    credential,
+  });
+  expect(largeOnly.args).not.toContain("mcp_servers={}");
+  expect(largeOnly.args).not.toContain("features.apps=false");
+  expect(largeOnly.args.slice(-2)).toEqual(["-c", "model_context_window=813056"]);
+
   const unsized = codexGatewayLaunch({
     server: { ...server, models: [{ id: "tiny" }] },
     credential,
@@ -60,7 +82,7 @@ it("points Codex at the gateway's Responses route with the token only in its env
   expect(catalogued.args.some((arg) => arg.startsWith("model_context_window"))).toBe(false);
 });
 
-it("a catalog gives each served model its own window and only the efforts Codex knows", () => {
+it("a catalog gives each served model its own window, compact instructions for <=64K models, and only the efforts Codex knows", () => {
   const [glm, tiny] = codexModelCatalog(server).models;
   expect(glm).toMatchObject({
     slug: "GLM-5.3-Flash",
@@ -70,11 +92,18 @@ it("a catalog gives each served model its own window and only the efforts Codex 
       { effort: "high", description: "high" },
       { effort: "low", description: "low" },
     ],
+    truncation_policy: { mode: "bytes", limit: 10_000 },
     input_modalities: ["text"],
     experimental_supported_tools: [],
   });
-  expect(glm?.base_instructions.length).toBeGreaterThan(0);
-  expect(tiny).toMatchObject({ context_window: 32768, supported_reasoning_levels: [] });
+  expect(glm?.base_instructions.length).toBeGreaterThan(1_000);
+  expect(tiny).toMatchObject({
+    context_window: 32768,
+    supported_reasoning_levels: [],
+    base_instructions: CODEX_COMPACT_LOCAL_BASE_INSTRUCTIONS,
+    truncation_policy: { mode: "bytes", limit: 4_000 },
+  });
+  expect(tiny!.base_instructions.length).toBeLessThan(1_000);
 });
 
 it.effect("a session gets the catalog only from a Codex that reads it, and never fails on it", () =>
@@ -185,6 +214,21 @@ it("a managed status offers the server's models; an unmanaged one says why", () 
     ["GLM-5.3-Flash", true],
     ["tiny", undefined],
   ]);
+  // Reasoning models expose reasoningEffort descriptors so QUICK | THINK | DEEP pills work.
+  expect(managed.models[0]?.capabilities?.optionDescriptors).toEqual([
+    {
+      id: "reasoningEffort",
+      label: "Reasoning",
+      type: "select",
+      currentValue: "max",
+      options: [
+        { id: "max", label: "Max", isDefault: true },
+        { id: "high", label: "High" },
+        { id: "low", label: "Low" },
+      ],
+    },
+  ]);
+  expect(managed.models[1]?.capabilities?.optionDescriptors).toEqual([]);
   expect(
     withCodexGatewayStatus(draft, { managed: false, reason: "No Responses API." }).message,
   ).toBe("Signed in. No Responses API. Codex runs on its own sign-in.");
