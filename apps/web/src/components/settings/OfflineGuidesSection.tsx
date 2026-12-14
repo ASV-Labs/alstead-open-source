@@ -36,7 +36,7 @@ export function renderOfflineGuideText(text: string): ReactNode {
       return (
         <code
           key={`code-${String(index)}`}
-          className="rounded bg-muted px-1 py-px font-mono text-[11px] text-foreground"
+          className="rounded bg-muted px-1 py-px font-mono text-2xs text-foreground"
         >
           {segment.slice(1, -1)}
         </code>

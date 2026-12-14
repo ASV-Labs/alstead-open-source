@@ -203,7 +203,7 @@ private key as the secret; never commit it:
 
 ```sh
 openssl genpkey -algorithm ed25519 -out workshop-runtime-signing.pem
-gh secret set WORKSHOP_RUNTIME_SIGNING_KEY --repo ASV-Labs/alstead-workshop < workshop-runtime-signing.pem
+gh secret set WORKSHOP_RUNTIME_SIGNING_KEY --repo <owner>/<private-release-repo> < workshop-runtime-signing.pem
 openssl pkey -in workshop-runtime-signing.pem -pubout -outform DER | base64   # the public key
 ```
 
@@ -222,7 +222,7 @@ On the VPS, as a user with sudo, for version `<version>`:
 ```sh
 VERSION=<version>
 mkdir -p "/tmp/workshop-runtime-$VERSION" && cd "/tmp/workshop-runtime-$VERSION"
-gh release download "workshop-v$VERSION" --repo ASV-Labs/alstead-workshop \
+gh release download "workshop-v$VERSION" --repo <owner>/<private-release-repo> \
   --pattern "t3-$VERSION-*.tar.gz" --pattern SHA256SUMS --pattern SHA256SUMS.sig
 sha256sum -c SHA256SUMS
 sudo install -d -m 755 "/opt/alstead-workshop-runtime/v$VERSION"

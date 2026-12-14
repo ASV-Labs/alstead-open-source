@@ -930,7 +930,8 @@ describe("CoworkService (RFC-001)", () => {
           expect(resolvedEsc.resolutionAnswer).not.toContain("ProjectAurora");
           expect(resolvedEsc.resolutionAnswer).not.toContain("100.88.12.34");
 
-          // Freeze guest session: blocks query for @alice, blocks write target, allows read target
+          // Freeze guest session: blocks query for @alice, blocks by callerAgentId or stripped sessionId
+          // even when session label does not match ownerHandle, blocks write target, allows read target
           yield* service.freezeGuestSession({ sessionId: guest.sessionId });
           const frozenQueryErr = yield* service
             .query(
@@ -943,6 +944,37 @@ describe("CoworkService (RFC-001)", () => {
             )
             .pipe(Effect.flip);
           expect(frozenQueryErr.code).toBe("access_denied");
+
+          const frozenByAgentIdErr = yield* service
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@unrelated",
+                callerAgentId: guest.agentId,
+                prompt: "How do canary rollouts work?",
+              },
+              {
+                authenticatedCallerId: "mcp-client:other-sess",
+                authenticatedCallerLabel: "@other",
+              },
+            )
+            .pipe(Effect.flip);
+          expect(frozenByAgentIdErr.code).toBe("access_denied");
+
+          const frozenByPrefixedSessionErr = yield* service
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@unrelated",
+                prompt: "How do canary rollouts work?",
+              },
+              {
+                authenticatedCallerId: `mcp-client:${guest.sessionId}`,
+                authenticatedCallerLabel: "@different-display-name",
+              },
+            )
+            .pipe(Effect.flip);
+          expect(frozenByPrefixedSessionErr.code).toBe("access_denied");
 
           const frozenWriteErr = yield* service
             .assertGuestTargetAllowed({ cwd: guestWorktreeAbs, operation: "write" })

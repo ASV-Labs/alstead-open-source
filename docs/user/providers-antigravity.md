@@ -1,10 +1,9 @@
 # Antigravity
 
-> **Not in released builds.** Google's Antigravity terms call using third-party software to
-> access the service a breach that can suspend your Antigravity and Gemini CLI accounts. Until
-> Google offers a supported route, Alstead Workshop's released builds leave Antigravity out, both
-> as a provider and as an ACP Registry entry. A source build opts in with
-> `T3CODE_BUILD_ANTIGRAVITY=1`; use it only if you accept that risk to your Google account.
+> **Disabled by default (opt-in in Settings > Providers).** Antigravity is included in packaged
+> builds so users can enable it at runtime under **Settings > Providers** (or strip it from custom
+> builds with `T3CODE_BUILD_ANTIGRAVITY=0`). Review Google's current Antigravity terms for
+> third-party / ACP harness access before enabling it on your Google account.
 
 Alstead Workshop runs Google's official Antigravity ACP agent on your selected computer.
 It has its own sign-in, separate from the Antigravity IDE or CLI. Google controls

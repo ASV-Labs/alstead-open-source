@@ -1271,24 +1271,55 @@ export function makeCoworkService(
       }
       const authenticatedCallerLabel = trustedContext.authenticatedCallerLabel?.trim() || undefined;
 
-      // Runtime lockout enforcement: deny queries from principals whose guest session on this
-      // project is frozen or revoked (covering both WS cowork.query and MCP ask_coworker_agent).
+      // Runtime lockout enforcement:
+      // 1. If the queried cwd itself resolves to a frozen or revoked guest worktree, deny unconditionally.
+      const targetGuestSession = yield* findGuestSessionForTarget({ cwd });
+      if (targetGuestSession?.status === "frozen") {
+        return yield* new CoworkError({
+          code: "access_denied",
+          message: `Co-Work guest session ${targetGuestSession.sessionId} (${targetGuestSession.branchName}) is frozen on ${policy.projectName}.`,
+        });
+      }
+      if (targetGuestSession?.status === "revoked") {
+        return yield* new CoworkError({
+          code: "access_denied",
+          message: `Co-Work guest session ${targetGuestSession.sessionId} (${targetGuestSession.branchName}) has been revoked on ${policy.projectName}.`,
+        });
+      }
+
+      // 2. Deny queries from any principal, agent ID, session ID, or claimed handle tied to a
+      // frozen or revoked guest session on this project (covering both WS cowork.query and MCP).
       const projectGuestSessions = yield* sql<GuestSessionRow>`
         SELECT * FROM cowork_guest_sessions
         WHERE project_cwd = ${cwd}
         ORDER BY updated_at DESC, created_at DESC
       `.pipe(Effect.mapError((error) => toCoworkError("db_error", error)));
       if (projectGuestSessions.length > 0) {
+        const rawCallerTokens = new Set<string>([authenticatedCallerId]);
+        const strippedCallerId = authenticatedCallerId.replace(
+          /^(?:mcp-client|mcp-thread|session|thread):/i,
+          "",
+        );
+        if (strippedCallerId.length > 0) rawCallerTokens.add(strippedCallerId);
+        if (input.callerAgentId?.trim()) rawCallerTokens.add(input.callerAgentId.trim());
+
         const callerNorms = new Set<string>();
+        for (const token of rawCallerTokens) {
+          callerNorms.add(normalizeHandle(token));
+        }
         if (authenticatedCallerLabel) {
           callerNorms.add(normalizeHandle(authenticatedCallerLabel));
         }
-        callerNorms.add(normalizeHandle(authenticatedCallerId));
+        if (input.callerHandle.trim()) {
+          callerNorms.add(normalizeHandle(input.callerHandle));
+        }
 
         const matchingSessions = projectGuestSessions.filter(
           (row) =>
-            row.session_id === authenticatedCallerId ||
-            callerNorms.has(normalizeHandle(row.owner_handle)),
+            rawCallerTokens.has(row.session_id) ||
+            rawCallerTokens.has(row.agent_id) ||
+            callerNorms.has(normalizeHandle(row.owner_handle)) ||
+            callerNorms.has(normalizeHandle(row.agent_id)),
         );
         const frozenSession = matchingSessions.find((row) => row.status === "frozen");
         if (frozenSession) {

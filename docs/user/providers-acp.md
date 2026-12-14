@@ -5,8 +5,8 @@ Alstead Workshop can run installed ACP commands or coding agents from the offici
 own models, tools, and sign-in, while Workshop provides projects, threads, checkpoints, and task
 delegation.
 
-Released builds hide Google's `antigravity-acp` Registry entry; see
-[Antigravity](./providers-antigravity.md) for why.
+Google's `antigravity-acp` Registry entry is available in packaged builds (disabled by default in
+fresh user settings); see [Antigravity](./providers-antigravity.md) for opt-in details.
 
 Workshop prefers the current ACP v2 preview protocol and uses its richer messages, usage, plans,
 configuration, compaction, and agent-terminal updates when the agent supports them. It also

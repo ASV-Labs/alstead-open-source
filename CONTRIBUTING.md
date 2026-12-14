@@ -1,6 +1,6 @@
 # Contributing to Alstead Workshop
 
-Thank you for your interest in contributing to **Alstead Workshop** (`ASV-Labs/alstead-workshop`). Alstead Workshop is an open-source (MIT), local-first autonomous coding and AI workstation built for privacy, speed, and developer control.
+Thank you for your interest in contributing to **Alstead Workshop** (`ASV-Labs/alstead-open-source`). Alstead Workshop is an open-source (Apache-2.0), local-first autonomous coding and AI workstation built for privacy, speed, and developer control.
 
 ## Prerequisites & Local Setup
 
@@ -84,6 +84,6 @@ Before requesting review, confirm that:
 
 ## License & Upstream Attribution
 
-Alstead Workshop is open source under the **MIT License** (see [LICENSE](./LICENSE)).
+Alstead Workshop is open source under the **Apache License 2.0** (see [LICENSE](./LICENSE) and [NOTICE](./NOTICE)).
 
-Alstead Workshop is derived from **T3 Code**, which is MIT licensed (`Copyright (c) 2026 T3 Tools Inc.`), with full upstream copyright and license attribution preserved in [LICENSE](./LICENSE). Contributions submitted to this repository are licensed under the same MIT License.
+Alstead Workshop is derived from **T3 Code**, which is MIT licensed (`Copyright (c) 2026 T3 Tools Inc.`), with full upstream copyright and license attribution preserved in [LICENSE](./LICENSE) and [NOTICE](./NOTICE). Contributions submitted to this repository are licensed under the Apache License 2.0.

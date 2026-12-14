@@ -1379,13 +1379,11 @@ function ScheduledTaskEditorDialog({
                 >
                   Optional shell command run before scheduled runs (60s limit). Exit 0 to start the
                   agent; non-zero skips with 0 tokens. Runs via host shell (
-                  <code className="rounded bg-muted px-1 py-px font-mono text-[11px]">
-                    bash -lc
-                  </code>{" "}
-                  / <code className="rounded bg-muted px-1 py-px font-mono text-[11px]">sh</code>)
+                  <code className="rounded bg-muted px-1 py-px font-mono text-2xs">bash -lc</code> /{" "}
+                  <code className="rounded bg-muted px-1 py-px font-mono text-2xs">sh</code>)
                   outside thread permission mode and requires the{" "}
                   <strong className="font-medium text-foreground">Use terminals</strong> (
-                  <code className="rounded bg-muted px-1 py-px font-mono text-[11px]">
+                  <code className="rounded bg-muted px-1 py-px font-mono text-2xs">
                     terminal:operate
                   </code>
                   ) scope. User-set only.

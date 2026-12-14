@@ -12,7 +12,7 @@
       --color-thread-canvas: #fcfcfc;
       --color-thread-selected: #ffffff;
       --color-thread-selected-foreground: #27272a;
-      --color-thread-selected-foreground-muted: #71717b;
+      --color-thread-selected-foreground-muted: #4d4d57;
       --color-thread-hover: #fcfcfc;
       --color-row-hover: #f4f4f5;
       --color-composer-panel: rgba(252, 252, 252, 0.88);
@@ -85,7 +85,7 @@
       --color-backdrop: rgba(0, 0, 0, 0.22);
       --color-drawer: #fafafa;
       --color-drawer-foreground: #27272a;
-      --color-drawer-foreground-muted: #71717b;
+      --color-drawer-foreground-muted: #4d4d57;
       --color-drawer-border: #e4e4e7;
       --color-drawer-shadow: rgba(0, 0, 0, 0.12);
       --color-dot-separator: rgba(113, 113, 123, 0.35);
@@ -324,7 +324,7 @@
       --color-thread-canvas: #edf1f5;
       --color-thread-selected: #e2e9f0;
       --color-thread-selected-foreground: #28323d;
-      --color-thread-selected-foreground-muted: #5e6a78;
+      --color-thread-selected-foreground-muted: #414d5a;
       --color-thread-hover: #eef2f7;
       --color-row-hover: #e2e9f0;
       --color-composer-panel: rgba(237, 241, 245, 0.88);
@@ -397,7 +397,7 @@
       --color-backdrop: rgba(0, 0, 0, 0.22);
       --color-drawer: #f2f5f8;
       --color-drawer-foreground: #28323d;
-      --color-drawer-foreground-muted: #616e7c;
+      --color-drawer-foreground-muted: #414d5a;
       --color-drawer-border: #dfe5ec;
       --color-drawer-shadow: rgba(0, 0, 0, 0.12);
       --color-dot-separator: rgba(97, 110, 124, 0.35);
@@ -636,7 +636,7 @@
       --color-thread-canvas: #fdf7fd;
       --color-thread-selected: #f8f8f7;
       --color-thread-selected-foreground: #454554;
-      --color-thread-selected-foreground-muted: #ac1668;
+      --color-thread-selected-foreground-muted: #a20160;
       --color-thread-hover: #f8f8f7;
       --color-row-hover: #eccfe3;
       --color-composer-panel: rgba(253, 247, 253, 0.88);
@@ -709,7 +709,7 @@
       --color-backdrop: rgba(0, 0, 0, 0.22);
       --color-drawer: #f2e1f4;
       --color-drawer-foreground: #454554;
-      --color-drawer-foreground-muted: #ac1668;
+      --color-drawer-foreground-muted: #a20160;
       --color-drawer-border: #eceae9;
       --color-drawer-shadow: rgba(0, 0, 0, 0.12);
       --color-dot-separator: rgba(172, 22, 104, 0.35);
@@ -948,7 +948,7 @@
       --color-thread-canvas: #f3f7f4;
       --color-thread-selected: #bad7c9;
       --color-thread-selected-foreground: #241523;
-      --color-thread-selected-foreground-muted: #5d585e;
+      --color-thread-selected-foreground-muted: #4a454b;
       --color-thread-hover: #cae0d5;
       --color-row-hover: #d5e6dd;
       --color-composer-panel: rgba(243, 247, 244, 0.88);
@@ -1021,7 +1021,7 @@
       --color-backdrop: rgba(0, 0, 0, 0.22);
       --color-drawer: #e2ede7;
       --color-drawer-foreground: #241523;
-      --color-drawer-foreground-muted: #645f64;
+      --color-drawer-foreground-muted: #4a454b;
       --color-drawer-border: #cbd3d0;
       --color-drawer-shadow: rgba(0, 0, 0, 0.12);
       --color-dot-separator: rgba(116, 108, 115, 0.35);
@@ -1104,7 +1104,7 @@
       --color-thread-canvas: #1b2821;
       --color-thread-selected: #2f5641;
       --color-thread-selected-foreground: #fffaff;
-      --color-thread-selected-foreground-muted: #bbc0bf;
+      --color-thread-selected-foreground-muted: #bac0bf;
       --color-thread-hover: #2a4938;
       --color-row-hover: #325c46;
       --color-composer-panel: rgba(27, 40, 33, 0.92);
@@ -1177,7 +1177,7 @@
       --color-backdrop: rgba(0, 0, 0, 0.48);
       --color-drawer: #21362b;
       --color-drawer-foreground: #fffaff;
-      --color-drawer-foreground-muted: #aab0af;
+      --color-drawer-foreground-muted: #b1b8b6;
       --color-drawer-border: #6f7a75;
       --color-drawer-shadow: rgba(0, 0, 0, 0.32);
       --color-dot-separator: rgba(145, 149, 149, 0.35);
@@ -1260,7 +1260,7 @@
       --color-thread-canvas: #f5f7f8;
       --color-thread-selected: #bed4e5;
       --color-thread-selected-foreground: #241523;
-      --color-thread-selected-foreground-muted: #5e5862;
+      --color-thread-selected-foreground-muted: #4b454f;
       --color-thread-hover: #cdddea;
       --color-row-hover: #d8e4ee;
       --color-composer-panel: rgba(245, 247, 248, 0.88);
@@ -1333,7 +1333,7 @@
       --color-backdrop: rgba(0, 0, 0, 0.22);
       --color-drawer: #e4ecf2;
       --color-drawer-foreground: #241523;
-      --color-drawer-foreground-muted: #655e69;
+      --color-drawer-foreground-muted: #4b454f;
       --color-drawer-border: #cdd2d9;
       --color-drawer-shadow: rgba(0, 0, 0, 0.12);
       --color-dot-separator: rgba(116, 108, 117, 0.35);
@@ -1416,7 +1416,7 @@
       --color-thread-canvas: #17212b;
       --color-thread-selected: #2f495f;
       --color-thread-selected-foreground: #fffaff;
-      --color-thread-selected-foreground-muted: #b0b4ba;
+      --color-thread-selected-foreground-muted: #b0b4bc;
       --color-thread-hover: #283e50;
       --color-row-hover: #324e66;
       --color-composer-panel: rgba(23, 33, 43, 0.92);
@@ -1489,7 +1489,7 @@
       --color-backdrop: rgba(0, 0, 0, 0.48);
       --color-drawer: #1e2d3b;
       --color-drawer-foreground: #fffaff;
-      --color-drawer-foreground-muted: #a2a5ae;
+      --color-drawer-foreground-muted: #acb0b9;
       --color-drawer-border: #6d757f;
       --color-drawer-shadow: rgba(0, 0, 0, 0.32);
       --color-dot-separator: rgba(141, 143, 151, 0.35);
@@ -1572,7 +1572,7 @@
       --color-thread-canvas: #f9f7f5;
       --color-thread-selected: #e5ccc0;
       --color-thread-selected-foreground: #241523;
-      --color-thread-selected-foreground-muted: #62575d;
+      --color-thread-selected-foreground-muted: #50444a;
       --color-thread-hover: #ead8cf;
       --color-row-hover: #eee0d9;
       --color-composer-panel: rgba(249, 247, 245, 0.88);
@@ -1645,7 +1645,7 @@
       --color-backdrop: rgba(0, 0, 0, 0.22);
       --color-drawer: #f3eae5;
       --color-drawer-foreground: #241523;
-      --color-drawer-foreground-muted: #6a5d64;
+      --color-drawer-foreground-muted: #50444a;
       --color-drawer-border: #dad0ce;
       --color-drawer-shadow: rgba(0, 0, 0, 0.12);
       --color-dot-separator: rgba(118, 108, 116, 0.35);
@@ -1728,7 +1728,7 @@
       --color-thread-canvas: #291e1a;
       --color-thread-selected: #5d3f2d;
       --color-thread-selected-foreground: #fffaff;
-      --color-thread-selected-foreground-muted: #b9b1b0;
+      --color-thread-selected-foreground-muted: #bbb1b0;
       --color-thread-hover: #4f3528;
       --color-row-hover: #644330;
       --color-composer-panel: rgba(41, 30, 26, 0.92);
@@ -1801,7 +1801,7 @@
       --color-backdrop: rgba(0, 0, 0, 0.48);
       --color-drawer: #39281f;
       --color-drawer-foreground: #fffaff;
-      --color-drawer-foreground-muted: #aca2a1;
+      --color-drawer-foreground-muted: #b8adac;
       --color-drawer-border: #7e716e;
       --color-drawer-shadow: rgba(0, 0, 0, 0.32);
       --color-dot-separator: rgba(150, 142, 143, 0.35);
@@ -1884,7 +1884,7 @@
       --color-thread-canvas: #f8f7f9;
       --color-thread-selected: #d4cce8;
       --color-thread-selected-foreground: #241523;
-      --color-thread-selected-foreground-muted: #605662;
+      --color-thread-selected-foreground-muted: #4e4450;
       --color-thread-hover: #ded8ed;
       --color-row-hover: #e5e0f0;
       --color-composer-panel: rgba(248, 247, 249, 0.88);
@@ -1957,7 +1957,7 @@
       --color-backdrop: rgba(0, 0, 0, 0.22);
       --color-drawer: #edeaf4;
       --color-drawer-foreground: #241523;
-      --color-drawer-foreground-muted: #685d6a;
+      --color-drawer-foreground-muted: #4e4450;
       --color-drawer-border: #d5d0db;
       --color-drawer-shadow: rgba(0, 0, 0, 0.12);
       --color-dot-separator: rgba(118, 108, 118, 0.35);
@@ -2040,7 +2040,7 @@
       --color-thread-canvas: #1d1929;
       --color-thread-selected: #3f345e;
       --color-thread-selected-foreground: #fffaff;
-      --color-thread-selected-foreground-muted: #a6a2ae;
+      --color-thread-selected-foreground-muted: #aca6b5;
       --color-thread-hover: #352c4f;
       --color-row-hover: #433765;
       --color-composer-panel: rgba(29, 25, 41, 0.92);
@@ -2113,7 +2113,7 @@
       --color-backdrop: rgba(0, 0, 0, 0.48);
       --color-drawer: #272139;
       --color-drawer-foreground: #fffaff;
-      --color-drawer-foreground-muted: #9b97a4;
+      --color-drawer-foreground-muted: #aca6b5;
       --color-drawer-border: #736d7e;
       --color-drawer-shadow: rgba(0, 0, 0, 0.32);
       --color-dot-separator: rgba(142, 138, 149, 0.35);

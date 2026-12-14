@@ -38,6 +38,7 @@ import {
   type FileManagerRevealKind,
   type OrchestrationClientOrigin,
   type GitActionProgressEvent,
+  GitCommandError,
   GitManagerError,
   type GitManagerServiceError,
   type MessageId,
@@ -2792,13 +2793,27 @@ const layerWsRpc = (
             ),
           ),
         [WS_METHODS.projectsMutate]: (mutation) =>
-          startup.enqueueCommand(mutateProject(mutation)).pipe(
+          Effect.gen(function* () {
+            if ("workspaceRoot" in mutation && mutation.workspaceRoot) {
+              yield* assertGuestAccess({ cwd: mutation.workspaceRoot, operation: "write" });
+            }
+            const existing = yield* projectService
+              .getById(mutation.projectId)
+              .pipe(Effect.orElseSucceed(() => Option.none()));
+            if (Option.isSome(existing)) {
+              yield* assertGuestAccess({
+                cwd: existing.value.workspaceRoot,
+                operation: "write",
+              });
+            }
+            return yield* startup.enqueueCommand(mutateProject(mutation));
+          }).pipe(
             Effect.mapError(
               (cause) =>
                 new ProjectMutationError({
                   commandId: mutation.commandId,
                   message:
-                    cause._tag === "ProjectNotEmptyError"
+                    cause._tag === "ProjectNotEmptyError" || cause._tag === "CoworkError"
                       ? cause.message
                       : "Failed to mutate project.",
                   cause,
@@ -2919,7 +2934,18 @@ const layerWsRpc = (
             .pipe(Effect.map((cancelled) => ({ cancelled }))),
         [WS_METHODS.vcsRefreshStatus]: (input) => vcsStatusBroadcaster.refreshStatus(input.cwd),
         [WS_METHODS.vcsPull]: (input) =>
-          gitWorkflow.pullCurrentBranch(input.cwd).pipe(
+          assertGuestAccess({ cwd: input.cwd, operation: "write" }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new GitCommandError({
+                  operation: "vcs.pull",
+                  command: "git pull",
+                  cwd: input.cwd,
+                  detail: cause.message,
+                  cause,
+                }),
+            ),
+            Effect.andThen(gitWorkflow.pullCurrentBranch(input.cwd)),
             Effect.matchCauseEffect({
               onFailure: (cause) => Effect.failCause(cause),
               onSuccess: (result) =>
@@ -2983,13 +3009,86 @@ const layerWsRpc = (
             .pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
         [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
         [WS_METHODS.vcsCreateWorktree]: (input) =>
-          gitWorkflow.createWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+          assertGuestAccess({
+            cwd: input.cwd,
+            branchName: input.newRefName ?? input.refName,
+            operation: "write",
+          }).pipe(
+            Effect.andThen(
+              input.baseRefName
+                ? assertGuestAccess({ branchName: input.baseRefName, operation: "write" })
+                : Effect.void,
+            ),
+            Effect.andThen(
+              input.path ? assertGuestAccess({ cwd: input.path, operation: "write" }) : Effect.void,
+            ),
+            Effect.mapError(
+              (cause) =>
+                new GitCommandError({
+                  operation: "vcs.createWorktree",
+                  command: "git worktree add",
+                  cwd: input.cwd,
+                  detail: cause.message,
+                  cause,
+                }),
+            ),
+            Effect.andThen(gitWorkflow.createWorktree(input)),
+            Effect.tap(() => refreshGitStatus(input.cwd)),
+          ),
         [WS_METHODS.vcsRemoveWorktree]: (input) =>
-          gitWorkflow.removeWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+          assertGuestAccess({ cwd: input.path, operation: "write" }).pipe(
+            Effect.andThen(assertGuestAccess({ cwd: input.cwd, operation: "write" })),
+            Effect.mapError(
+              (cause) =>
+                new GitCommandError({
+                  operation: "vcs.removeWorktree",
+                  command: "git worktree remove",
+                  cwd: input.cwd,
+                  detail: cause.message,
+                  cause,
+                }),
+            ),
+            Effect.andThen(gitWorkflow.removeWorktree(input)),
+            Effect.tap(() => refreshGitStatus(input.cwd)),
+          ),
         [WS_METHODS.vcsCreateRef]: (input) =>
-          gitWorkflow.createRef(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+          assertGuestAccess({
+            cwd: input.cwd,
+            branchName: input.refName,
+            operation: "write",
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new GitCommandError({
+                  operation: "vcs.createRef",
+                  command: "git branch",
+                  cwd: input.cwd,
+                  detail: cause.message,
+                  cause,
+                }),
+            ),
+            Effect.andThen(gitWorkflow.createRef(input)),
+            Effect.tap(() => refreshGitStatus(input.cwd)),
+          ),
         [WS_METHODS.vcsSwitchRef]: (input) =>
-          gitWorkflow.switchRef(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+          assertGuestAccess({
+            cwd: input.cwd,
+            branchName: input.refName,
+            operation: "write",
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new GitCommandError({
+                  operation: "vcs.switchRef",
+                  command: "git checkout",
+                  cwd: input.cwd,
+                  detail: cause.message,
+                  cause,
+                }),
+            ),
+            Effect.andThen(gitWorkflow.switchRef(input)),
+            Effect.tap(() => refreshGitStatus(input.cwd)),
+          ),
         [WS_METHODS.vcsInit]: (input) =>
           vcsProvisioning.initRepository(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
         [WS_METHODS.reviewGetDiffPreview]: (input) => review.getDiffPreview(input),
