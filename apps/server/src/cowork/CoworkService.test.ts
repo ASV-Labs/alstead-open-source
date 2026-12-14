@@ -1014,7 +1014,7 @@ describe("CoworkService (RFC-001)", () => {
   );
 
   it.effect(
-    "binds guest principals only via serverContext, blocks disguised bound sessions, and avoids locking out host owners or distinct teammates on legacy unbound freezes",
+    "binds guest principals only via serverContext, blocks disguised bound sessions, and fails closed on legacy unbound freezes/revocations except for host owners and active server-bound sessions",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -1133,7 +1133,7 @@ describe("CoworkService (RFC-001)", () => {
             .pipe(Effect.flip);
           expect(revokedDisguisedErr.code).toBe("access_denied");
 
-          // 2. Legacy 1.4.0 unbound frozen guest session (bound_principal_id IS NULL):
+          // 2. Legacy 1.4.0 unbound guest session (bound_principal_id IS NULL):
           const unboundSession = yield* service.createGuestSession({
             projectCwd: repoDir,
             projectName: "BoundProject",
@@ -1147,7 +1147,7 @@ describe("CoworkService (RFC-001)", () => {
           yield* service.freezeGuestSession({ sessionId: unboundSession.sessionId });
 
           // (a) Host owner (server-derived isHostOwner: true) MUST NOT be locked out of project root
-          const hostOwnerReply = yield* service.query(
+          const hostOwnerReplyFrozen = yield* service.query(
             {
               projectCwd: repoDir,
               callerHandle: "@charles",
@@ -1159,52 +1159,115 @@ describe("CoworkService (RFC-001)", () => {
               isHostOwner: true,
             },
           );
-          expect(hostOwnerReply.answer).toContain("signed artifacts");
+          expect(hostOwnerReplyFrozen.answer).toContain("signed artifacts");
 
-          // (b) Distinct verified teammate (@dave) MUST NOT be locked out by @carol's unbound freeze
-          const distinctTeammateReply = yield* service.query(
+          // (b) Teammate holding a verified active server-bound session (Bob) MUST NOT be locked out
+          const bobReplyDuringUnboundFreeze = yield* service.query(
             {
               projectCwd: repoDir,
-              callerHandle: "@dave",
+              callerHandle: "@bob",
               prompt: "How does BoundProject deploy?",
             },
             {
-              authenticatedCallerId: "mcp-client:dave-sess-99",
-              authenticatedCallerLabel: "@dave",
+              authenticatedCallerId: "mcp-client:guest-sess-bob",
+              authenticatedCallerLabel: "@bob",
             },
           );
-          expect(distinctTeammateReply.answer).toContain("signed artifacts");
+          expect(bobReplyDuringUnboundFreeze.answer).toContain("signed artifacts");
 
-          // (c) @carol herself IS blocked on project root
-          const carolFrozenErr = yield* service
-            .query(
-              {
-                projectCwd: repoDir,
-                callerHandle: "@carol",
-                prompt: "How does BoundProject deploy?",
-              },
-              {
-                authenticatedCallerId: "mcp-client:carol-sess-1",
-                authenticatedCallerLabel: "@carol",
-              },
-            )
-            .pipe(Effect.flip);
-          expect(carolFrozenErr.code).toBe("access_denied");
+          // (c) Generic or self-chosen labels ("one-time-token", "cli-issued-session", self-named
+          //     MCP client label, or unlabeled) MUST ALL fail closed on frozen unbound session!
+          for (const probe of [
+            {
+              authenticatedCallerId: "sess-paired-1",
+              authenticatedCallerLabel: "one-time-token",
+            },
+            {
+              authenticatedCallerId: "sess-cli-non-owner-1",
+              authenticatedCallerLabel: "cli-issued-session",
+            },
+            {
+              authenticatedCallerId: "mcp-client:carol-spoofed-1",
+              authenticatedCallerLabel: "@dave-self-named-mcp",
+            },
+            {
+              authenticatedCallerId: "mcp-client:unknown-sess-77",
+            },
+          ]) {
+            const err = yield* service
+              .query(
+                {
+                  projectCwd: repoDir,
+                  callerHandle: "@not-carol",
+                  prompt: "How does BoundProject deploy?",
+                },
+                probe,
+              )
+              .pipe(Effect.flip);
+            expect(err.code).toBe("access_denied");
+          }
 
-          // (d) Unlabeled non-owner session fails closed when an unbound guest is frozen
-          const unlabeledNonOwnerErr = yield* service
-            .query(
-              {
-                projectCwd: repoDir,
-                callerHandle: "@anonymous",
-                prompt: "How does BoundProject deploy?",
-              },
-              {
-                authenticatedCallerId: "mcp-client:unknown-sess-77",
-              },
-            )
-            .pipe(Effect.flip);
-          expect(unlabeledNonOwnerErr.code).toBe("access_denied");
+          // (d) Revoking the legacy unbound session ALSO fails closed for all non-owner callers
+          //     without an active server-bound session (regardless of label or empty label),
+          //     while still allowing host owners and verified active server-bound sessions.
+          yield* service.revokeGuestSession({ sessionId: unboundSession.sessionId });
+
+          const hostOwnerReplyRevoked = yield* service.query(
+            {
+              projectCwd: repoDir,
+              callerHandle: "@charles",
+              prompt: "How does BoundProject deploy?",
+            },
+            {
+              authenticatedCallerId: "host-admin-sess-1",
+              authenticatedCallerLabel: "cli-issued-session",
+              isHostOwner: true,
+            },
+          );
+          expect(hostOwnerReplyRevoked.answer).toContain("signed artifacts");
+
+          const bobReplyDuringUnboundRevoke = yield* service.query(
+            {
+              projectCwd: repoDir,
+              callerHandle: "@bob",
+              prompt: "How does BoundProject deploy?",
+            },
+            {
+              authenticatedCallerId: "mcp-client:guest-sess-bob",
+              authenticatedCallerLabel: "@bob",
+            },
+          );
+          expect(bobReplyDuringUnboundRevoke.answer).toContain("signed artifacts");
+
+          for (const probe of [
+            {
+              authenticatedCallerId: "sess-paired-1",
+              authenticatedCallerLabel: "one-time-token",
+            },
+            {
+              authenticatedCallerId: "sess-cli-non-owner-1",
+              authenticatedCallerLabel: "cli-issued-session",
+            },
+            {
+              authenticatedCallerId: "mcp-client:carol-spoofed-1",
+              authenticatedCallerLabel: "@dave-self-named-mcp",
+            },
+            {
+              authenticatedCallerId: "mcp-client:unknown-sess-77",
+            },
+          ]) {
+            const err = yield* service
+              .query(
+                {
+                  projectCwd: repoDir,
+                  callerHandle: "@not-carol",
+                  prompt: "How does BoundProject deploy?",
+                },
+                probe,
+              )
+              .pipe(Effect.flip);
+            expect(err.code).toBe("access_denied");
+          }
         } finally {
           yield* Effect.promise(() => NodeFSP.rm(repoDir, { recursive: true, force: true }));
         }

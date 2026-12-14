@@ -1310,14 +1310,17 @@ export function makeCoworkService(
 
       // 2. Session-level lockout enforcement on project root queries (WS cowork.query and MCP):
       //    Host owners (`trustedContext.isHostOwner === true`, derived strictly server-side from
-      //    administrative scopes) are never locked out of their own project root by guest freezes.
+      //    administrative scopes) are never locked out of their own project root by guest freezes
+      //    or revocations.
       //    For non-owner callers:
       //    (a) Exact transport-session principal binding (`bound_principal_id`, server-bound only):
       //        freezing or revoking a bound guest session blocks THAT authenticated session even if
       //        its display label or callerHandle does not match `owner_handle`.
-      //    (b) Legacy 1.4.0 unbound freeze guard (`bound_principal_id IS NULL`): do NOT lock out
-      //        other distinct labeled teammates; only fail closed for unlabeled non-owner sessions
-      //        that lack both a distinct verified label and an active bound session.
+      //    (b) Legacy 1.4.0 unbound guest sessions (`bound_principal_id IS NULL`) that are frozen
+      //        or revoked fail closed for ALL non-owner callers unless the caller holds a verified,
+      //        distinct active server-bound session (`hasActiveBound`). Display labels (such as
+      //        "one-time-token", "cli-issued-session", or self-named MCP client labels) are never
+      //        trusted to exempt a caller from an unbound lockout.
       //    (c) Additional handle/agent-id/session-id denial for defense in depth.
       if (trustedContext.isHostOwner !== true) {
         const projectGuestSessions = yield* sql<GuestSessionRow>`
@@ -1370,16 +1373,25 @@ export function makeCoworkService(
             });
           }
 
-          // (b) Legacy 1.4.0 unbound frozen guest session: fail closed only for unlabeled
-          //     non-owner sessions without an active bound session so distinct labeled teammates
-          //     are not locked out of the project root.
+          // (b) Legacy 1.4.0 unbound frozen or revoked guest sessions: fail closed for every
+          //     non-owner caller that does not hold an active server-bound session (never trust
+          //     generic or self-chosen display labels to bypass lockout).
           const unboundFrozen = projectGuestSessions.find(
             (row) => row.status === "frozen" && !row.bound_principal_id?.trim(),
           );
-          if (unboundFrozen && !hasActiveBound && !authenticatedCallerLabel) {
+          if (unboundFrozen && !hasActiveBound) {
             return yield* new CoworkError({
               code: "access_denied",
               message: `Co-Work guest session ${unboundFrozen.session_id} for ${unboundFrozen.owner_handle} is frozen on ${policy.projectName}.`,
+            });
+          }
+          const unboundRevoked = projectGuestSessions.find(
+            (row) => row.status === "revoked" && !row.bound_principal_id?.trim(),
+          );
+          if (unboundRevoked && !hasActiveBound) {
+            return yield* new CoworkError({
+              code: "access_denied",
+              message: `Co-Work guest session ${unboundRevoked.session_id} for ${unboundRevoked.owner_handle} has been revoked on ${policy.projectName}.`,
             });
           }
 
