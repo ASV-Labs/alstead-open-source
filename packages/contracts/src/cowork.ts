@@ -108,7 +108,6 @@ export const CoworkCreateGuestSessionInput = Schema.Struct({
   accessTier: Schema.Literals(["L3", "L4"]),
   leaseHours: Schema.optional(NonNegativeInt),
   confirmFullAccess: Schema.optional(Schema.Boolean),
-  boundPrincipalId: Schema.optional(TrimmedNonEmptyString),
 });
 export type CoworkCreateGuestSessionInput = typeof CoworkCreateGuestSessionInput.Type;
 

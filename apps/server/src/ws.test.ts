@@ -7,18 +7,29 @@ import * as NodeUtil from "node:util";
 
 import { assert, it } from "@effect/vitest";
 import {
+  AuthAdministrativeScopes,
+  AuthSessionId,
+  AuthStandardClientScopes,
   CommandId,
+  COWORK_WS_METHODS,
   GitCommandError,
   InferenceServerId,
+  IsoDateTime,
   ORCHESTRATION_PROTOCOL_VERSION,
   ProjectId,
   ProjectMutationError,
   type ServerConfig,
   type ServerConfigStreamEvent,
+  WS_METHODS,
 } from "@t3tools/contracts";
+import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
+import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
+import * as Crypto from "effect/Crypto";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -29,19 +40,35 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
+import * as RpcTest from "effect/rpc/RpcTest";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/process";
 
+import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as CoworkService from "./cowork/CoworkService.ts";
+import * as GitWorkflowService from "./git/GitWorkflowService.ts";
+import { rpcInstrumentationLayer } from "./observability/RpcInstrumentation.ts";
 import { runMigrations } from "./persistence/Migrations.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
+import * as ProjectService from "./project/ProjectService.ts";
+import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+import * as PullRequestService from "./pullRequest/PullRequestService.ts";
+import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import * as ServerSettings from "./serverSettings.ts";
+import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
+import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import {
-  createGuestGuardedVcsAndProjectHandlers,
   hasCompatibleOrchestrationProtocol,
+  layerWsRpc,
+  layerWsWorkshopRpc,
   resolveAvailableEditorsForConfig,
+  ServerWsWorkshopRpcGroup,
+  ServerWsWorkspaceRpcGroup,
   shouldUseBoundedThreadSnapshot,
   withLateEditorConfig,
 } from "./ws.ts";
@@ -296,11 +323,116 @@ const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
 const isGitCommandError = Schema.is(GitCommandError);
 const isProjectMutationError = Schema.is(ProjectMutationError);
 
+const UNUSED_WS_RPC_SERVICE_KEYS: ReadonlyArray<string> = [
+  "@t3tools/shared/relayClient",
+  AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator.key,
+  AcpRegistrySupport.AcpRegistryCatalog.key,
+  Crypto.Crypto.key,
+  ProviderLatestVersions.ProviderLatestVersions.key,
+  "t3/agentBoard/AgentBoardService",
+  "t3/alsteadBoardSync/AlsteadBoardSync",
+  "t3/auth/EnvironmentAuth",
+  "t3/auth/PairingGrantStore",
+  "t3/auth/SessionStore",
+  "t3/checkpointing/CheckpointDiffQuery",
+  "t3/cloud/selfUpdate/ServerSelfUpdate",
+  "t3/config/ServerConfig",
+  "t3/device/DeviceService",
+  "t3/diagnostics/ProcessDiagnostics",
+  "t3/diagnostics/ProcessResourceMonitor",
+  "t3/environment/DirectEndpoints",
+  "t3/environment/RemoteOpenTargets",
+  "t3/environment/ServerEnvironment",
+  "t3/environmentTheme/EnvironmentThemeService",
+  "t3/inference/InferenceDiscovery",
+  "t3/inference/InferenceImageChecks",
+  "t3/inference/InferenceModelPull",
+  "t3/inference/InferenceServerRegistry",
+  "t3/inference/InferenceStops",
+  "t3/inference/LocalComputeTelemetry",
+  "t3/keybindings",
+  "t3/localModels/LocalModels",
+  "t3/mcpApps/McpAppRequests",
+  "t3/morningBrief/MorningBriefService",
+  "t3/observability/OtlpEndpointCheck",
+  "t3/orchestration-v2/Orchestrator/OrchestratorV2",
+  "t3/orchestration-v2/ProjectStore/ProjectStoreV2",
+  "t3/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2",
+  "t3/orchestration-v2/PullRequestSyncReactor",
+  "t3/orchestration-v2/ThreadLaunchService",
+  "t3/orchestration-v2/ThreadManagementService",
+  "t3/orchestration-v2/ThreadSearch",
+  "t3/persistence/InferenceRequests/InferenceRequestLog",
+  "t3/persistence/OrchestrationEventStore",
+  "t3/preview/Manager/PreviewManager",
+  "t3/preview/PortScanner/PortDiscovery",
+  "t3/process/externalLauncher",
+  "t3/project/AgentSessionImporter",
+  "t3/project/AgentSessionScanner",
+  "t3/project/ManagedProjectFolders",
+  "t3/project/ProjectCloneTracker",
+  "t3/project/ProjectSetupScriptRunner",
+  "t3/project/RepositoryIdentityResolver",
+  "t3/project/WorktreeSetupTracker",
+  "t3/provider/AntigravityInstallation",
+  "t3/provider/CodexInstallation",
+  "t3/provider/ModelManifest",
+  "t3/provider/ProviderAuthService",
+  "t3/provider/ProviderInstanceRegistry",
+  "t3/provider/ProviderRegistry",
+  "t3/provider/providerMaintenanceRunner",
+  "t3/pullRequest/PullRequestReviewGuideService",
+  "t3/resourceTelemetry/ComputerHardware",
+  "t3/resourceTelemetry/HostResources",
+  "t3/resourceTelemetry/ResourceTelemetry",
+  "t3/review/ReviewService",
+  "t3/scheduledTasks/ScheduledTaskService",
+  "t3/secrets/SecretRequests",
+  "t3/security/SecurityScanService",
+  "t3/serverLifecycleEvents",
+  "t3/sourceControl/SourceControlDiscovery",
+  "t3/sourceControl/SourceControlRepositoryService",
+  "t3/storageCleanup",
+  "t3/terminal/Manager/TerminalManager",
+  "t3/usage/UsageLimitSources",
+  "t3/usage/UsageService",
+  "t3/vcs/VcsProvisioningService",
+  "t3/workspace/WorkspaceEntries",
+  "t3/workspace/WorkspaceFileSystem",
+];
+
+function buildLayerWithFallbackContext<ROut, E, RIn>(
+  layer: Layer.Layer<ROut, E, RIn>,
+  baseContext: Context.Context<never>,
+  explicitEntries: ReadonlyArray<readonly [string, unknown]>,
+): Effect.Effect<Context.Context<ROut>, E, Scope.Scope> {
+  const inertStub = new Proxy(
+    {},
+    {
+      get: (_target, prop) => {
+        if (prop === "then") return undefined;
+        return () => Effect.die(`unexpected call to unstubbed service method: ${String(prop)}`);
+      },
+    },
+  );
+  const serviceMap = new Map<string, unknown>(baseContext.mapUnsafe);
+  for (const key of UNUSED_WS_RPC_SERVICE_KEYS) {
+    if (!serviceMap.has(key)) {
+      serviceMap.set(key, inertStub);
+    }
+  }
+  for (const [key, value] of explicitEntries) {
+    serviceMap.set(key, value);
+  }
+  return Layer.build(layer).pipe(Effect.provideContext(Context.makeUnsafe<RIn>(serviceMap)));
+}
+
 it.effect(
-  "blocks all 6 Freeze/Revoke WS paths (vcs.pull, vcs.createWorktree, vcs.removeWorktree, vcs.createRef, vcs.switchRef, projects.mutate) for frozen and revoked guest sessions",
+  "wires all 6 live ws.ts Freeze/Revoke RPC handlers (vcs.pull, vcs.createWorktree, vcs.removeWorktree, vcs.createRef, vcs.switchRef, projects.mutate) through the guest lockout guard",
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      const pathService = yield* Path.Path;
       const cowork = CoworkService.makeCoworkService(sql);
       const repoDir = yield* Effect.promise(() =>
         NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "alstead-ws-lockout-")),
@@ -323,99 +455,179 @@ it.effect(
           accessTier: "L3",
         });
 
-        const guest = yield* cowork.createGuestSession({
-          projectCwd: repoDir,
-          projectName: "LockoutRepo",
-          ownerHandle: "@alice",
-          delegatedByHandle: "@charles",
-          agentId: "claude-sonnet",
-          slug: "ws-guard-test",
-          accessTier: "L3",
-          boundPrincipalId: "mcp-client:alice-ws-1",
-        });
+        const guest = yield* cowork.createGuestSession(
+          {
+            projectCwd: repoDir,
+            projectName: "LockoutRepo",
+            ownerHandle: "@alice",
+            delegatedByHandle: "@charles",
+            agentId: "claude-sonnet",
+            slug: "ws-guard-test",
+            accessTier: "L3",
+          },
+          { boundPrincipalId: "mcp-client:alice-ws-1" },
+        );
         const guestWorktreeAbs = NodePath.join(repoDir, guest.worktreeRelPath);
         const guestProjectId = ProjectId.make("prj-guest-lockout");
+        const nowIso = IsoDateTime.make("2026-12-14T00:00:00.000Z");
 
         let underlyingCalls = 0;
-        const handlers = createGuestGuardedVcsAndProjectHandlers({
-          assertGuestAccess: (input) => cowork.assertGuestTargetAllowed(input),
-          getExistingProjectRoot: (projectId) =>
-            Effect.succeed(
-              projectId === guestProjectId ? Option.some(guestWorktreeAbs) : Option.none(),
+        const fakeProject = {
+          id: guestProjectId,
+          title: "LockoutRepo Guest",
+          workspaceRoot: guestWorktreeAbs,
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+
+        const serverSettings = yield* ServerSettings.ServerSettingsService.pipe(
+          Effect.provide(ServerSettings.ServerSettingsService.layerTest({})),
+        );
+
+        const baseContext = yield* Effect.context<never>();
+        const liveWsBuilt = yield* buildLayerWithFallbackContext(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("sess-live-ws-test"),
+              subject: "desktop-owner",
+              method: "bearer-access-token",
+              scopes: AuthAdministrativeScopes,
+            },
+            { surface: "desktop" },
+            {} as never,
+            {} as never,
+          ),
+          baseContext,
+          [
+            [SqlClient.SqlClient.key, sql],
+            [Path.Path.key, pathService],
+            [CoworkService.CoworkService.key, cowork],
+            [ServerSettings.ServerSettingsService.key, serverSettings],
+            [
+              BackgroundPolicy.BackgroundPolicy.key,
+              {
+                removeRpcClient: () => Effect.void,
+              },
+            ],
+            [
+              PullRequestService.PullRequestService.key,
+              {
+                withRoutingCredential: <A, E, R>(_input: unknown, effect: Effect.Effect<A, E, R>) =>
+                  effect,
+              },
+            ],
+            [
+              VcsStatusBroadcaster.VcsStatusBroadcaster.key,
+              {
+                refreshStatus: () => Effect.void,
+              },
+            ],
+            [
+              ServerRuntimeStartup.ServerRuntimeStartup.key,
+              {
+                enqueueCommand: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+              },
+            ],
+            [
+              ProjectService.ProjectService.key,
+              {
+                getById: (projectId: ProjectId) =>
+                  Effect.succeed(
+                    projectId === guestProjectId ? Option.some(fakeProject) : Option.none(),
+                  ),
+                update: () =>
+                  Effect.sync(() => {
+                    underlyingCalls += 1;
+                    return fakeProject;
+                  }),
+              },
+            ],
+            [
+              GitWorkflowService.GitWorkflowService.key,
+              {
+                pullCurrentBranch: () =>
+                  Effect.sync(() => {
+                    underlyingCalls += 1;
+                    return {
+                      status: "pulled" as const,
+                      refName: guest.branchName,
+                      upstreamRef: null,
+                    };
+                  }),
+                createWorktree: () =>
+                  Effect.sync(() => {
+                    underlyingCalls += 1;
+                    return {
+                      worktree: {
+                        path: guestWorktreeAbs,
+                        refName: guest.branchName,
+                      },
+                    };
+                  }),
+                removeWorktree: () =>
+                  Effect.sync(() => {
+                    underlyingCalls += 1;
+                  }),
+                createRef: () =>
+                  Effect.sync(() => {
+                    underlyingCalls += 1;
+                    return { refName: guest.branchName };
+                  }),
+                switchRef: () =>
+                  Effect.sync(() => {
+                    underlyingCalls += 1;
+                    return { refName: guest.branchName };
+                  }),
+              },
+            ],
+          ],
+        );
+
+        const client = yield* RpcTest.makeClient(ServerWsWorkspaceRpcGroup).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeedContext(liveWsBuilt),
+              RpcAuthorization.layer(AuthAdministrativeScopes),
+              rpcInstrumentationLayer,
             ),
-          executeProjectMutation: () =>
-            Effect.sync(() => {
-              underlyingCalls += 1;
-              return "ok";
-            }),
-          pullCurrentBranch: () =>
-            Effect.sync(() => {
-              underlyingCalls += 1;
-              return "pulled";
-            }),
-          createWorktree: () =>
-            Effect.sync(() => {
-              underlyingCalls += 1;
-              return "created-wt";
-            }),
-          removeWorktree: () =>
-            Effect.sync(() => {
-              underlyingCalls += 1;
-              return "removed-wt";
-            }),
-          createRef: () =>
-            Effect.sync(() => {
-              underlyingCalls += 1;
-              return "created-ref";
-            }),
-          switchRef: () =>
-            Effect.sync(() => {
-              underlyingCalls += 1;
-              return "switched-ref";
-            }),
-          refreshGitStatus: () => Effect.void,
-        });
+          ),
+        );
 
         const invokeAllSix = () =>
           Effect.gen(function* () {
-            const pull = yield* handlers.vcsPull({ cwd: guestWorktreeAbs }).pipe(Effect.result);
-            const createWt = yield* handlers
-              .vcsCreateWorktree({
-                cwd: repoDir,
-                refName: guest.branchName,
-                path: guestWorktreeAbs,
-              })
-              .pipe(Effect.result);
-            const removeWt = yield* handlers
-              .vcsRemoveWorktree({
-                cwd: repoDir,
-                path: guestWorktreeAbs,
-              })
-              .pipe(Effect.result);
-            const createRef = yield* handlers
-              .vcsCreateRef({
-                cwd: guestWorktreeAbs,
-                refName: guest.branchName,
-              })
-              .pipe(Effect.result);
-            const switchRef = yield* handlers
-              .vcsSwitchRef({
-                cwd: repoDir,
-                refName: guest.branchName,
-              })
-              .pipe(Effect.result);
-            const mutateProj = yield* handlers
-              .projectsMutate({
-                type: "project.update",
-                commandId: CommandId.make("cmd-guest-mutate"),
-                projectId: guestProjectId,
-                title: "Edited while locked",
-              })
-              .pipe(Effect.result);
+            const pull = yield* client[WS_METHODS.vcsPull]({ cwd: guestWorktreeAbs }).pipe(
+              Effect.result,
+            );
+            const createWt = yield* client[WS_METHODS.vcsCreateWorktree]({
+              cwd: repoDir,
+              refName: guest.branchName,
+              path: guestWorktreeAbs,
+            }).pipe(Effect.result);
+            const removeWt = yield* client[WS_METHODS.vcsRemoveWorktree]({
+              cwd: repoDir,
+              path: guestWorktreeAbs,
+            }).pipe(Effect.result);
+            const createRef = yield* client[WS_METHODS.vcsCreateRef]({
+              cwd: guestWorktreeAbs,
+              refName: guest.branchName,
+            }).pipe(Effect.result);
+            const switchRef = yield* client[WS_METHODS.vcsSwitchRef]({
+              cwd: repoDir,
+              refName: guest.branchName,
+            }).pipe(Effect.result);
+            const mutateProj = yield* client[WS_METHODS.projectsMutate]({
+              type: "project.update",
+              commandId: CommandId.make("cmd-guest-mutate"),
+              projectId: guestProjectId,
+              title: "Edited while locked",
+            }).pipe(Effect.result);
             return { pull, createWt, removeWt, createRef, switchRef, mutateProj };
           });
 
-        // 1. Active guest session: all 6 handlers pass through to underlying VCS/project operations
+        // 1. Active guest session: all 6 live RPC handlers reach their underlying services
         const activeResults = yield* invokeAllSix();
         assert.isTrue(Result.isSuccess(activeResults.pull));
         assert.isTrue(Result.isSuccess(activeResults.createWt));
@@ -425,21 +637,25 @@ it.effect(
         assert.isTrue(Result.isSuccess(activeResults.mutateProj));
         assert.equal(underlyingCalls, 6);
 
-        // 2. Frozen guest session: ALL 6 handlers fail closed and make ZERO underlying calls
+        // 2. Frozen guest session: ALL 6 live RPC handlers fail closed and make ZERO underlying calls
         yield* cowork.freezeGuestSession({ sessionId: guest.sessionId });
         underlyingCalls = 0;
         const frozenResults = yield* invokeAllSix();
-        for (const [label, res] of [
-          ["vcsPull", frozenResults.pull],
-          ["vcsCreateWorktree", frozenResults.createWt],
-          ["vcsRemoveWorktree", frozenResults.removeWt],
-          ["vcsCreateRef", frozenResults.createRef],
-          ["vcsSwitchRef", frozenResults.switchRef],
-        ] as const) {
+        const frozenVcsEntries: ReadonlyArray<readonly [string, Result.Result<unknown, unknown>]> =
+          [
+            ["vcsPull", frozenResults.pull],
+            ["vcsCreateWorktree", frozenResults.createWt],
+            ["vcsRemoveWorktree", frozenResults.removeWt],
+            ["vcsCreateRef", frozenResults.createRef],
+            ["vcsSwitchRef", frozenResults.switchRef],
+          ];
+        for (const [label, res] of frozenVcsEntries) {
           assert.isTrue(Result.isFailure(res), `${label} must block while frozen`);
           if (Result.isFailure(res)) {
             assert.isTrue(isGitCommandError(res.failure), `${label} must return GitCommandError`);
-            assert.include(res.failure.detail.toLowerCase(), "frozen");
+            if (isGitCommandError(res.failure)) {
+              assert.include(res.failure.detail.toLowerCase(), "frozen");
+            }
           }
         }
         assert.isTrue(
@@ -448,25 +664,31 @@ it.effect(
         );
         if (Result.isFailure(frozenResults.mutateProj)) {
           assert.isTrue(isProjectMutationError(frozenResults.mutateProj.failure));
-          assert.include(frozenResults.mutateProj.failure.message.toLowerCase(), "frozen");
+          if (isProjectMutationError(frozenResults.mutateProj.failure)) {
+            assert.include(frozenResults.mutateProj.failure.message.toLowerCase(), "frozen");
+          }
         }
         assert.equal(underlyingCalls, 0);
 
-        // 3. Revoked guest session: ALL 6 handlers fail closed and make ZERO underlying calls
+        // 3. Revoked guest session: ALL 6 live RPC handlers fail closed and make ZERO underlying calls
         yield* cowork.revokeGuestSession({ sessionId: guest.sessionId });
         underlyingCalls = 0;
         const revokedResults = yield* invokeAllSix();
-        for (const [label, res] of [
-          ["vcsPull", revokedResults.pull],
-          ["vcsCreateWorktree", revokedResults.createWt],
-          ["vcsRemoveWorktree", revokedResults.removeWt],
-          ["vcsCreateRef", revokedResults.createRef],
-          ["vcsSwitchRef", revokedResults.switchRef],
-        ] as const) {
+        const revokedVcsEntries: ReadonlyArray<readonly [string, Result.Result<unknown, unknown>]> =
+          [
+            ["vcsPull", revokedResults.pull],
+            ["vcsCreateWorktree", revokedResults.createWt],
+            ["vcsRemoveWorktree", revokedResults.removeWt],
+            ["vcsCreateRef", revokedResults.createRef],
+            ["vcsSwitchRef", revokedResults.switchRef],
+          ];
+        for (const [label, res] of revokedVcsEntries) {
           assert.isTrue(Result.isFailure(res), `${label} must block while revoked`);
           if (Result.isFailure(res)) {
             assert.isTrue(isGitCommandError(res.failure), `${label} must return GitCommandError`);
-            assert.include(res.failure.detail.toLowerCase(), "revoked");
+            if (isGitCommandError(res.failure)) {
+              assert.include(res.failure.detail.toLowerCase(), "revoked");
+            }
           }
         }
         assert.isTrue(
@@ -475,13 +697,169 @@ it.effect(
         );
         if (Result.isFailure(revokedResults.mutateProj)) {
           assert.isTrue(isProjectMutationError(revokedResults.mutateProj.failure));
-          assert.include(revokedResults.mutateProj.failure.message.toLowerCase(), "revoked");
+          if (isProjectMutationError(revokedResults.mutateProj.failure)) {
+            assert.include(revokedResults.mutateProj.failure.message.toLowerCase(), "revoked");
+          }
         }
         assert.equal(underlyingCalls, 0);
       } finally {
         yield* Effect.promise(() => NodeFSP.rm(repoDir, { recursive: true, force: true }));
       }
     }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          Path.layer,
+          Layer.effectDiscard(runMigrations()).pipe(
+            Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+          ),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "wires live ws.ts cowork RPC handlers so non-owner guest sessions are server-bound while host owners are never locked out by unbound freezes",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const cowork = CoworkService.makeCoworkService(sql);
+      const repoDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "alstead-ws-cowork-rpc-")),
+      );
+
+      try {
+        yield* Effect.promise(async () => {
+          await execFileAsync("git", ["-C", repoDir, "init"]);
+          await execFileAsync("git", ["-C", repoDir, "config", "user.name", "Tester"]);
+          await execFileAsync("git", ["-C", repoDir, "config", "user.email", "tester@example.com"]);
+          await NodeFSP.writeFile(NodePath.join(repoDir, "README.md"), "# Cowork RPC Test\n");
+          await execFileAsync("git", ["-C", repoDir, "add", "README.md"]);
+          await execFileAsync("git", ["-C", repoDir, "commit", "-m", "init"]);
+        });
+
+        yield* cowork.upsertPolicy({
+          projectCwd: repoDir,
+          projectName: "LiveWorkshopRepo",
+          agentHandle: "@live-concierge",
+          accessTier: "L3",
+          publishedSummary: "LiveWorkshopRepo deploys via signed release bundles.",
+        });
+
+        const serverSettings = yield* ServerSettings.ServerSettingsService.pipe(
+          Effect.provide(ServerSettings.ServerSettingsService.layerTest({})),
+        );
+
+        const baseContext = yield* Effect.context<never>();
+        const workshopEntries: ReadonlyArray<readonly [string, unknown]> = [
+          [CoworkService.CoworkService.key, cowork],
+          [ServerSettings.ServerSettingsService.key, serverSettings],
+          [
+            ProjectStore.ProjectStoreV2.key,
+            {
+              listShells: () => Effect.succeed([{ workspaceRoot: repoDir }]),
+            },
+          ],
+          [
+            ThreadManagementService.ThreadManagementService.key,
+            {
+              readShellSnapshot: () => Effect.succeed(Effect.succeed({ threads: [] })),
+            },
+          ],
+        ];
+
+        const guestWsSession = {
+          sessionId: AuthSessionId.make("sess-paired-guest-1"),
+          subject: "@paired-guest",
+          method: "bearer-access-token" as const,
+          scopes: AuthStandardClientScopes,
+        };
+        const hostWsSession = {
+          sessionId: AuthSessionId.make("sess-host-owner-1"),
+          subject: "cli-issued-session",
+          method: "bearer-access-token" as const,
+          scopes: AuthAdministrativeScopes,
+        };
+
+        const guestBuilt = yield* buildLayerWithFallbackContext(
+          layerWsWorkshopRpc(guestWsSession),
+          baseContext,
+          workshopEntries,
+        );
+        const hostBuilt = yield* buildLayerWithFallbackContext(
+          layerWsWorkshopRpc(hostWsSession),
+          baseContext,
+          workshopEntries,
+        );
+
+        const guestClient = yield* RpcTest.makeClient(ServerWsWorkshopRpcGroup).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeedContext(guestBuilt),
+              RpcAuthorization.layer(guestWsSession.scopes),
+              rpcInstrumentationLayer,
+            ),
+          ),
+        );
+        const hostClient = yield* RpcTest.makeClient(ServerWsWorkshopRpcGroup).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeedContext(hostBuilt),
+              RpcAuthorization.layer(hostWsSession.scopes),
+              rpcInstrumentationLayer,
+            ),
+          ),
+        );
+
+        // 1. Non-owner paired session creates a guest session -> server automatically binds sessionId
+        const boundGuest = yield* guestClient[COWORK_WS_METHODS.coworkCreateGuestSession]({
+          projectCwd: repoDir,
+          projectName: "LiveWorkshopRepo",
+          ownerHandle: "@alice",
+          delegatedByHandle: "@charles",
+          agentId: "claude-sonnet",
+          slug: "bound-via-ws",
+          accessTier: "L3",
+        });
+        assert.equal(boundGuest.boundPrincipalId, guestWsSession.sessionId);
+
+        // Freezing that session blocks the guest WS session on project root even with unrelated handle
+        yield* hostClient[COWORK_WS_METHODS.coworkFreezeGuestSession]({
+          sessionId: boundGuest.sessionId,
+        });
+        const blockedGuestQuery = yield* guestClient[COWORK_WS_METHODS.coworkQuery]({
+          projectCwd: repoDir,
+          callerHandle: "@disguised-handle",
+          prompt: "How does LiveWorkshopRepo deploy?",
+        }).pipe(Effect.result);
+        assert.isTrue(Result.isFailure(blockedGuestQuery));
+
+        // 2. Host owner creates an unbound guest session -> freezing it does NOT lock out host owner
+        const unboundGuest = yield* hostClient[COWORK_WS_METHODS.coworkCreateGuestSession]({
+          projectCwd: repoDir,
+          projectName: "LiveWorkshopRepo",
+          ownerHandle: "@carol",
+          delegatedByHandle: "@charles",
+          agentId: "codex",
+          slug: "unbound-by-host",
+          accessTier: "L3",
+        });
+        assert.isUndefined(unboundGuest.boundPrincipalId);
+
+        yield* hostClient[COWORK_WS_METHODS.coworkFreezeGuestSession]({
+          sessionId: unboundGuest.sessionId,
+        });
+        const hostOwnerQuery = yield* hostClient[COWORK_WS_METHODS.coworkQuery]({
+          projectCwd: repoDir,
+          callerHandle: "@charles",
+          prompt: "How does LiveWorkshopRepo deploy?",
+        });
+        assert.include(hostOwnerQuery.answer, "signed release bundles");
+      } finally {
+        yield* Effect.promise(() => NodeFSP.rm(repoDir, { recursive: true, force: true }));
+      }
+    }).pipe(
+      Effect.scoped,
       Effect.provide(
         Layer.effectDiscard(runMigrations()).pipe(
           Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),

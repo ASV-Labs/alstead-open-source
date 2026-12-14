@@ -220,6 +220,19 @@ export interface CoworkAssertGuestTargetInput extends CoworkGuestTargetInput {
 export interface CoworkQueryTrustedContext {
   readonly authenticatedCallerId: string;
   readonly authenticatedCallerLabel?: string | undefined;
+  /**
+   * Server-derived host-owner flag (true only when the transport session holds administrative
+   * host scopes such as `AuthAccessWriteScope`). Never client-supplied.
+   */
+  readonly isHostOwner?: boolean | undefined;
+}
+
+/**
+ * Server-only out-of-band binding context for `createGuestSession`. Clients MUST NOT be able
+ * to choose or forge `boundPrincipalId` via RPC payload.
+ */
+export interface CoworkCreateGuestSessionServerContext {
+  readonly boundPrincipalId?: string | undefined;
 }
 
 export interface CoworkServiceShape {
@@ -235,6 +248,7 @@ export interface CoworkServiceShape {
   }) => Effect.Effect<ReadonlyArray<CoworkGuestSession>, CoworkError>;
   readonly createGuestSession: (
     input: CoworkCreateGuestSessionInput,
+    serverContext?: CoworkCreateGuestSessionServerContext,
   ) => Effect.Effect<CoworkGuestSession, CoworkError>;
   readonly freezeGuestSession: (
     input: CoworkSessionIdInput,
@@ -993,7 +1007,7 @@ export function makeCoworkService(
     );
   };
 
-  const createGuestSession: CoworkServiceShape["createGuestSession"] = (input) =>
+  const createGuestSession: CoworkServiceShape["createGuestSession"] = (input, serverContext) =>
     Effect.gen(function* () {
       const cwd = canonicalCwd(input.projectCwd);
       const policy = yield* findPolicy(cwd);
@@ -1046,8 +1060,8 @@ export function makeCoworkService(
         createdAt,
         updatedAt: createdAt,
         leaseExpiresAt,
-        ...(input.boundPrincipalId?.trim()
-          ? { boundPrincipalId: input.boundPrincipalId.trim() }
+        ...(serverContext?.boundPrincipalId?.trim()
+          ? { boundPrincipalId: serverContext.boundPrincipalId.trim() }
           : {}),
       };
 
@@ -1295,97 +1309,103 @@ export function makeCoworkService(
       }
 
       // 2. Session-level lockout enforcement on project root queries (WS cowork.query and MCP):
-      //    (a) Exact transport-session principal binding (`bound_principal_id`): freezing or
-      //        revoking a bound guest session blocks THAT authenticated session even if its
-      //        display label or callerHandle does not match `owner_handle`.
-      //    (b) Fail-closed unbound freeze guard: if an unbound guest session (`bound_principal_id IS NULL`)
-      //        is frozen on this project, external queries to the project root fail closed unless the
-      //        caller proves membership in a separate explicitly `active` bound session.
-      //    (c) Additional handle/agent-id denial for defense in depth.
-      const projectGuestSessions = yield* sql<GuestSessionRow>`
-        SELECT * FROM cowork_guest_sessions
-        WHERE project_cwd = ${cwd}
-        ORDER BY updated_at DESC, created_at DESC
-      `.pipe(Effect.mapError((error) => toCoworkError("db_error", error)));
-      if (projectGuestSessions.length > 0) {
-        const rawCallerTokens = new Set<string>([authenticatedCallerId]);
-        const strippedCallerId = authenticatedCallerId.replace(
-          /^(?:mcp-client|mcp-thread|session|thread):/i,
-          "",
-        );
-        if (strippedCallerId.length > 0) rawCallerTokens.add(strippedCallerId);
-        if (input.callerAgentId?.trim()) rawCallerTokens.add(input.callerAgentId.trim());
+      //    Host owners (`trustedContext.isHostOwner === true`, derived strictly server-side from
+      //    administrative scopes) are never locked out of their own project root by guest freezes.
+      //    For non-owner callers:
+      //    (a) Exact transport-session principal binding (`bound_principal_id`, server-bound only):
+      //        freezing or revoking a bound guest session blocks THAT authenticated session even if
+      //        its display label or callerHandle does not match `owner_handle`.
+      //    (b) Legacy 1.4.0 unbound freeze guard (`bound_principal_id IS NULL`): do NOT lock out
+      //        other distinct labeled teammates; only fail closed for unlabeled non-owner sessions
+      //        that lack both a distinct verified label and an active bound session.
+      //    (c) Additional handle/agent-id/session-id denial for defense in depth.
+      if (trustedContext.isHostOwner !== true) {
+        const projectGuestSessions = yield* sql<GuestSessionRow>`
+          SELECT * FROM cowork_guest_sessions
+          WHERE project_cwd = ${cwd}
+          ORDER BY updated_at DESC, created_at DESC
+        `.pipe(Effect.mapError((error) => toCoworkError("db_error", error)));
+        if (projectGuestSessions.length > 0) {
+          const rawCallerTokens = new Set<string>([authenticatedCallerId]);
+          const strippedCallerId = authenticatedCallerId.replace(
+            /^(?:mcp-client|mcp-thread|session|thread):/i,
+            "",
+          );
+          if (strippedCallerId.length > 0) rawCallerTokens.add(strippedCallerId);
+          if (input.callerAgentId?.trim()) rawCallerTokens.add(input.callerAgentId.trim());
 
-        const callerNorms = new Set<string>();
-        for (const token of rawCallerTokens) {
-          callerNorms.add(normalizeHandle(token));
-        }
-        if (authenticatedCallerLabel) {
-          callerNorms.add(normalizeHandle(authenticatedCallerLabel));
-        }
-        if (input.callerHandle.trim()) {
-          callerNorms.add(normalizeHandle(input.callerHandle));
-        }
+          const callerNorms = new Set<string>();
+          for (const token of rawCallerTokens) {
+            callerNorms.add(normalizeHandle(token));
+          }
+          if (authenticatedCallerLabel) {
+            callerNorms.add(normalizeHandle(authenticatedCallerLabel));
+          }
+          if (input.callerHandle.trim()) {
+            callerNorms.add(normalizeHandle(input.callerHandle));
+          }
 
-        const principalMatchesRow = (row: GuestSessionRow): boolean => {
-          const bound = row.bound_principal_id?.trim();
-          if (!bound) return false;
-          const strippedBound = bound.replace(/^(?:mcp-client|mcp-thread|session|thread):/i, "");
-          return rawCallerTokens.has(bound) || rawCallerTokens.has(strippedBound);
-        };
+          const principalMatchesRow = (row: GuestSessionRow): boolean => {
+            const bound = row.bound_principal_id?.trim();
+            if (!bound) return false;
+            const strippedBound = bound.replace(/^(?:mcp-client|mcp-thread|session|thread):/i, "");
+            return rawCallerTokens.has(bound) || rawCallerTokens.has(strippedBound);
+          };
 
-        // (a) Bound-principal session lockout (label-independent)
-        const boundMatches = projectGuestSessions.filter(principalMatchesRow);
-        const frozenBound = boundMatches.find((row) => row.status === "frozen");
-        if (frozenBound) {
-          return yield* new CoworkError({
-            code: "access_denied",
-            message: `Co-Work guest session ${frozenBound.session_id} (bound principal) is frozen on ${policy.projectName}.`,
-          });
-        }
-        const hasActiveBound = boundMatches.some((row) => row.status === "active");
-        const revokedBound = boundMatches.find((row) => row.status === "revoked");
-        if (!hasActiveBound && revokedBound) {
-          return yield* new CoworkError({
-            code: "access_denied",
-            message: `Co-Work guest session ${revokedBound.session_id} (bound principal) has been revoked on ${policy.projectName}.`,
-          });
-        }
+          // (a) Bound-principal session lockout (label-independent)
+          const boundMatches = projectGuestSessions.filter(principalMatchesRow);
+          const frozenBound = boundMatches.find((row) => row.status === "frozen");
+          if (frozenBound) {
+            return yield* new CoworkError({
+              code: "access_denied",
+              message: `Co-Work guest session ${frozenBound.session_id} (bound principal) is frozen on ${policy.projectName}.`,
+            });
+          }
+          const hasActiveBound = boundMatches.some((row) => row.status === "active");
+          const revokedBound = boundMatches.find((row) => row.status === "revoked");
+          if (!hasActiveBound && revokedBound) {
+            return yield* new CoworkError({
+              code: "access_denied",
+              message: `Co-Work guest session ${revokedBound.session_id} (bound principal) has been revoked on ${policy.projectName}.`,
+            });
+          }
 
-        // (b) Unbound frozen guest session fails closed on project root unless caller holds a
-        //     distinct explicitly active bound session.
-        const unboundFrozen = projectGuestSessions.find(
-          (row) => row.status === "frozen" && !row.bound_principal_id?.trim(),
-        );
-        if (unboundFrozen && !hasActiveBound) {
-          return yield* new CoworkError({
-            code: "access_denied",
-            message: `Co-Work guest session ${unboundFrozen.session_id} for ${unboundFrozen.owner_handle} is frozen on ${policy.projectName}.`,
-          });
-        }
+          // (b) Legacy 1.4.0 unbound frozen guest session: fail closed only for unlabeled
+          //     non-owner sessions without an active bound session so distinct labeled teammates
+          //     are not locked out of the project root.
+          const unboundFrozen = projectGuestSessions.find(
+            (row) => row.status === "frozen" && !row.bound_principal_id?.trim(),
+          );
+          if (unboundFrozen && !hasActiveBound && !authenticatedCallerLabel) {
+            return yield* new CoworkError({
+              code: "access_denied",
+              message: `Co-Work guest session ${unboundFrozen.session_id} for ${unboundFrozen.owner_handle} is frozen on ${policy.projectName}.`,
+            });
+          }
 
-        // (c) Defense-in-depth match on session_id, agent_id, or owner_handle
-        const matchingSessions = projectGuestSessions.filter(
-          (row) =>
-            rawCallerTokens.has(row.session_id) ||
-            rawCallerTokens.has(row.agent_id) ||
-            callerNorms.has(normalizeHandle(row.owner_handle)) ||
-            callerNorms.has(normalizeHandle(row.agent_id)),
-        );
-        const frozenSession = matchingSessions.find((row) => row.status === "frozen");
-        if (frozenSession) {
-          return yield* new CoworkError({
-            code: "access_denied",
-            message: `Co-Work guest session ${frozenSession.session_id} for ${frozenSession.owner_handle} is frozen on ${policy.projectName}.`,
-          });
-        }
-        const hasActiveSession = matchingSessions.some((row) => row.status === "active");
-        const revokedSession = matchingSessions.find((row) => row.status === "revoked");
-        if (!hasActiveSession && revokedSession) {
-          return yield* new CoworkError({
-            code: "access_denied",
-            message: `Co-Work guest session ${revokedSession.session_id} for ${revokedSession.owner_handle} has been revoked on ${policy.projectName}.`,
-          });
+          // (c) Defense-in-depth match on session_id, agent_id, or owner_handle
+          const matchingSessions = projectGuestSessions.filter(
+            (row) =>
+              rawCallerTokens.has(row.session_id) ||
+              rawCallerTokens.has(row.agent_id) ||
+              callerNorms.has(normalizeHandle(row.owner_handle)) ||
+              callerNorms.has(normalizeHandle(row.agent_id)),
+          );
+          const frozenSession = matchingSessions.find((row) => row.status === "frozen");
+          if (frozenSession) {
+            return yield* new CoworkError({
+              code: "access_denied",
+              message: `Co-Work guest session ${frozenSession.session_id} for ${frozenSession.owner_handle} is frozen on ${policy.projectName}.`,
+            });
+          }
+          const hasActiveSession = matchingSessions.some((row) => row.status === "active");
+          const revokedSession = matchingSessions.find((row) => row.status === "revoked");
+          if (!hasActiveSession && revokedSession) {
+            return yield* new CoworkError({
+              code: "access_denied",
+              message: `Co-Work guest session ${revokedSession.session_id} for ${revokedSession.owner_handle} has been revoked on ${policy.projectName}.`,
+            });
+          }
         }
       }
 

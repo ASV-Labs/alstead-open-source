@@ -1014,7 +1014,7 @@ describe("CoworkService (RFC-001)", () => {
   );
 
   it.effect(
-    "ties query lockout to the authenticated session principal (blocking project-root queries even when display label differs) and fails closed on unbound frozen sessions",
+    "binds guest principals only via serverContext, blocks disguised bound sessions, and avoids locking out host owners or distinct teammates on legacy unbound freezes",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -1041,27 +1041,46 @@ describe("CoworkService (RFC-001)", () => {
             publishedSummary: "BoundProject deploys via signed artifacts.",
           });
 
-          // 1. Two distinct bound guest sessions on the same project
-          const aliceSession = yield* service.createGuestSession({
+          // 0. Client RPC payload MUST NOT be able to forge boundPrincipalId:
+          //    passing boundPrincipalId inside input (casting around schema) is ignored unless
+          //    supplied via server-only out-of-band serverContext.
+          const forgedInputAttempt = yield* service.createGuestSession({
             projectCwd: repoDir,
             projectName: "BoundProject",
-            ownerHandle: "@alice",
+            ownerHandle: "@forger",
             delegatedByHandle: "@charles",
-            agentId: "claude-sonnet",
-            slug: "alice-bound",
+            agentId: "forger-agent",
+            slug: "forger-attempt",
             accessTier: "L3",
-            boundPrincipalId: "mcp-client:guest-sess-alice",
+            ...({ boundPrincipalId: "mcp-client:forged-id" } as Record<string, unknown>),
           });
-          const bobSession = yield* service.createGuestSession({
-            projectCwd: repoDir,
-            projectName: "BoundProject",
-            ownerHandle: "@bob",
-            delegatedByHandle: "@charles",
-            agentId: "codex",
-            slug: "bob-bound",
-            accessTier: "L3",
-            boundPrincipalId: "mcp-client:guest-sess-bob",
-          });
+          expect(forgedInputAttempt.boundPrincipalId).toBeUndefined();
+
+          // 1. Two distinct server-bound guest sessions on the same project
+          const aliceSession = yield* service.createGuestSession(
+            {
+              projectCwd: repoDir,
+              projectName: "BoundProject",
+              ownerHandle: "@alice",
+              delegatedByHandle: "@charles",
+              agentId: "claude-sonnet",
+              slug: "alice-bound",
+              accessTier: "L3",
+            },
+            { boundPrincipalId: "mcp-client:guest-sess-alice" },
+          );
+          const bobSession = yield* service.createGuestSession(
+            {
+              projectCwd: repoDir,
+              projectName: "BoundProject",
+              ownerHandle: "@bob",
+              delegatedByHandle: "@charles",
+              agentId: "codex",
+              slug: "bob-bound",
+              accessTier: "L3",
+            },
+            { boundPrincipalId: "mcp-client:guest-sess-bob" },
+          );
           expect(aliceSession.boundPrincipalId).toBe("mcp-client:guest-sess-alice");
           expect(bobSession.boundPrincipalId).toBe("mcp-client:guest-sess-bob");
 
@@ -1114,8 +1133,7 @@ describe("CoworkService (RFC-001)", () => {
             .pipe(Effect.flip);
           expect(revokedDisguisedErr.code).toBe("access_denied");
 
-          // 2. Unbound frozen guest session (no boundPrincipalId): fails closed on PROJECT ROOT
-          // even when caller's label and handle do NOT match ownerHandle!
+          // 2. Legacy 1.4.0 unbound frozen guest session (bound_principal_id IS NULL):
           const unboundSession = yield* service.createGuestSession({
             projectCwd: repoDir,
             projectName: "BoundProject",
@@ -1125,22 +1143,68 @@ describe("CoworkService (RFC-001)", () => {
             slug: "carol-unbound",
             accessTier: "L3",
           });
+          expect(unboundSession.boundPrincipalId).toBeUndefined();
           yield* service.freezeGuestSession({ sessionId: unboundSession.sessionId });
 
-          const unboundFrozenErr = yield* service
+          // (a) Host owner (server-derived isHostOwner: true) MUST NOT be locked out of project root
+          const hostOwnerReply = yield* service.query(
+            {
+              projectCwd: repoDir,
+              callerHandle: "@charles",
+              prompt: "How does BoundProject deploy?",
+            },
+            {
+              authenticatedCallerId: "host-admin-sess-1",
+              authenticatedCallerLabel: "cli-issued-session",
+              isHostOwner: true,
+            },
+          );
+          expect(hostOwnerReply.answer).toContain("signed artifacts");
+
+          // (b) Distinct verified teammate (@dave) MUST NOT be locked out by @carol's unbound freeze
+          const distinctTeammateReply = yield* service.query(
+            {
+              projectCwd: repoDir,
+              callerHandle: "@dave",
+              prompt: "How does BoundProject deploy?",
+            },
+            {
+              authenticatedCallerId: "mcp-client:dave-sess-99",
+              authenticatedCallerLabel: "@dave",
+            },
+          );
+          expect(distinctTeammateReply.answer).toContain("signed artifacts");
+
+          // (c) @carol herself IS blocked on project root
+          const carolFrozenErr = yield* service
             .query(
               {
                 projectCwd: repoDir,
-                callerHandle: "@completely-different",
+                callerHandle: "@carol",
+                prompt: "How does BoundProject deploy?",
+              },
+              {
+                authenticatedCallerId: "mcp-client:carol-sess-1",
+                authenticatedCallerLabel: "@carol",
+              },
+            )
+            .pipe(Effect.flip);
+          expect(carolFrozenErr.code).toBe("access_denied");
+
+          // (d) Unlabeled non-owner session fails closed when an unbound guest is frozen
+          const unlabeledNonOwnerErr = yield* service
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@anonymous",
                 prompt: "How does BoundProject deploy?",
               },
               {
                 authenticatedCallerId: "mcp-client:unknown-sess-77",
-                authenticatedCallerLabel: "@non-matching-label",
               },
             )
             .pipe(Effect.flip);
-          expect(unboundFrozenErr.code).toBe("access_denied");
+          expect(unlabeledNonOwnerErr.code).toBe("access_denied");
         } finally {
           yield* Effect.promise(() => NodeFSP.rm(repoDir, { recursive: true, force: true }));
         }

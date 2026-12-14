@@ -27,6 +27,7 @@ import {
   authScopeResponse,
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
+  AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   type AuthEnvironmentScope,
@@ -750,8 +751,8 @@ const PROVIDER_STATUS_DEBOUNCE_MS = 200;
 
 // Middleware added later wraps middleware added earlier, so instrumentation wraps authorization.
 const ServerWsCoreRpcGroup = WsCoreRpcGroup.middleware(RpcInstrumentation);
-const ServerWsWorkspaceRpcGroup = WsWorkspaceRpcGroup.middleware(RpcInstrumentation);
-const ServerWsWorkshopRpcGroup = WsWorkshopRpcGroup.middleware(RpcInstrumentation);
+export const ServerWsWorkspaceRpcGroup = WsWorkspaceRpcGroup.middleware(RpcInstrumentation);
+export const ServerWsWorkshopRpcGroup = WsWorkshopRpcGroup.middleware(RpcInstrumentation);
 const ServerWsRpcGroup = ServerWsCoreRpcGroup.merge(
   ServerWsWorkspaceRpcGroup,
   ServerWsWorkshopRpcGroup,
@@ -1345,7 +1346,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
   },
 );
 
-const layerWsRpc = (
+export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientOrigin: OrchestrationClientOrigin,
   previewAutomationBroker: PreviewAutomationBroker.PreviewAutomationBroker["Service"],
@@ -3507,9 +3508,10 @@ const layerWsRpc = (
  * `toLayer` over every RPC is more than the type checker will instantiate (see
  * `WsWorkshopRpcGroup`).
  */
-const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
+export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
   ServerWsWorkshopRpcGroup.toLayer(
     Effect.gen(function* () {
+      const isHostOwner = session.scopes.includes(AuthAccessWriteScope);
       const agentBoard = yield* AgentBoard.AgentBoardService;
       const alsteadBoardSync = yield* AlsteadBoardSync.AlsteadBoardSync;
       const localModels = yield* LocalModels.LocalModels;
@@ -3623,7 +3625,12 @@ const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
         [COWORK_WS_METHODS.coworkListGuestSessions]: (input) => cowork.listGuestSessions(input),
         [COWORK_WS_METHODS.coworkCreateGuestSession]: (input) =>
           assertRegisteredCoworkCwd(input.projectCwd).pipe(
-            Effect.andThen(cowork.createGuestSession(input)),
+            Effect.andThen(
+              cowork.createGuestSession(
+                input,
+                isHostOwner ? undefined : { boundPrincipalId: session.sessionId },
+              ),
+            ),
           ),
         [COWORK_WS_METHODS.coworkFreezeGuestSession]: (input) => cowork.freezeGuestSession(input),
         [COWORK_WS_METHODS.coworkRevokeGuestSession]: (input) => cowork.revokeGuestSession(input),
@@ -3634,6 +3641,7 @@ const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
                 cowork.query(input, {
                   authenticatedCallerId: session.sessionId,
                   ...(session.subject.trim() ? { authenticatedCallerLabel: session.subject } : {}),
+                  isHostOwner,
                 }),
               ),
             ),
