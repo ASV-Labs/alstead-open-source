@@ -746,7 +746,7 @@ export const layer = Layer.effect(
       readonly id: ScheduledTaskId;
       readonly completedAtIso: string;
       readonly nextRunAtIso: string | null;
-      readonly status: "succeeded" | "failed";
+      readonly status: "succeeded" | "skipped" | "failed";
       readonly error: string | null;
       readonly startedAtIso: string;
       readonly incrementRunCount?: boolean;
@@ -898,7 +898,7 @@ export const layer = Layer.effect(
           if (gateOutcome._tag !== "passed") {
             const completedAt = yield* localNow;
             const lastRunStatus =
-              gateOutcome._tag === "skipped" ? ("succeeded" as const) : ("failed" as const);
+              gateOutcome._tag === "skipped" ? ("skipped" as const) : ("failed" as const);
             const lastRunError =
               gateOutcome._tag === "skipped"
                 ? null

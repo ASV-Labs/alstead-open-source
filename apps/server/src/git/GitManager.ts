@@ -43,7 +43,12 @@ import {
   type VcsCreateWorktreeInput,
   type VcsCreateWorktreeResult,
 } from "@t3tools/contracts";
-import { appendAgentCommitTrailers } from "@t3tools/shared/agentAttribution";
+import {
+  appendAgentCommitTrailers,
+  isGuestWorktreeBranch,
+  parseGuestBranchOwner,
+  type AgentCommitAttributionInput,
+} from "@t3tools/shared/agentAttribution";
 import {
   hasProjectSettingsOverrides,
   resolveProjectSettings,
@@ -82,6 +87,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as CoworkService from "../cowork/CoworkService.ts";
 import type { GitManagerServiceError } from "@t3tools/contracts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
@@ -726,6 +732,7 @@ export const make = Effect.gen(function* () {
 
   const sourceControlProvider = (cwd: string) => sourceControlProviders.resolve({ cwd });
   const serverSettingsService = yield* ServerSettings.ServerSettingsService;
+  const coworkOption = yield* Effect.serviceOption(CoworkService.CoworkService);
   const threads = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
   /** Environment settings with the acting project's overrides applied. */
@@ -2196,10 +2203,68 @@ export const make = Effect.gen(function* () {
             },
           }
         : null;
-    const attributedMessage = commitAttribution
+    const cowork = Option.getOrUndefined(
+      Option.isSome(coworkOption)
+        ? coworkOption
+        : yield* Effect.serviceOption(CoworkService.CoworkService),
+    );
+    const guestSession = cowork
+      ? yield* cowork
+          .findGuestSessionForTarget({
+            cwd,
+            ...(branch ? { branchName: branch } : {}),
+          })
+          .pipe(Effect.orElseSucceed(() => null))
+      : null;
+    if (guestSession && (guestSession.status === "frozen" || guestSession.status === "revoked")) {
+      return yield* new GitManagerError({
+        operation: "runCommitStep",
+        cwd,
+        detail:
+          guestSession.status === "revoked"
+            ? `Guest Co-Work session ${guestSession.sessionId} (${guestSession.branchName}) has been revoked.`
+            : `Guest Co-Work session ${guestSession.sessionId} (${guestSession.branchName}) is frozen; commits are blocked.`,
+      });
+    }
+
+    let effectiveAttribution: AgentCommitAttributionInput | undefined =
+      commitAttribution && commitAttribution.agents.length > 0 ? commitAttribution : undefined;
+    if (!effectiveAttribution) {
+      if (guestSession) {
+        effectiveAttribution = {
+          agents: [
+            {
+              agentId: guestSession.agentId,
+              displayName: guestSession.agentDisplayName,
+              ...(guestSession.provider !== undefined ? { provider: guestSession.provider } : {}),
+              ...(guestSession.model !== undefined ? { model: guestSession.model } : {}),
+              ownerHandle: guestSession.ownerHandle,
+            },
+          ],
+          operatorHandle: guestSession.ownerHandle,
+          delegatedByHandle: guestSession.delegatedByHandle,
+          accessTier: guestSession.accessTier,
+          sessionId: guestSession.sessionId,
+        };
+      } else if (branch && isGuestWorktreeBranch(branch)) {
+        const ownerHandle = parseGuestBranchOwner(branch) ?? undefined;
+        effectiveAttribution = {
+          agents: [
+            {
+              agentId: "cowork-guest",
+              displayName: ownerHandle ? `Alstead Guest (${ownerHandle})` : "Alstead Guest Agent",
+              ...(ownerHandle ? { ownerHandle } : {}),
+            },
+          ],
+          ...(ownerHandle ? { operatorHandle: ownerHandle } : {}),
+        };
+      }
+    }
+
+    const attributedMessage = effectiveAttribution
       ? appendAgentCommitTrailers(
           formatCommitMessage(suggestion.subject, suggestion.body),
-          commitAttribution,
+          effectiveAttribution,
         )
       : null;
     const parsedAttributed = attributedMessage ? parseCustomCommitMessage(attributedMessage) : null;

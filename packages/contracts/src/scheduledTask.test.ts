@@ -101,4 +101,8 @@ describe("ScheduledTask gateScript", () => {
     expect(() => decodeUpsertInput({ ...baseUpsert, gateScript: "   " })).toThrow();
     expect(() => decodeTask({ ...baseTask, gateScript: "" })).toThrow();
   });
+
+  it("accepts skipped lastRunStatus for gate-skipped scheduled tasks", () => {
+    expect(decodeTask({ ...baseTask, lastRunStatus: "skipped" }).lastRunStatus).toBe("skipped");
+  });
 });

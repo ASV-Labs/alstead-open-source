@@ -41,6 +41,7 @@ import {
 import {
   formatGuestWorktreeBranch,
   formatGuestWorktreeRelPath,
+  isGuestWorktreeBranch,
   normalizeHandle,
   parseAgentCommitTrailers,
   scrubCoworkOutput,
@@ -50,8 +51,11 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+
+import * as ServerSettings from "../serverSettings.ts";
 
 const StringArrayFromJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeStringArrayJson = Schema.decodeUnknownSync(StringArrayFromJson);
@@ -65,6 +69,8 @@ const MAX_INSPECTED_FILES = 300;
 const MAX_INSPECTED_FILE_BYTES = 256 * 1024;
 const MAX_CITATIONS = 4;
 const GIT_TIMEOUT_MS = 4_000;
+const GIT_WORKTREE_TIMEOUT_MS = 15_000;
+const GUEST_WORKTREES_REL_PREFIX = ".alstead/guest-worktrees/";
 
 const SKIPPED_DIRS = new Set([
   ".git",
@@ -193,6 +199,16 @@ export interface CoworkDigestProjectSource {
 export interface CoworkServiceOptions {
   readonly now?: () => Date;
   readonly generateId?: (prefix: string) => string;
+  readonly getServerWatchlist?: () => Effect.Effect<ReadonlyArray<string>>;
+}
+
+export interface CoworkGuestTargetInput {
+  readonly cwd?: string | undefined;
+  readonly branchName?: string | undefined;
+}
+
+export interface CoworkAssertGuestTargetInput extends CoworkGuestTargetInput {
+  readonly operation: "read" | "write";
 }
 
 /**
@@ -225,6 +241,12 @@ export interface CoworkServiceShape {
   readonly revokeGuestSession: (
     input: CoworkSessionIdInput,
   ) => Effect.Effect<CoworkGuestSession, CoworkError>;
+  readonly findGuestSessionForTarget: (
+    input: CoworkGuestTargetInput,
+  ) => Effect.Effect<CoworkGuestSession | null, CoworkError>;
+  readonly assertGuestTargetAllowed: (
+    input: CoworkAssertGuestTargetInput,
+  ) => Effect.Effect<void, CoworkError>;
   readonly query: (
     input: CoworkQueryInput,
     trustedContext: CoworkQueryTrustedContext,
@@ -412,6 +434,167 @@ async function runGitSafe(cwd: string, args: ReadonlyArray<string>): Promise<str
   }
 }
 
+async function runGitWorktreeChecked(
+  cwd: string,
+  args: ReadonlyArray<string>,
+): Promise<{ readonly stdout: string; readonly stderr: string }> {
+  const result = await execFileAsync("git", ["-C", cwd, ...args], {
+    maxBuffer: 4 * 1024 * 1024,
+    timeout: GIT_WORKTREE_TIMEOUT_MS,
+  });
+  return { stdout: result.stdout, stderr: result.stderr };
+}
+
+function isPathInsideOrEqual(root: string, target: string): boolean {
+  return target === root || target.startsWith(`${root}${NodePath.sep}`);
+}
+
+function isPathStrictlyInside(root: string, target: string): boolean {
+  return target !== root && target.startsWith(`${root}${NodePath.sep}`);
+}
+
+async function ensureAlsteadGitInfoExcluded(realRoot: string, gitCommonDir: string): Promise<void> {
+  const resolvedCommonDir = NodePath.resolve(realRoot, gitCommonDir.trim());
+  const excludePath = NodePath.join(resolvedCommonDir, "info", "exclude");
+  await NodeFSP.mkdir(NodePath.dirname(excludePath), { recursive: true });
+  const existing = await NodeFSP.readFile(excludePath, "utf8").catch(() => "");
+  const lines = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
+  if (lines.has(".alstead/") || lines.has("/.alstead/") || lines.has(".alstead")) {
+    return;
+  }
+  const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+  await NodeFSP.writeFile(
+    excludePath,
+    `${existing}${prefix}# Alstead Co-Work guest worktrees\n.alstead/\n`,
+    "utf8",
+  );
+}
+
+async function createIsolatedGuestWorktree(input: {
+  readonly projectCwd: string;
+  readonly worktreeRelPath: string;
+  readonly branchName: string;
+}): Promise<void> {
+  const normalizedRel = input.worktreeRelPath.replace(/\\/g, "/");
+  if (
+    !normalizedRel.startsWith(GUEST_WORKTREES_REL_PREFIX) ||
+    normalizedRel.includes("..") ||
+    normalizedRel.includes("\0")
+  ) {
+    throw new CoworkError({
+      code: "invalid_path",
+      message: `Refusing to create guest worktree outside ${GUEST_WORKTREES_REL_PREFIX}: ${input.worktreeRelPath}`,
+    });
+  }
+
+  const realRoot = await NodeFSP.realpath(input.projectCwd).catch(() => null);
+  if (!realRoot) {
+    throw new CoworkError({
+      code: "invalid_cwd",
+      message: `Project directory does not exist: ${input.projectCwd}`,
+    });
+  }
+
+  const gitCommonDirRaw = await runGitSafe(realRoot, ["rev-parse", "--git-common-dir"]);
+  if (!gitCommonDirRaw || gitCommonDirRaw.trim().length === 0) {
+    throw new CoworkError({
+      code: "git_worktree_failed",
+      message: `Guest worktree sessions require a Git repository: ${input.projectCwd}`,
+    });
+  }
+
+  const absWorktreePath = NodePath.resolve(realRoot, normalizedRel);
+  const absGuestRoot = NodePath.resolve(realRoot, GUEST_WORKTREES_REL_PREFIX);
+  if (
+    !isPathStrictlyInside(realRoot, absWorktreePath) ||
+    !isPathStrictlyInside(absGuestRoot, absWorktreePath)
+  ) {
+    throw new CoworkError({
+      code: "invalid_path",
+      message: `Resolved guest worktree path escapes project root: ${input.worktreeRelPath}`,
+    });
+  }
+
+  const parentDir = NodePath.dirname(absWorktreePath);
+  await NodeFSP.mkdir(parentDir, { recursive: true });
+  const realParentDir = await NodeFSP.realpath(parentDir).catch(() => null);
+  if (!realParentDir || !isPathStrictlyInside(realRoot, realParentDir)) {
+    throw new CoworkError({
+      code: "invalid_path",
+      message: `Guest worktree parent directory escapes project root via symlink: ${input.worktreeRelPath}`,
+    });
+  }
+
+  await ensureAlsteadGitInfoExcluded(realRoot, gitCommonDirRaw);
+
+  try {
+    await runGitWorktreeChecked(realRoot, [
+      "worktree",
+      "add",
+      "-b",
+      input.branchName,
+      absWorktreePath,
+    ]);
+  } catch (error) {
+    const stderr =
+      typeof error === "object" && error !== null && "stderr" in error
+        ? String((error as { readonly stderr?: unknown }).stderr ?? "").trim()
+        : "";
+    const detail = stderr || (error instanceof Error ? error.message : String(error));
+    throw new CoworkError({
+      code: "git_worktree_failed",
+      message: `Failed to create guest git worktree (${input.branchName}): ${detail}`,
+    });
+  }
+}
+
+async function removeIsolatedGuestWorktree(input: {
+  readonly projectCwd: string;
+  readonly worktreeRelPath: string;
+}): Promise<void> {
+  const normalizedRel = input.worktreeRelPath.replace(/\\/g, "/");
+  if (
+    !normalizedRel.startsWith(GUEST_WORKTREES_REL_PREFIX) ||
+    normalizedRel.includes("..") ||
+    normalizedRel.includes("\0")
+  ) {
+    return;
+  }
+
+  const realRoot = await NodeFSP.realpath(input.projectCwd).catch(() => null);
+  if (!realRoot) return;
+
+  const absGuestRoot = NodePath.resolve(realRoot, GUEST_WORKTREES_REL_PREFIX);
+  const absWorktreePath = NodePath.resolve(realRoot, normalizedRel);
+  if (
+    !isPathStrictlyInside(realRoot, absWorktreePath) ||
+    !isPathStrictlyInside(absGuestRoot, absWorktreePath)
+  ) {
+    return;
+  }
+
+  const linkStat = await NodeFSP.lstat(absWorktreePath).catch(() => null);
+  if (!linkStat) {
+    await runGitSafe(realRoot, ["worktree", "prune"]);
+    return;
+  }
+  if (linkStat.isSymbolicLink()) {
+    return;
+  }
+  const realWorktreePath = await NodeFSP.realpath(absWorktreePath).catch(() => null);
+  if (!realWorktreePath || !isPathStrictlyInside(realRoot, realWorktreePath)) {
+    return;
+  }
+
+  try {
+    await runGitWorktreeChecked(realRoot, ["worktree", "remove", "--force", realWorktreePath]);
+  } catch {
+    // Best-effort fallback if worktree admin entry was already pruned or partially removed.
+    await NodeFSP.rm(realWorktreePath, { recursive: true, force: true }).catch(() => {});
+    await runGitSafe(realRoot, ["worktree", "prune"]);
+  }
+}
+
 async function readSafeTextFile(absPath: string): Promise<string | null> {
   try {
     const stat = await NodeFSP.stat(absPath);
@@ -586,6 +769,7 @@ async function collectAttributedCommits(
   projects: ReadonlyArray<CoworkDigestProjectSource>,
 ): Promise<ReadonlyArray<MorningBriefTeamworkCommitItem>> {
   const seenCwds = new Set<string>();
+  const seenCommitShas = new Set<string>();
   const items: MorningBriefTeamworkCommitItem[] = [];
 
   for (const project of projects) {
@@ -595,8 +779,9 @@ async function collectAttributedCommits(
 
     const logOutput = await runGitSafe(cwd, [
       "log",
+      "--branches",
       "--since=24 hours ago",
-      "--max-count=20",
+      "--max-count=30",
       "--format=%H%x1f%s%x1f%B%x1e",
     ]);
     if (!logOutput) continue;
@@ -611,6 +796,8 @@ async function collectAttributedCommits(
       const firstLineSubject = body.split(/\r?\n/)[0]?.trim() || subjectRaw?.trim();
       const subject = firstLineSubject;
       if (!commitSha || !subject) continue;
+      if (seenCommitShas.has(commitSha)) continue;
+      seenCommitShas.add(commitSha);
 
       const parsed = parseAgentCommitTrailers(body);
       if (parsed.agents.length === 0) continue;
@@ -639,6 +826,31 @@ export function makeCoworkService(
     options?.generateId ??
     ((prefix: string) =>
       `${prefix}_${nowDate().getTime().toString(36)}_${NodeCrypto.randomBytes(4).toString("hex")}`);
+
+  const resolveMergedWatchlist = (
+    requestWatchlist?: ReadonlyArray<string>,
+  ): Effect.Effect<ReadonlyArray<string>> =>
+    Effect.gen(function* () {
+      let serverTerms: ReadonlyArray<string> = [];
+      if (options?.getServerWatchlist !== undefined) {
+        serverTerms = yield* options.getServerWatchlist().pipe(Effect.orElseSucceed(() => []));
+      } else {
+        const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+        if (Option.isSome(settingsOption)) {
+          serverTerms = yield* settingsOption.value.getSettings.pipe(
+            Effect.map((settings) => settings.securityScanWatchlist),
+            Effect.orElseSucceed(() => []),
+          );
+        }
+      }
+      if (serverTerms.length === 0) {
+        return requestWatchlist ?? [];
+      }
+      if (!requestWatchlist || requestWatchlist.length === 0) {
+        return serverTerms;
+      }
+      return [...serverTerms, ...requestWatchlist];
+    });
 
   const findPolicy = (projectCwd: string): Effect.Effect<CoworkProjectPolicy | null, CoworkError> =>
     sql<PolicyRow>`
@@ -874,6 +1086,22 @@ export function makeCoworkService(
         )
       `.pipe(Effect.mapError((error) => toCoworkError("db_error", error)));
 
+      yield* Effect.tryPromise({
+        try: () =>
+          createIsolatedGuestWorktree({
+            projectCwd: session.projectCwd,
+            worktreeRelPath: session.worktreeRelPath,
+            branchName: session.branchName,
+          }),
+        catch: (error) => toCoworkError("git_worktree_failed", error),
+      }).pipe(
+        Effect.tapError(() =>
+          sql`DELETE FROM cowork_guest_sessions WHERE session_id = ${session.sessionId}`.pipe(
+            Effect.ignore,
+          ),
+        ),
+      );
+
       return session;
     });
 
@@ -908,6 +1136,17 @@ export function makeCoworkService(
         WHERE session_id = ${sessionId}
       `.pipe(Effect.mapError((error) => toCoworkError("db_error", error)));
 
+      if (targetStatus === "revoked") {
+        yield* Effect.tryPromise({
+          try: () =>
+            removeIsolatedGuestWorktree({
+              projectCwd: existing.project_cwd,
+              worktreeRelPath: existing.worktree_rel_path,
+            }),
+          catch: (error) => toCoworkError("git_worktree_remove_failed", error),
+        }).pipe(Effect.ignore);
+      }
+
       return {
         ...rowToGuestSession(existing),
         status: targetStatus,
@@ -920,6 +1159,75 @@ export function makeCoworkService(
 
   const revokeGuestSession: CoworkServiceShape["revokeGuestSession"] = (input) =>
     transitionGuestSession(input.sessionId, "revoked");
+
+  const findGuestSessionForTarget: CoworkServiceShape["findGuestSessionForTarget"] = (input) =>
+    Effect.gen(function* () {
+      const rawCwd = input.cwd?.trim();
+      const rawBranch = input.branchName?.trim();
+      if (!rawCwd && !rawBranch) return null;
+
+      const rows = yield* sql<GuestSessionRow>`
+        SELECT * FROM cowork_guest_sessions
+        ORDER BY updated_at DESC, created_at DESC
+      `.pipe(Effect.mapError((error) => toCoworkError("db_error", error)));
+
+      if (rows.length === 0) return null;
+
+      if (rawBranch && isGuestWorktreeBranch(rawBranch)) {
+        const byBranch = rows.find((row) => row.branch_name === rawBranch);
+        if (byBranch) return rowToGuestSession(byBranch);
+      }
+
+      if (rawCwd) {
+        const resolvedTarget = NodePath.resolve(rawCwd);
+        const realTarget = yield* Effect.promise(() =>
+          NodeFSP.realpath(resolvedTarget).catch(() => resolvedTarget),
+        );
+
+        for (const row of rows) {
+          const sessionAbs = NodePath.resolve(row.project_cwd, row.worktree_rel_path);
+          if (isPathInsideOrEqual(sessionAbs, resolvedTarget)) {
+            return rowToGuestSession(row);
+          }
+          const projectReal = yield* Effect.promise(() =>
+            NodeFSP.realpath(row.project_cwd).catch(() => row.project_cwd),
+          );
+          const sessionRealCandidate = NodePath.resolve(projectReal, row.worktree_rel_path);
+          if (
+            isPathInsideOrEqual(sessionRealCandidate, realTarget) ||
+            isPathInsideOrEqual(sessionRealCandidate, resolvedTarget)
+          ) {
+            return rowToGuestSession(row);
+          }
+          const sessionReal = yield* Effect.promise(() =>
+            NodeFSP.realpath(sessionAbs).catch(() => null),
+          );
+          if (sessionReal && isPathInsideOrEqual(sessionReal, realTarget)) {
+            return rowToGuestSession(row);
+          }
+        }
+      }
+
+      return null;
+    });
+
+  const assertGuestTargetAllowed: CoworkServiceShape["assertGuestTargetAllowed"] = (input) =>
+    Effect.gen(function* () {
+      const session = yield* findGuestSessionForTarget(input);
+      if (!session) return;
+      if (session.status === "revoked") {
+        return yield* new CoworkError({
+          code: "access_denied",
+          message: `Guest Co-Work session ${session.sessionId} (${session.branchName}) has been revoked.`,
+        });
+      }
+      if (session.status === "frozen" && input.operation === "write") {
+        return yield* new CoworkError({
+          code: "access_denied",
+          message: `Guest Co-Work session ${session.sessionId} (${session.branchName}) is frozen; writes and execution are blocked.`,
+        });
+      }
+    });
 
   const query: CoworkServiceShape["query"] = (input, trustedContext) =>
     Effect.gen(function* () {
@@ -962,6 +1270,43 @@ export function makeCoworkService(
         });
       }
       const authenticatedCallerLabel = trustedContext.authenticatedCallerLabel?.trim() || undefined;
+
+      // Runtime lockout enforcement: deny queries from principals whose guest session on this
+      // project is frozen or revoked (covering both WS cowork.query and MCP ask_coworker_agent).
+      const projectGuestSessions = yield* sql<GuestSessionRow>`
+        SELECT * FROM cowork_guest_sessions
+        WHERE project_cwd = ${cwd}
+        ORDER BY updated_at DESC, created_at DESC
+      `.pipe(Effect.mapError((error) => toCoworkError("db_error", error)));
+      if (projectGuestSessions.length > 0) {
+        const callerNorms = new Set<string>();
+        if (authenticatedCallerLabel) {
+          callerNorms.add(normalizeHandle(authenticatedCallerLabel));
+        }
+        callerNorms.add(normalizeHandle(authenticatedCallerId));
+
+        const matchingSessions = projectGuestSessions.filter(
+          (row) =>
+            row.session_id === authenticatedCallerId ||
+            callerNorms.has(normalizeHandle(row.owner_handle)),
+        );
+        const frozenSession = matchingSessions.find((row) => row.status === "frozen");
+        if (frozenSession) {
+          return yield* new CoworkError({
+            code: "access_denied",
+            message: `Co-Work guest session ${frozenSession.session_id} for ${frozenSession.owner_handle} is frozen on ${policy.projectName}.`,
+          });
+        }
+        const hasActiveSession = matchingSessions.some((row) => row.status === "active");
+        const revokedSession = matchingSessions.find((row) => row.status === "revoked");
+        if (!hasActiveSession && revokedSession) {
+          return yield* new CoworkError({
+            code: "access_denied",
+            message: `Co-Work guest session ${revokedSession.session_id} for ${revokedSession.owner_handle} has been revoked on ${policy.projectName}.`,
+          });
+        }
+      }
+
       if (policy.allowedHandles.length > 0) {
         const isAllowed = [authenticatedCallerLabel, authenticatedCallerId].some(
           (principal) =>
@@ -1070,9 +1415,11 @@ export function makeCoworkService(
       }
 
       // Non-negotiable Outbound Secret Scrubber (unconditionally enforced across L1-L4).
+      // Merge server-persisted securityScanWatchlist with any per-request customWatchlist.
+      const mergedWatchlist = yield* resolveMergedWatchlist(input.customWatchlist);
       const scrubResult = scrubCoworkOutput(rawAnswer, {
         includeBuiltInDictionary: true,
-        customKeywords: input.customWatchlist,
+        customKeywords: mergedWatchlist,
       });
 
       let escalationId: string | null = null;
@@ -1080,7 +1427,7 @@ export function makeCoworkService(
         escalationId = makeId("esc");
         const scrubbedQuestion = scrubCoworkOutput(input.prompt, {
           includeBuiltInDictionary: true,
-          customKeywords: input.customWatchlist,
+          customKeywords: mergedWatchlist,
         }).text;
 
         yield* sql`
@@ -1195,9 +1542,13 @@ export function makeCoworkService(
       }
 
       const resolvedAt = nowIso();
+      const mergedWatchlist = yield* resolveMergedWatchlist();
       const rawResolution = input.resolutionAnswer?.trim() ?? "";
       const scrubbedResolution = rawResolution
-        ? scrubCoworkOutput(rawResolution, { includeBuiltInDictionary: true }).text
+        ? scrubCoworkOutput(rawResolution, {
+            includeBuiltInDictionary: true,
+            customKeywords: mergedWatchlist,
+          }).text
         : null;
 
       yield* sql`
@@ -1217,6 +1568,7 @@ export function makeCoworkService(
         if (policy) {
           const scrubbedQuestion = scrubCoworkOutput(existing.question, {
             includeBuiltInDictionary: true,
+            customKeywords: mergedWatchlist,
           }).text;
           const memoryEntry = `Q: ${scrubbedQuestion}\nA: ${scrubbedResolution}`;
           const nextSummary = policy.publishedSummary.trim()
@@ -1345,6 +1697,8 @@ export function makeCoworkService(
     createGuestSession,
     freezeGuestSession,
     revokeGuestSession,
+    findGuestSessionForTarget,
+    assertGuestTargetAllowed,
     query,
     listEscalations,
     resolveEscalation,
@@ -1356,6 +1710,18 @@ export const layer: Layer.Layer<CoworkService, never, SqlClient.SqlClient> = Lay
   CoworkService,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    return makeCoworkService(sql);
+    const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    return makeCoworkService(
+      sql,
+      Option.isSome(settingsOption)
+        ? {
+            getServerWatchlist: () =>
+              settingsOption.value.getSettings.pipe(
+                Effect.map((settings) => settings.securityScanWatchlist),
+                Effect.orElseSucceed(() => []),
+              ),
+          }
+        : undefined,
+    );
   }),
 );

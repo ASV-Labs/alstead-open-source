@@ -222,9 +222,10 @@ export function scrubCoworkOutput(
     return { text: "", redactionsApplied: 0, matchedRuleIds: [] };
   }
 
-  const findings = scanFileContent("cowork-reply.txt", text, {
+  const findings = scanFileContent("cowork-reply.out", text, {
     includeBuiltInDictionary: options?.includeBuiltInDictionary ?? true,
     customKeywords: options?.customKeywords ?? [],
+    isOutboundScrubber: true,
   });
 
   if (findings.length === 0) {

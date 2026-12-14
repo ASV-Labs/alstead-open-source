@@ -20,6 +20,7 @@ import * as References from "effect/References";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import { ChildProcessSpawner } from "effect/process";
@@ -71,6 +72,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as CoworkService from "../cowork/CoworkService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitManager from "./GitManager.ts";
 
@@ -730,6 +732,7 @@ function makeManager(input?: {
   serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   setupScriptRunner?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"];
   gitConfigReads?: string[];
+  cowork?: CoworkService.CoworkServiceShape;
   /** Seeds the V2 stores the per-project settings lookup reads. */
   seed?: Effect.Effect<
     void,
@@ -825,7 +828,11 @@ function makeManager(input?: {
       yield* input.seed.pipe(Effect.provideContext(stores), Effect.orDie);
     }
     const manager = yield* GitManager.make.pipe(
-      Effect.provide(layerManager),
+      Effect.provide(
+        input?.cowork
+          ? Layer.merge(layerManager, Layer.succeed(CoworkService.CoworkService, input.cowork))
+          : layerManager,
+      ),
       Effect.provideContext(stores),
     );
     return { manager, ghCalls };
@@ -6783,5 +6790,72 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         }),
       ]);
     }),
+  );
+
+  it.effect(
+    "enforces server-side Alstead-* and Co-Authored-By trailers on cowork/* guest branches even when commitAttribution is omitted and blocks frozen guest commits",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-cowork-");
+        yield* initRepo(repoDir);
+        const sql = yield* SqlClient.SqlClient;
+        const cowork = CoworkService.makeCoworkService(sql);
+
+        yield* cowork.upsertPolicy({
+          projectCwd: repoDir,
+          projectName: "Flagship",
+          agentHandle: "@flagship-agent",
+          accessTier: "L3",
+        });
+        const guest = yield* cowork.createGuestSession({
+          projectCwd: repoDir,
+          projectName: "Flagship",
+          ownerHandle: "@alice",
+          delegatedByHandle: "@charles",
+          agentId: "claude-sonnet",
+          agentDisplayName: "Alice Claude",
+          provider: "claudeAgent",
+          model: "claude-sonnet-4-6",
+          slug: "trailer-enforcement",
+          accessTier: "L3",
+        });
+        const guestWorktreeAbs = NodePath.join(repoDir, guest.worktreeRelPath);
+        NodeFS.writeFileSync(
+          NodePath.join(guestWorktreeAbs, "guest-change.txt"),
+          "guest commit without client attribution\n",
+        );
+
+        const { manager } = yield* makeManager({ cowork });
+
+        // Omit commitAttribution completely — GitManager MUST still append trailers server-side!
+        const committed = yield* runStackedAction(manager, {
+          cwd: guestWorktreeAbs,
+          action: "commit",
+          commitMessage: "feat: enforce server-side guest trailers",
+        });
+        expect(committed.commit.status).toBe("created");
+        const commitBody = (yield* runGit(guestWorktreeAbs, ["log", "-1", "--format=%B"])).stdout;
+        expect(commitBody).toContain("Alstead-Agent: claude-sonnet@alice [claude-sonnet-4-6]");
+        expect(commitBody).toContain("Alstead-Operator: @alice");
+        expect(commitBody).toContain("Alstead-Delegated-By: @charles");
+        expect(commitBody).toContain("Alstead-Access-Tier: L3");
+        expect(commitBody).toContain(`Alstead-Session: ${guest.sessionId}`);
+        expect(commitBody).toContain(
+          "Co-Authored-By: Alice Claude <agent+claudeagent@alstead.local>",
+        );
+
+        // Freeze the guest session — subsequent commits MUST be rejected!
+        yield* cowork.freezeGuestSession({ sessionId: guest.sessionId });
+        NodeFS.writeFileSync(
+          NodePath.join(guestWorktreeAbs, "blocked-change.txt"),
+          "must be blocked when frozen\n",
+        );
+        const frozenErr = yield* runStackedAction(manager, {
+          cwd: guestWorktreeAbs,
+          action: "commit",
+          commitMessage: "chore: should fail when frozen",
+        }).pipe(Effect.flip);
+        expect(frozenErr.message).toContain("frozen");
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });

@@ -102,12 +102,23 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
           Effect.provideService(Path.Path, path),
         ),
       );
+      let lastInstalledAndEnabled = false;
       const resolveMaintenance = (options?: { readonly fresh?: boolean }) =>
         Effect.gen(function* () {
           const capabilities = yield* resolveInstallation(options);
+          const currentSettings = yield* snapshotSettings.getSettings.pipe(
+            Effect.orElseSucceed(() => null),
+          );
           // The maintenance runner requests fresh capabilities around an explicit update
           // and needs the native target version to verify that the command actually upgraded.
-          const latestVersion = options?.fresh
+          // Never contact api.meta.ai unless Muse is installed, enabled, and update checks are opted in.
+          const shouldCheckLatest =
+            options?.fresh === true &&
+            currentSettings !== null &&
+            currentSettings.enableProviderUpdateChecks &&
+            currentSettings.provider.enabled &&
+            (lastInstalledAndEnabled || capabilities.update !== null);
+          const latestVersion = shouldCheckLatest
             ? yield* latestMuseVersion(processEnvironment, { fresh: true }).pipe(
                 Effect.provideService(HttpClient.HttpClient, httpClient),
                 Effect.provideService(
@@ -127,12 +138,18 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
           makePendingMuseProvider(settings.provider).pipe(Effect.map(stampIdentity)),
         checkProvider: checkMuseProviderStatus(effectiveConfig, processEnvironment, cwd).pipe(
           Effect.map(stampIdentity),
+          Effect.tap((checked) =>
+            Effect.sync(() => {
+              lastInstalledAndEnabled = checked.installed && checked.enabled;
+            }),
+          ),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
         ),
-        enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
-          resolveMaintenance().pipe(
+        enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) => {
+          lastInstalledAndEnabled = currentSnapshot.installed && currentSnapshot.enabled;
+          return resolveMaintenance().pipe(
             Effect.flatMap((maintenanceCapabilities) =>
               enrichMuseSnapshot({
                 snapshot: currentSnapshot,
@@ -144,7 +161,8 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
             Effect.provideService(HttpClient.HttpClient, httpClient),
             Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
             Effect.flatMap(publishSnapshot),
-          ),
+          );
+        },
       }).pipe(
         Effect.mapError(
           (cause) =>

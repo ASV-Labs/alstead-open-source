@@ -96,6 +96,8 @@ export interface ScanFileContentOptions {
   readonly isTestFile?: boolean;
   readonly includeBuiltInDictionary?: boolean;
   readonly customKeywords?: readonly string[];
+  /** When true, enforces all outbound hygiene checks (including private LAN/Tailscale IPs) regardless of filename. */
+  readonly isOutboundScrubber?: boolean;
 }
 
 export const MAX_CUSTOM_SECURITY_KEYWORDS = 100;
@@ -329,7 +331,7 @@ const SECRET_RULES: readonly SecretRule[] = [
     severity: "critical",
     category: "secret",
     pattern:
-      /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{24,}\b|\bsk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}\b/,
+      /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{24,}\b|\bsk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}\b|\bsk-(?!ant-|or-v1-|live_|test_)[A-Za-z0-9]{48,}\b/,
     explanation: "An OpenAI API key literal was detected.",
     remediation: "Load from OPENAI_API_KEY via environment variables and revoke the exposed key.",
     fixPrompt:
@@ -696,7 +698,13 @@ const SECRET_RULES: readonly SecretRule[] = [
 ];
 
 const GENERIC_ASSIGNMENT_RE =
-  /\b([A-Z][A-Z0-9_]*(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN|PRIVATE_KEY|CLIENT_SECRET|SIGNING_KEY|WEBHOOK_SECRET|ENCRYPTION_KEY))\b\s*[:=]\s*["'`]([^"'`\s]{20,})["'`]/;
+  /\b([A-Za-z_][A-Za-z0-9_]*(?:(?:api|secret|access|auth|private|client|signing|webhook|encryption)[_-]?(?:key|token|secret))|(?:api|secret|access|auth|private|client|signing|webhook|encryption)[_-]?(?:key|token|secret))\b\s*[:=]\s*(?:["'`]([^"'`\s]{20,})["'`]|([A-Za-z0-9+/=._-]{20,})(?=\s*(?:[#;,}\])]|\r?\n|$)))/i;
+
+const ENV_KEY_VALUE_RE =
+  /(?:^|[\s;])(?:export\s+)?([A-Z][A-Z0-9_]*_(?:KEY|SECRET|TOKEN|PASSWORD)|KEY|SECRET|TOKEN|PASSWORD)\s*=\s*(?:["'`]([^"'`\s]{20,})["'`]|([A-Za-z0-9+/=._-]{20,})(?=\s*(?:[#;,}\])]|\r?\n|$)))/;
+
+const DOTTED_IDENTIFIER_RE = /^[a-z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)+$/;
+const SHELL_VAR_REF_RE = /^\$[{(]?[A-Za-z0-9_]+[)}]?$/;
 
 const SENSITIVE_FILE_RULES: readonly {
   readonly id: string;
@@ -772,9 +780,12 @@ export function scanFileContent(
   options?: ScanFileContentOptions,
 ): SecurityScanFinding[] {
   const normalized = filePath.replace(/\\/g, "/");
-  const isTest = options?.isTestFile ?? TEST_OR_FIXTURE_FILE_RE.test(normalized);
-  const isDocFile = DOC_FILE_RE.test(normalized);
-  const isSelfScanFile = SECURITY_SCAN_SELF_FILE_RE.test(normalized);
+  const isOutboundScrubber = options?.isOutboundScrubber === true;
+  const isTest = isOutboundScrubber
+    ? false
+    : (options?.isTestFile ?? TEST_OR_FIXTURE_FILE_RE.test(normalized));
+  const isDocFile = isOutboundScrubber ? false : DOC_FILE_RE.test(normalized);
+  const isSelfScanFile = isOutboundScrubber ? false : SECURITY_SCAN_SELF_FILE_RE.test(normalized);
   const includeBuiltInDictionary = options?.includeBuiltInDictionary !== false;
   const watchlistEntries = compileCustomWatchlist(options?.customKeywords);
   const findings: SecurityScanFinding[] = [];
@@ -935,11 +946,17 @@ export function scanFileContent(
 
     // Entropy-backed generic secret assignment check
     if (!isTest) {
-      const genericMatch = GENERIC_ASSIGNMENT_RE.exec(lineText);
+      const genericMatch = GENERIC_ASSIGNMENT_RE.exec(lineText) ?? ENV_KEY_VALUE_RE.exec(lineText);
       if (genericMatch) {
         const varName = genericMatch[1] ?? "SECRET";
-        const candidateValue = genericMatch[2] ?? "";
+        const quotedValue = genericMatch[2];
+        const unquotedValue = genericMatch[3];
+        const candidateValue = quotedValue ?? unquotedValue ?? "";
+        const isUnquotedIdentifierOrRef =
+          unquotedValue !== undefined &&
+          (DOTTED_IDENTIFIER_RE.test(unquotedValue) || SHELL_VAR_REF_RE.test(unquotedValue));
         if (
+          !isUnquotedIdentifierOrRef &&
           !looksLikePlaceholderSecret(candidateValue) &&
           shannonEntropy(candidateValue) >= 3.7 &&
           !/^https?:\/\//i.test(candidateValue)

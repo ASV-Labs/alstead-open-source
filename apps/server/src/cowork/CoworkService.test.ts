@@ -17,6 +17,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
 
 import { runMigrations } from "../persistence/Migrations.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as CoworkService from "./CoworkService.ts";
@@ -35,6 +36,22 @@ async function makeTempRepo(prefix: string): Promise<string> {
 
 async function runGit(cwd: string, args: ReadonlyArray<string>): Promise<void> {
   await execFileAsync("git", ["-C", cwd, ...args]);
+}
+
+async function runGitOutput(cwd: string, args: ReadonlyArray<string>): Promise<string> {
+  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args]);
+  return stdout;
+}
+
+async function makeTempGitRepo(prefix: string): Promise<string> {
+  const dir = await makeTempRepo(prefix);
+  await runGit(dir, ["init"]);
+  await runGit(dir, ["config", "user.name", "Charles"]);
+  await runGit(dir, ["config", "user.email", "charles@example.com"]);
+  await NodeFSP.writeFile(NodePath.join(dir, "README.md"), "# Fixture Repo\n", "utf8");
+  await runGit(dir, ["add", "README.md"]);
+  await runGit(dir, ["commit", "-m", "chore: initial commit"]);
+  return dir;
 }
 
 describe("CoworkService (RFC-001)", () => {
@@ -60,132 +77,181 @@ describe("CoworkService (RFC-001)", () => {
   );
 
   it.effect(
-    'enforces typed confirmation when enabling L4 ("No Rules") policy and guest sessions',
+    'enforces typed confirmation when enabling L4 ("No Rules") policy and creates/removes real isolated guest git worktrees with SQLite rollback on failure',
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const fixedNow = DateTime.toDate(DateTime.makeUnsafe("2026-12-13T10:00:00.000Z"));
         const service = CoworkService.makeCoworkService(sql, { now: () => fixedNow });
+        const repoDir = yield* Effect.promise(() => makeTempGitRepo("alstead-cowork-wt-"));
 
-        // L4 policy rejected without confirmFullAccess === true
-        const policyErr = yield* service
-          .upsertPolicy({
-            projectCwd: "/tmp/flagship",
-            projectName: "Flagship",
-            accessTier: "L4",
-          })
-          .pipe(Effect.flip);
-        expect(isCoworkError(policyErr)).toBe(true);
-        expect(policyErr.code).toBe("confirmation_required");
+        try {
+          // L4 policy rejected without confirmFullAccess === true
+          const policyErr = yield* service
+            .upsertPolicy({
+              projectCwd: repoDir,
+              projectName: "Flagship",
+              accessTier: "L4",
+            })
+            .pipe(Effect.flip);
+          expect(isCoworkError(policyErr)).toBe(true);
+          expect(policyErr.code).toBe("confirmation_required");
 
-        // L2 policy cannot create guest sessions
-        yield* service.upsertPolicy({
-          projectCwd: "/tmp/flagship",
-          projectName: "Flagship",
-          accessTier: "L2",
-        });
-        const l2GuestErr = yield* service
-          .createGuestSession({
-            projectCwd: "/tmp/flagship",
+          // L2 policy cannot create guest sessions
+          yield* service.upsertPolicy({
+            projectCwd: repoDir,
             projectName: "Flagship",
-            ownerHandle: "@alice",
-            delegatedByHandle: "@bob",
-            agentId: "claude-sonnet",
-            slug: "fix-webhook",
+            accessTier: "L2",
+          });
+          const l2GuestErr = yield* service
+            .createGuestSession({
+              projectCwd: repoDir,
+              projectName: "Flagship",
+              ownerHandle: "@alice",
+              delegatedByHandle: "@bob",
+              agentId: "claude-sonnet",
+              slug: "fix-webhook",
+              accessTier: "L3",
+            })
+            .pipe(Effect.flip);
+          expect(l2GuestErr.code).toBe("access_denied");
+
+          // L3 policy allows L3 guest sessions, rejects L4 guest sessions
+          yield* service.upsertPolicy({
+            projectCwd: repoDir,
+            projectName: "Flagship",
             accessTier: "L3",
-          })
-          .pipe(Effect.flip);
-        expect(l2GuestErr.code).toBe("access_denied");
+          });
+          const l4OnL3Err = yield* service
+            .createGuestSession({
+              projectCwd: repoDir,
+              projectName: "Flagship",
+              ownerHandle: "@alice",
+              delegatedByHandle: "@bob",
+              agentId: "claude-sonnet",
+              slug: "full-access-attempt",
+              accessTier: "L4",
+              confirmFullAccess: true,
+            })
+            .pipe(Effect.flip);
+          expect(l4OnL3Err.code).toBe("access_denied");
 
-        // L3 policy allows L3 guest sessions, rejects L4 guest sessions
-        yield* service.upsertPolicy({
-          projectCwd: "/tmp/flagship",
-          projectName: "Flagship",
-          accessTier: "L3",
-        });
-        const l4OnL3Err = yield* service
-          .createGuestSession({
-            projectCwd: "/tmp/flagship",
+          const l3Session = yield* service.createGuestSession({
+            projectCwd: repoDir,
             projectName: "Flagship",
-            ownerHandle: "@alice",
-            delegatedByHandle: "@bob",
-            agentId: "claude-sonnet",
-            slug: "full-access-attempt",
+            ownerHandle: "Alice Smith",
+            delegatedByHandle: "@charles",
+            agentId: "claude-4-6",
+            agentDisplayName: "Alice Claude",
+            provider: "claudeAgent",
+            model: "claude-sonnet-4-6",
+            slug: "Fix Webhook!!",
+            accessTier: "L3",
+            leaseHours: 4,
+          });
+
+          expect(l3Session.worktreeRelPath).toBe(
+            ".alstead/guest-worktrees/alice-smith/fix-webhook",
+          );
+          expect(l3Session.branchName).toBe("cowork/alice-smith/fix-webhook");
+          expect(l3Session.status).toBe("active");
+          expect(l3Session.leaseExpiresAt).toBe("2026-12-13T14:00:00.000Z");
+
+          // Verify real git worktree & branch exist on disk and .alstead/ is excluded from git status!
+          const l3WorktreeAbs = NodePath.join(repoDir, l3Session.worktreeRelPath);
+          const l3Stat = yield* Effect.promise(() => NodeFSP.stat(l3WorktreeAbs));
+          expect(l3Stat.isDirectory()).toBe(true);
+          const l3Branch = yield* Effect.promise(() =>
+            runGitOutput(l3WorktreeAbs, ["rev-parse", "--abbrev-ref", "HEAD"]),
+          );
+          expect(l3Branch.trim()).toBe("cowork/alice-smith/fix-webhook");
+          const mainStatus = yield* Effect.promise(() =>
+            runGitOutput(repoDir, ["status", "--porcelain"]),
+          );
+          expect(mainStatus.trim()).toBe("");
+          const excludeContent = yield* Effect.promise(() =>
+            NodeFSP.readFile(NodePath.join(repoDir, ".git", "info", "exclude"), "utf8"),
+          );
+          expect(excludeContent).toContain(".alstead/");
+
+          // Duplicate branch fails git worktree add and rolls back the SQLite row cleanly
+          const dupErr = yield* service
+            .createGuestSession({
+              projectCwd: repoDir,
+              projectName: "Flagship",
+              ownerHandle: "Alice Smith",
+              delegatedByHandle: "@charles",
+              agentId: "claude-4-6",
+              slug: "Fix Webhook!!",
+              accessTier: "L3",
+            })
+            .pipe(Effect.flip);
+          expect(dupErr.code).toBe("git_worktree_failed");
+          expect((yield* service.listGuestSessions({ includeRevoked: true })).length).toBe(1);
+
+          // Instant freeze -> revoke controls (revoke also removes the guest worktree from disk!)
+          const frozen = yield* service.freezeGuestSession({ sessionId: l3Session.sessionId });
+          expect(frozen.status).toBe("frozen");
+
+          const revoked = yield* service.revokeGuestSession({ sessionId: l3Session.sessionId });
+          expect(revoked.status).toBe("revoked");
+          const existsAfterRevoke = yield* Effect.promise(() =>
+            NodeFSP.stat(l3WorktreeAbs)
+              .then(() => true)
+              .catch(() => false),
+          );
+          expect(existsAfterRevoke).toBe(false);
+
+          // Cannot freeze a revoked session
+          const invalidErr = yield* service
+            .freezeGuestSession({ sessionId: l3Session.sessionId })
+            .pipe(Effect.flip);
+          expect(invalidErr.code).toBe("invalid_state");
+
+          // Active list excludes revoked by default; includeRevoked returns it
+          expect((yield* service.listGuestSessions()).length).toBe(0);
+          expect((yield* service.listGuestSessions({ includeRevoked: true })).length).toBe(1);
+
+          // L4 policy + L4 guest session with confirmFullAccess=true
+          const l4Policy = yield* service.upsertPolicy({
+            projectCwd: repoDir,
+            projectName: "Flagship",
             accessTier: "L4",
             confirmFullAccess: true,
-          })
-          .pipe(Effect.flip);
-        expect(l4OnL3Err.code).toBe("access_denied");
+          });
+          expect(l4Policy.accessTier).toBe("L4");
 
-        const l3Session = yield* service.createGuestSession({
-          projectCwd: "/tmp/flagship",
-          projectName: "Flagship",
-          ownerHandle: "Alice Smith",
-          delegatedByHandle: "@charles",
-          agentId: "claude-4-6",
-          agentDisplayName: "Alice Claude",
-          provider: "claudeAgent",
-          model: "claude-sonnet-4-6",
-          slug: "Fix Webhook!!",
-          accessTier: "L3",
-          leaseHours: 4,
-        });
+          const l4NoConfirm = yield* service
+            .createGuestSession({
+              projectCwd: repoDir,
+              projectName: "Flagship",
+              ownerHandle: "@alice",
+              delegatedByHandle: "@charles",
+              agentId: "codex",
+              slug: "hotfix",
+              accessTier: "L4",
+            })
+            .pipe(Effect.flip);
+          expect(l4NoConfirm.code).toBe("confirmation_required");
 
-        expect(l3Session.worktreeRelPath).toBe(".alstead/guest-worktrees/alice-smith/fix-webhook");
-        expect(l3Session.branchName).toBe("cowork/alice-smith/fix-webhook");
-        expect(l3Session.status).toBe("active");
-        expect(l3Session.leaseExpiresAt).toBe("2026-12-13T14:00:00.000Z");
-
-        // Instant freeze -> revoke controls
-        const frozen = yield* service.freezeGuestSession({ sessionId: l3Session.sessionId });
-        expect(frozen.status).toBe("frozen");
-
-        const revoked = yield* service.revokeGuestSession({ sessionId: l3Session.sessionId });
-        expect(revoked.status).toBe("revoked");
-
-        // Cannot freeze a revoked session
-        const invalidErr = yield* service
-          .freezeGuestSession({ sessionId: l3Session.sessionId })
-          .pipe(Effect.flip);
-        expect(invalidErr.code).toBe("invalid_state");
-
-        // Active list excludes revoked by default; includeRevoked returns it
-        expect((yield* service.listGuestSessions()).length).toBe(0);
-        expect((yield* service.listGuestSessions({ includeRevoked: true })).length).toBe(1);
-
-        // L4 policy + L4 guest session with confirmFullAccess=true
-        const l4Policy = yield* service.upsertPolicy({
-          projectCwd: "/tmp/flagship",
-          projectName: "Flagship",
-          accessTier: "L4",
-          confirmFullAccess: true,
-        });
-        expect(l4Policy.accessTier).toBe("L4");
-
-        const l4NoConfirm = yield* service
-          .createGuestSession({
-            projectCwd: "/tmp/flagship",
+          const l4Session = yield* service.createGuestSession({
+            projectCwd: repoDir,
             projectName: "Flagship",
             ownerHandle: "@alice",
             delegatedByHandle: "@charles",
             agentId: "codex",
             slug: "hotfix",
             accessTier: "L4",
-          })
-          .pipe(Effect.flip);
-        expect(l4NoConfirm.code).toBe("confirmation_required");
-
-        const l4Session = yield* service.createGuestSession({
-          projectCwd: "/tmp/flagship",
-          projectName: "Flagship",
-          ownerHandle: "@alice",
-          delegatedByHandle: "@charles",
-          agentId: "codex",
-          slug: "hotfix",
-          accessTier: "L4",
-          confirmFullAccess: true,
-        });
-        expect(l4Session.accessTier).toBe("L4");
+            confirmFullAccess: true,
+          });
+          expect(l4Session.accessTier).toBe("L4");
+          const l4Stat = yield* Effect.promise(() =>
+            NodeFSP.stat(NodePath.join(repoDir, l4Session.worktreeRelPath)),
+          );
+          expect(l4Stat.isDirectory()).toBe(true);
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(repoDir, { recursive: true, force: true }));
+        }
       }).pipe(Effect.provide(makeSqliteLayer())),
   );
 
@@ -758,6 +824,160 @@ describe("CoworkService (RFC-001)", () => {
         expect(reply.redactionsApplied).toBeGreaterThanOrEqual(1);
         expect(reply.answer).not.toContain(fakeApiKey);
         expect(reply.answer).toContain("[redacted-by-alstead-security]");
+      }).pipe(Effect.provide(makeSqliteLayer())),
+  );
+
+  it.effect(
+    "enforces runtime freeze & revoke lockout across query, target path/branch guards, unmerged cowork/* digest attribution, and server-persisted securityScanWatchlist",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const service = CoworkService.makeCoworkService(sql);
+        const repoDir = yield* Effect.promise(() => makeTempGitRepo("alstead-cowork-lockout-"));
+
+        try {
+          yield* service.upsertPolicy({
+            projectCwd: repoDir,
+            projectName: "LockoutRepo",
+            agentHandle: "@lockout-concierge",
+            accessTier: "L3",
+            publishedSummary: [
+              "LockoutRepo deploys with canary rollouts.",
+              "Secret codename ProjectAurora runs on 192.168.1.42.",
+            ].join("\n"),
+          });
+
+          const guest = yield* service.createGuestSession({
+            projectCwd: repoDir,
+            projectName: "LockoutRepo",
+            ownerHandle: "@alice",
+            delegatedByHandle: "@charles",
+            agentId: "claude-sonnet",
+            slug: "canary-fix",
+            accessTier: "L3",
+          });
+          const guestWorktreeAbs = NodePath.join(repoDir, guest.worktreeRelPath);
+
+          // Commit on the unmerged cowork/* guest branch and confirm getTeamworkDigest captures it!
+          yield* Effect.promise(async () => {
+            await NodeFSP.writeFile(
+              NodePath.join(guestWorktreeAbs, "canary.ts"),
+              "export const canary = true;\n",
+              "utf8",
+            );
+            await runGit(guestWorktreeAbs, ["add", "canary.ts"]);
+            const msg = appendAgentCommitTrailers("fix: tighten canary rollout", {
+              agents: [
+                {
+                  agentId: "claude-sonnet",
+                  displayName: "Claude Sonnet",
+                  provider: "claudeAgent",
+                  ownerHandle: "@alice",
+                },
+              ],
+              operatorHandle: "@alice",
+              delegatedByHandle: "@charles",
+              accessTier: "L3",
+              sessionId: guest.sessionId,
+            });
+            await runGit(guestWorktreeAbs, ["commit", "-m", msg]);
+          });
+
+          const digest = yield* service.getTeamworkDigest([
+            { projectName: "LockoutRepo", cwd: repoDir },
+          ]);
+          expect(digest.attributedCommits.map((c) => c.subject)).toContain(
+            "fix: tighten canary rollout",
+          );
+
+          // Active guest session allows query and merges server-persisted securityScanWatchlist!
+          const serverSettingsLayer = ServerSettings.ServerSettingsService.layerTest({
+            securityScanWatchlist: ["ProjectAurora"],
+          });
+          const activeReply = yield* service
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@alice",
+                prompt: "Tell me about canary rollouts and ProjectAurora",
+              },
+              { authenticatedCallerId: "sess-alice", authenticatedCallerLabel: "@alice" },
+            )
+            .pipe(Effect.provide(serverSettingsLayer));
+          expect(activeReply.answer).not.toContain("ProjectAurora");
+          expect(activeReply.answer).not.toContain("192.168.1.42");
+          expect(activeReply.redactionsApplied).toBeGreaterThanOrEqual(1);
+
+          // Escalation resolution also merges server-persisted securityScanWatchlist!
+          const escalated = yield* service
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@bob",
+                prompt: "What is the unknownQuantumHandshake?",
+              },
+              { authenticatedCallerId: "sess-bob", authenticatedCallerLabel: "@bob" },
+            )
+            .pipe(Effect.provide(serverSettingsLayer));
+          const resolvedEsc = yield* service
+            .resolveEscalation({
+              escalationId: escalated.escalationId!,
+              status: "answered",
+              resolutionAnswer: "ProjectAurora handles handshake on 100.88.12.34.",
+              saveToConciergeMemory: true,
+            })
+            .pipe(Effect.provide(serverSettingsLayer));
+          expect(resolvedEsc.resolutionAnswer).not.toContain("ProjectAurora");
+          expect(resolvedEsc.resolutionAnswer).not.toContain("100.88.12.34");
+
+          // Freeze guest session: blocks query for @alice, blocks write target, allows read target
+          yield* service.freezeGuestSession({ sessionId: guest.sessionId });
+          const frozenQueryErr = yield* service
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@alice",
+                prompt: "How do canary rollouts work?",
+              },
+              { authenticatedCallerId: "sess-alice", authenticatedCallerLabel: "@alice" },
+            )
+            .pipe(Effect.flip);
+          expect(frozenQueryErr.code).toBe("access_denied");
+
+          const frozenWriteErr = yield* service
+            .assertGuestTargetAllowed({ cwd: guestWorktreeAbs, operation: "write" })
+            .pipe(Effect.flip);
+          expect(frozenWriteErr.code).toBe("access_denied");
+
+          // Reading a frozen worktree is still permitted
+          yield* service.assertGuestTargetAllowed({ cwd: guestWorktreeAbs, operation: "read" });
+
+          // Revoke guest session: blocks query AND blocks both read and write targets (by path and branch)
+          yield* service.revokeGuestSession({ sessionId: guest.sessionId });
+          const revokedQueryErr = yield* service
+            .query(
+              {
+                projectCwd: repoDir,
+                callerHandle: "@alice",
+                prompt: "How do canary rollouts work?",
+              },
+              { authenticatedCallerId: "sess-alice", authenticatedCallerLabel: "@alice" },
+            )
+            .pipe(Effect.flip);
+          expect(revokedQueryErr.code).toBe("access_denied");
+
+          const revokedReadErr = yield* service
+            .assertGuestTargetAllowed({ cwd: guestWorktreeAbs, operation: "read" })
+            .pipe(Effect.flip);
+          expect(revokedReadErr.code).toBe("access_denied");
+
+          const revokedBranchErr = yield* service
+            .assertGuestTargetAllowed({ branchName: guest.branchName, operation: "write" })
+            .pipe(Effect.flip);
+          expect(revokedBranchErr.code).toBe("access_denied");
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(repoDir, { recursive: true, force: true }));
+        }
       }).pipe(Effect.provide(makeSqliteLayer())),
   );
 });

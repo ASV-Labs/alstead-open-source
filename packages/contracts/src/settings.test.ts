@@ -1293,3 +1293,26 @@ describe("inference server addresses", () => {
     expect(Object.values(settings.inferenceServers)[0]?.baseUrl).toBe("x@");
   });
 });
+
+describe("zero-egress defaults & securityScanWatchlist", () => {
+  it("defaults enableProviderUpdateChecks to false and securityScanWatchlist to []", () => {
+    const defaults = decodeServerSettings({});
+    expect(defaults.enableProviderUpdateChecks).toBe(false);
+    expect(defaults.securityScanWatchlist).toEqual([]);
+  });
+
+  it("round-trips securityScanWatchlist up to 100 trimmed terms and rejects >100 terms", () => {
+    const patch = decodeServerSettingsPatch({
+      securityScanWatchlist: ["  ProjectFalcon  ", "acme.internal"],
+    });
+    expect(patch.securityScanWatchlist).toEqual(["ProjectFalcon", "acme.internal"]);
+
+    const decoded = decodeServerSettings({
+      securityScanWatchlist: ["ProjectFalcon", "acme.internal"],
+    });
+    expect(decoded.securityScanWatchlist).toEqual(["ProjectFalcon", "acme.internal"]);
+
+    const tooMany = Array.from({ length: 101 }, (_, idx) => `term-${idx}`);
+    expect(() => decodeServerSettingsPatch({ securityScanWatchlist: tooMany })).toThrow();
+  });
+});

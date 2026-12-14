@@ -1,7 +1,9 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import * as CoworkService from "../../../cowork/CoworkService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { CoworkToolkit } from "./tools.ts";
@@ -50,6 +52,15 @@ export const layer = McpToolAccess.toLayer(CoworkToolkit, {
       }
 
       const cowork = yield* CoworkService.CoworkService;
+      const serverSettingsOption = yield* Effect.serviceOption(
+        ServerSettings.ServerSettingsService,
+      );
+      const serverWatchlist = Option.isSome(serverSettingsOption)
+        ? yield* serverSettingsOption.value.getSettings.pipe(
+            Effect.map((settings) => settings.securityScanWatchlist),
+            Effect.orElseSucceed(() => []),
+          )
+        : [];
       return yield* cowork
         .query(
           {
@@ -60,6 +71,7 @@ export const layer = McpToolAccess.toLayer(CoworkToolkit, {
             hopCount,
             ...(input.callerAgentId !== undefined ? { callerAgentId: input.callerAgentId } : {}),
             ...(input.visitedAgents !== undefined ? { visitedAgents: input.visitedAgents } : {}),
+            ...(serverWatchlist.length > 0 ? { customWatchlist: serverWatchlist } : {}),
           },
           trustedCaller,
         )

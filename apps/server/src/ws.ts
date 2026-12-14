@@ -38,6 +38,7 @@ import {
   type FileManagerRevealKind,
   type OrchestrationClientOrigin,
   type GitActionProgressEvent,
+  GitManagerError,
   type GitManagerServiceError,
   type MessageId,
   type AcpRegistryImportSessionInput,
@@ -91,9 +92,11 @@ import {
   type ProviderInstanceId,
   ThreadId,
   type TerminalAttachStreamEvent,
+  TerminalCwdStatError,
   type TerminalError,
   type TerminalEvent,
   type TerminalMetadataStreamEvent,
+  TerminalWriteError,
   type PullRequestRef,
   COWORK_WS_METHODS,
   CoworkError,
@@ -1265,6 +1268,47 @@ const layerWsRpc = (
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const coworkOption = yield* Effect.serviceOption(CoworkService.CoworkService);
+      const pathService = yield* Path.Path;
+      const terminalTargetCwds = new Map<string, string>();
+      const terminalMapKey = (threadId: string, terminalId?: string) =>
+        `${threadId}:${terminalId ?? "default"}`;
+      const assertGuestAccess = (input: {
+        readonly cwd?: string | undefined;
+        readonly branchName?: string | undefined;
+        readonly threadId?: ThreadId | undefined;
+        readonly terminalKey?: string | undefined;
+        readonly operation: "read" | "write";
+      }): Effect.Effect<void, CoworkError> =>
+        Effect.gen(function* () {
+          if (Option.isNone(coworkOption)) return;
+          const cowork = coworkOption.value;
+          const candidateCwds = new Set<string>();
+          const candidateBranches = new Set<string>();
+          if (input.cwd?.trim()) candidateCwds.add(input.cwd.trim());
+          if (input.branchName?.trim()) candidateBranches.add(input.branchName.trim());
+          if (input.terminalKey) {
+            const recordedCwd = terminalTargetCwds.get(input.terminalKey);
+            if (recordedCwd) candidateCwds.add(recordedCwd);
+          }
+          if (input.threadId) {
+            const threadRecord = yield* threadManagement
+              .getThreadRecords(input.threadId, [])
+              .pipe(Effect.orElseSucceed(() => null));
+            if (threadRecord?.thread.worktreePath) {
+              candidateCwds.add(threadRecord.thread.worktreePath);
+            }
+            if (threadRecord?.thread.branch) {
+              candidateBranches.add(threadRecord.thread.branch);
+            }
+          }
+          for (const cwd of candidateCwds) {
+            yield* cowork.assertGuestTargetAllowed({ cwd, operation: input.operation });
+          }
+          for (const branchName of candidateBranches) {
+            yield* cowork.assertGuestTargetAllowed({ branchName, operation: input.operation });
+          }
+        });
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
@@ -1801,24 +1845,50 @@ const layerWsRpc = (
       });
 
       const coreHandlers = ServerWsCoreRpcGroup.of({
-        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
-          Effect.annotateCurrentSpan({
+        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) => {
+          const targetThreadId =
+            command.type === "thread.fork" || command.type === "thread.merge_back"
+              ? command.targetThreadId
+              : command.type === "delegated_task.request" ||
+                  command.type === "delegated_task.wake-policy" ||
+                  command.type === "delegated_task.completion-delivery.acknowledge" ||
+                  command.type === "delegated_task.completion-delivery.dispose" ||
+                  command.type === "thread.created.record"
+                ? command.parentThreadId
+                : command.threadId;
+          const commandWorktreePath =
+            "worktreePath" in command && typeof command.worktreePath === "string"
+              ? command.worktreePath
+              : undefined;
+          const commandBranch =
+            "branch" in command && typeof command.branch === "string" ? command.branch : undefined;
+          return Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
             "orchestration_v2.command_type": command.type,
-            "orchestration_v2.thread_id":
-              command.type === "thread.fork" || command.type === "thread.merge_back"
-                ? command.targetThreadId
-                : command.type === "delegated_task.request" ||
-                    command.type === "delegated_task.wake-policy" ||
-                    command.type === "delegated_task.completion-delivery.acknowledge" ||
-                    command.type === "delegated_task.completion-delivery.dispose" ||
-                    command.type === "thread.created.record"
-                  ? command.parentThreadId
-                  : command.threadId,
+            "orchestration_v2.thread_id": targetThreadId,
             ...(command.type === "thread.fork" || command.type === "thread.merge_back"
               ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
               : {}),
           }).pipe(
+            Effect.andThen(
+              assertGuestAccess({
+                cwd: commandWorktreePath,
+                branchName: commandBranch,
+                threadId: targetThreadId,
+                operation: "write",
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestrationV2DispatchCommandError({
+                      commandId: command.commandId,
+                      commandType: command.type,
+                      message: cause.message,
+                      detail: cause.message,
+                      cause,
+                    }),
+                ),
+              ),
+            ),
             Effect.andThen(
               startup
                 .enqueueCommand(
@@ -1848,7 +1918,8 @@ const layerWsRpc = (
                   }),
                 ),
             ),
-          ),
+          );
+        },
         [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) => threadManagement.stopWorkflow(input),
         [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: (input) =>
           readWorkflowScript({ scriptPath: input.scriptPath }),
@@ -2652,26 +2723,72 @@ const layerWsRpc = (
             ),
           ),
         [WS_METHODS.projectsReadFile]: (input) =>
-          workspaceFileSystem.readFile(input).pipe(
+          assertGuestAccess({
+            cwd: input.cwd,
+            operation: "read",
+          }).pipe(
+            Effect.andThen(
+              assertGuestAccess({
+                cwd: pathService.resolve(input.cwd, input.relativePath),
+                operation: "read",
+              }),
+            ),
             Effect.mapError(
               (cause) =>
                 new ProjectReadFileError({
-                  ...input,
-                  ...projectFileFailureContext(cause),
+                  cwd: input.cwd,
+                  relativePath: input.relativePath,
+                  failure: "operation_failed",
+                  operation: "read",
                   cause,
                 }),
             ),
+            Effect.andThen(
+              workspaceFileSystem.readFile(input).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectReadFileError({
+                      ...input,
+                      ...projectFileFailureContext(cause),
+                      cause,
+                    }),
+                ),
+              ),
+            ),
           ),
         [WS_METHODS.projectsWriteFile]: (input) =>
-          workspaceFileSystem.writeFile(input).pipe(
+          assertGuestAccess({
+            cwd: input.cwd,
+            operation: "write",
+          }).pipe(
+            Effect.andThen(
+              assertGuestAccess({
+                cwd: pathService.resolve(input.cwd, input.relativePath),
+                operation: "write",
+              }),
+            ),
             Effect.mapError(
               (cause) =>
                 new ProjectWriteFileError({
                   cwd: input.cwd,
                   relativePath: input.relativePath,
-                  ...projectFileFailureContext(cause),
+                  failure: "operation_failed",
+                  operation: "write-file",
                   cause,
                 }),
+            ),
+            Effect.andThen(
+              workspaceFileSystem.writeFile(input).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectWriteFileError({
+                      cwd: input.cwd,
+                      relativePath: input.relativePath,
+                      ...projectFileFailureContext(cause),
+                      cause,
+                    }),
+                ),
+              ),
             ),
           ),
         [WS_METHODS.projectsMutate]: (mutation) =>
@@ -2811,43 +2928,53 @@ const layerWsRpc = (
           ),
         [WS_METHODS.gitRunStackedAction]: (input) =>
           Stream.callback<GitActionProgressEvent, GitManagerServiceError>((queue) =>
-            gitWorkflow
-              .runStackedAction(input, {
-                actionId: input.actionId,
-                progressReporter: {
-                  publish: (event) => Queue.offer(queue, event).pipe(Effect.asVoid),
-                },
-              })
-              .pipe(
-                Effect.matchCauseEffect({
-                  onFailure: (cause) => Queue.failCause(queue, cause),
-                  onSuccess: (result) =>
-                    (input.threadId === undefined
-                      ? Effect.void
-                      : linkCreatedPullRequest({
-                          threadId: input.threadId,
-                          result,
-                          commandId: serverCommandId("pr-created-link"),
-                        }).pipe(
-                          Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
-                          Effect.provideService(ProjectService.ProjectService, projectService),
-                        )
-                    ).pipe(
-                      Effect.andThen(
-                        refreshPushedPullRequests(input, result).pipe(
-                          Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
-                          Effect.provideService(ProjectStore.ProjectStoreV2, projectStore),
-                          Effect.provideService(
-                            PullRequestService.PullRequestService,
-                            pullRequests,
-                          ),
-                        ),
-                      ),
-                      Effect.andThen(refreshGitStatus(input.cwd)),
-                      Effect.andThen(Queue.end(queue).pipe(Effect.asVoid)),
-                    ),
+            assertGuestAccess({
+              cwd: input.cwd,
+              ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+              operation: "write",
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new GitManagerError({
+                    operation: "runStackedAction",
+                    cwd: input.cwd,
+                    detail: cause.message,
+                  }),
+              ),
+              Effect.andThen(
+                gitWorkflow.runStackedAction(input, {
+                  actionId: input.actionId,
+                  progressReporter: {
+                    publish: (event) => Queue.offer(queue, event).pipe(Effect.asVoid),
+                  },
                 }),
               ),
+              Effect.matchCauseEffect({
+                onFailure: (cause) => Queue.failCause(queue, cause),
+                onSuccess: (result) =>
+                  (input.threadId === undefined
+                    ? Effect.void
+                    : linkCreatedPullRequest({
+                        threadId: input.threadId,
+                        result,
+                        commandId: serverCommandId("pr-created-link"),
+                      }).pipe(
+                        Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
+                        Effect.provideService(ProjectService.ProjectService, projectService),
+                      )
+                  ).pipe(
+                    Effect.andThen(
+                      refreshPushedPullRequests(input, result).pipe(
+                        Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
+                        Effect.provideService(ProjectStore.ProjectStoreV2, projectStore),
+                        Effect.provideService(PullRequestService.PullRequestService, pullRequests),
+                      ),
+                    ),
+                    Effect.andThen(refreshGitStatus(input.cwd)),
+                    Effect.andThen(Queue.end(queue).pipe(Effect.asVoid)),
+                  ),
+              }),
+            ),
           ),
         [WS_METHODS.gitResolvePullRequest]: (input) => gitWorkflow.resolvePullRequest(input),
         [WS_METHODS.gitPreparePullRequestThread]: (input) =>
@@ -2867,7 +2994,28 @@ const layerWsRpc = (
           vcsProvisioning.initRepository(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
         [WS_METHODS.reviewGetDiffPreview]: (input) => review.getDiffPreview(input),
         [WS_METHODS.reviewGetDiffFileContents]: (input) => review.getDiffFileContents(input),
-        [WS_METHODS.terminalOpen]: (input) => terminalManager.open(input),
+        [WS_METHODS.terminalOpen]: (input) => {
+          const targetCwd = input.worktreePath ?? input.cwd;
+          const key = terminalMapKey(input.threadId, input.terminalId);
+          return assertGuestAccess({
+            cwd: targetCwd,
+            threadId: ThreadId.make(input.threadId),
+            operation: "write",
+          }).pipe(
+            Effect.andThen(
+              input.worktreePath
+                ? assertGuestAccess({ cwd: input.cwd, operation: "write" })
+                : Effect.void,
+            ),
+            Effect.mapError((cause) => new TerminalCwdStatError({ cwd: targetCwd, cause })),
+            Effect.andThen(terminalManager.open(input)),
+            Effect.tap(() =>
+              Effect.sync(() => {
+                terminalTargetCwds.set(key, targetCwd);
+              }),
+            ),
+          );
+        },
         [WS_METHODS.terminalAttach]: (input) =>
           Stream.callback<TerminalAttachStreamEvent, TerminalError>((queue) =>
             Effect.acquireRelease(
@@ -2875,11 +3023,54 @@ const layerWsRpc = (
               (unsubscribe) => Effect.sync(unsubscribe),
             ).pipe(Effect.catchCause((cause) => Queue.failCause(queue, cause))),
           ),
-        [WS_METHODS.terminalWrite]: (input) => terminalManager.write(input),
+        [WS_METHODS.terminalWrite]: (input) => {
+          const terminalId = input.terminalId ?? "default";
+          const key = terminalMapKey(input.threadId, terminalId);
+          return assertGuestAccess({
+            threadId: ThreadId.make(input.threadId),
+            terminalKey: key,
+            operation: "write",
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new TerminalWriteError({
+                  threadId: input.threadId,
+                  terminalId,
+                  terminalPid: 0,
+                  cause,
+                }),
+            ),
+            Effect.andThen(terminalManager.write(input)),
+          );
+        },
         [WS_METHODS.terminalResize]: (input) => terminalManager.resize(input),
         [WS_METHODS.terminalClear]: (input) => terminalManager.clear(input),
-        [WS_METHODS.terminalRestart]: (input) => terminalManager.restart(input),
-        [WS_METHODS.terminalClose]: (input) => terminalManager.close(input),
+        [WS_METHODS.terminalRestart]: (input) => {
+          const targetCwd = input.worktreePath ?? input.cwd;
+          const key = terminalMapKey(input.threadId, input.terminalId);
+          return assertGuestAccess({
+            cwd: targetCwd,
+            threadId: ThreadId.make(input.threadId),
+            terminalKey: key,
+            operation: "write",
+          }).pipe(
+            Effect.mapError((cause) => new TerminalCwdStatError({ cwd: targetCwd, cause })),
+            Effect.andThen(terminalManager.restart(input)),
+            Effect.tap(() =>
+              Effect.sync(() => {
+                terminalTargetCwds.set(key, targetCwd);
+              }),
+            ),
+          );
+        },
+        [WS_METHODS.terminalClose]: (input) =>
+          terminalManager.close(input).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                terminalTargetCwds.delete(terminalMapKey(input.threadId, input.terminalId));
+              }),
+            ),
+          ),
         [WS_METHODS.terminalObserve]: (input) =>
           Stream.callback<TerminalAttachStreamEvent, TerminalError>((queue) =>
             Effect.acquireRelease(
@@ -3161,6 +3352,23 @@ const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
       const morningBrief = yield* MorningBriefService.MorningBriefService;
       const securityScan = yield* SecurityScanService.SecurityScanService;
       const cowork = yield* CoworkService.CoworkService;
+      const serverSettingsOption = yield* Effect.serviceOption(
+        ServerSettings.ServerSettingsService,
+      );
+      const withServerSettings = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Option.isSome(serverSettingsOption)
+          ? Effect.provideService(
+              effect,
+              ServerSettings.ServerSettingsService,
+              serverSettingsOption.value,
+            )
+          : effect;
+      const readServerWatchlist = Option.isSome(serverSettingsOption)
+        ? serverSettingsOption.value.getSettings.pipe(
+            Effect.map((settings) => settings.securityScanWatchlist),
+            Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
+          )
+        : Effect.succeed([] as ReadonlyArray<string>);
       const projects = yield* ProjectStore.ProjectStoreV2;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const localComputeTelemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
@@ -3222,7 +3430,19 @@ const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
           morningBrief.updatePolicy(input),
         [MORNING_BRIEF_WS_METHODS.morningBriefDismiss]: (input) => morningBrief.dismiss(input),
         [SECURITY_SCAN_WS_METHODS.securityScanRun]: (input) =>
-          assertRegisteredScanCwd(input.cwd).pipe(Effect.andThen(securityScan.run(input))),
+          assertRegisteredScanCwd(input.cwd).pipe(
+            Effect.andThen(readServerWatchlist),
+            Effect.flatMap((serverWatchlist) => {
+              const mergedKeywords =
+                serverWatchlist.length > 0
+                  ? [...serverWatchlist, ...(input.customKeywords ?? [])]
+                  : input.customKeywords;
+              return securityScan.run({
+                ...input,
+                ...(mergedKeywords !== undefined ? { customKeywords: mergedKeywords } : {}),
+              });
+            }),
+          ),
         [SECURITY_SCAN_WS_METHODS.securityScanUnstageAndIgnore]: (input) =>
           assertRegisteredScanCwd(input.cwd).pipe(
             Effect.andThen(securityScan.unstageAndIgnore(input)),
@@ -3246,14 +3466,17 @@ const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession) =>
         [COWORK_WS_METHODS.coworkQuery]: (input) =>
           assertRegisteredCoworkCwd(input.projectCwd).pipe(
             Effect.andThen(
-              cowork.query(input, {
-                authenticatedCallerId: session.sessionId,
-                ...(session.subject.trim() ? { authenticatedCallerLabel: session.subject } : {}),
-              }),
+              withServerSettings(
+                cowork.query(input, {
+                  authenticatedCallerId: session.sessionId,
+                  ...(session.subject.trim() ? { authenticatedCallerLabel: session.subject } : {}),
+                }),
+              ),
             ),
           ),
         [COWORK_WS_METHODS.coworkListEscalations]: (input) => cowork.listEscalations(input),
-        [COWORK_WS_METHODS.coworkResolveEscalation]: (input) => cowork.resolveEscalation(input),
+        [COWORK_WS_METHODS.coworkResolveEscalation]: (input) =>
+          withServerSettings(cowork.resolveEscalation(input)),
         [TASK_ROUTING_WS_METHODS.localComputeBenchmarkModels]: (input) =>
           localComputeTelemetry.benchmarkLocalModels(input),
       });

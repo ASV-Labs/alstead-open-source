@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Tests create isolated temporary directories, git repos, and verify 0o600 atomic file persistence.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
@@ -1145,7 +1146,21 @@ describe("MorningBriefService end-to-end behavior", () => {
         try {
           const storagePath = NodePath.join(tempDir, "morning-brief.json");
           const repoDir = NodePath.join(tempDir, "team-repo");
-          yield* Effect.promise(() => NodeFSP.mkdir(repoDir, { recursive: true }));
+          yield* Effect.promise(async () => {
+            await NodeFSP.mkdir(repoDir, { recursive: true });
+            NodeChildProcess.execFileSync("git", ["init", "-q"], { cwd: repoDir });
+            NodeChildProcess.execFileSync("git", ["config", "user.name", "Charles"], {
+              cwd: repoDir,
+            });
+            NodeChildProcess.execFileSync("git", ["config", "user.email", "charles@example.com"], {
+              cwd: repoDir,
+            });
+            await NodeFSP.writeFile(NodePath.join(repoDir, "README.md"), "# TeamRepo\n", "utf8");
+            NodeChildProcess.execFileSync("git", ["add", "README.md"], { cwd: repoDir });
+            NodeChildProcess.execFileSync("git", ["commit", "-q", "-m", "chore: init"], {
+              cwd: repoDir,
+            });
+          });
 
           const sql = yield* SqlClient.SqlClient;
           const cowork = CoworkService.makeCoworkService(sql);

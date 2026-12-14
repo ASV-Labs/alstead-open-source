@@ -498,7 +498,7 @@ it.effect(
           assert.deepEqual(yield* Ref.get(launchedTasks), ["gate-c-pass"]);
 
           const skipped = byId.get("gate-a-skip" as never);
-          assert.equal(skipped?.lastRunStatus, "succeeded");
+          assert.equal(skipped?.lastRunStatus, "skipped");
           assert.isNull(skipped?.lastRunError);
           assert.equal(skipped?.runCount, 0);
           assert.isNotNull(skipped?.lastRunAt);

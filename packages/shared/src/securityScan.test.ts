@@ -321,4 +321,46 @@ describe("securityScan", () => {
     expect(normalized).toHaveLength(100);
     expect(normalized[0]).toBe("KW-0");
   });
+
+  it("catches lowercase api_key, unquoted KEY=value, and generic 48-char sk- keys without flagging benign code", () => {
+    const highEntropyA = ["k9X2mP4q", "R6sT8uV0", "wX2yZ4aB", "6cD8eF1g"].join("");
+    const highEntropyB = ["mN3pQ5rS", "7tU9vW1x", "Y3zA5bC7", "dE9fG2hJ"].join("");
+    const genericSk48 = [
+      "sk-",
+      "A1b2C3d4E5f6",
+      "G7h8I9j0K1l2",
+      "M3n4O5p6Q7r8",
+      "S9t0U1v2W3x4",
+    ].join("");
+
+    const leakySource = [
+      `const api_key = "${highEntropyA}";`,
+      `KEY=${highEntropyB}`,
+      `MY_API_KEY=${highEntropyA}`,
+      `const openai = "${genericSk48}";`,
+    ].join("\n");
+
+    const findings = scanFileContent("src/secrets.ts", leakySource, { isTestFile: false });
+    expect(findings.map((f) => f.line)).toEqual([1, 2, 3, 4]);
+    expect(findings.map((f) => f.ruleId)).toEqual([
+      "secret.high-entropy-assignment",
+      "secret.high-entropy-assignment",
+      "secret.high-entropy-assignment",
+      "secret.openai-api-key",
+    ]);
+    for (const finding of findings) {
+      expect(finding.redactedSnippet).not.toContain(highEntropyA);
+      expect(finding.redactedSnippet).not.toContain(highEntropyB);
+      expect(finding.redactedSnippet).not.toContain(genericSk48);
+    }
+
+    const benignSource = [
+      `const key = "some-long-i18n-translation-key-value";`,
+      `const api_key = config.credentials.providerApiKey;`,
+      `API_KEY=\${OPENAI_API_KEY}`,
+      `const placeholderSk = "sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";`,
+      `const api_key = "example_placeholder_value_1234567890";`,
+    ].join("\n");
+    expect(scanFileContent("src/clean.ts", benignSource, { isTestFile: false })).toHaveLength(0);
+  });
 });

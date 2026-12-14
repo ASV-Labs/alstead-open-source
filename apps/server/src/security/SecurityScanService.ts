@@ -126,18 +126,59 @@ export async function isCwdWithinAllowedRoots(
   return false;
 }
 
+function isPathWithinRealRoot(realRoot: string, realTarget: string): boolean {
+  return realTarget === realRoot || realTarget.startsWith(`${realRoot}${NodePath.sep}`);
+}
+
 function confineRelativePath(cwd: string, relPath: string): string | null {
   const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
   if (!normalized || normalized.includes("\0")) return null;
   const resolvedRoot = NodePath.resolve(cwd);
   const resolvedTarget = NodePath.resolve(resolvedRoot, normalized);
-  if (
-    resolvedTarget !== resolvedRoot &&
-    !resolvedTarget.startsWith(`${resolvedRoot}${NodePath.sep}`)
-  ) {
+  if (!isPathWithinRealRoot(resolvedRoot, resolvedTarget)) {
     return null;
   }
   return NodePath.relative(resolvedRoot, resolvedTarget).replace(/\\/g, "/");
+}
+
+async function resolveConfinedFile(
+  realRoot: string,
+  relPath: string,
+): Promise<{ readonly safeRel: string; readonly realFile: string } | null> {
+  const safeRel = confineRelativePath(realRoot, relPath);
+  if (!safeRel) return null;
+  const absPath = NodePath.resolve(realRoot, safeRel);
+  const linkStat = await NodeFSP.lstat(absPath).catch(() => null);
+  if (!linkStat) return null;
+  const realFile = await NodeFSP.realpath(absPath).catch(() => null);
+  if (!realFile || !isPathWithinRealRoot(realRoot, realFile)) {
+    return null;
+  }
+  return { safeRel, realFile };
+}
+
+async function assertWritableTargetConfined(
+  realRoot: string,
+  absPath: string,
+  label: string,
+): Promise<void> {
+  const parentReal = await NodeFSP.realpath(NodePath.dirname(absPath)).catch(() => null);
+  if (!parentReal || !isPathWithinRealRoot(realRoot, parentReal)) {
+    throw new SecurityScanError({
+      code: "invalid_path",
+      message: `Refusing to modify path escaping project root: ${label}`,
+    });
+  }
+  const linkStat = await NodeFSP.lstat(absPath).catch(() => null);
+  if (linkStat !== null) {
+    const targetReal = await NodeFSP.realpath(absPath).catch(() => null);
+    if (!targetReal || !isPathWithinRealRoot(realRoot, targetReal)) {
+      throw new SecurityScanError({
+        code: "invalid_path",
+        message: `Refusing to modify symlink escaping project root: ${label}`,
+      });
+    }
+  }
 }
 
 function parseGitPorcelainZ(stdout: string): string[] {
@@ -166,6 +207,7 @@ async function walkDirectoryFallback(rootDir: string): Promise<string[]> {
     const entries = await NodeFSP.readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       if (results.length >= MAX_PROJECT_FILES) return;
+      if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         if (SKIPPED_DIRS.has(entry.name)) continue;
         await walk(NodePath.join(dir, entry.name));
@@ -205,13 +247,17 @@ async function collectFilesToScan(cwd: string, scope: "changes" | "project"): Pr
   return walkDirectoryFallback(cwd);
 }
 
-async function readTextIfScannable(absPath: string): Promise<string | null> {
+async function readTextIfScannable(absPath: string, realRoot: string): Promise<string | null> {
   try {
-    const stat = await NodeFSP.stat(absPath);
+    const realFile = await NodeFSP.realpath(absPath);
+    if (!isPathWithinRealRoot(realRoot, realFile)) {
+      return null;
+    }
+    const stat = await NodeFSP.stat(realFile);
     if (!stat.isFile() || stat.size === 0 || stat.size > MAX_FILE_BYTES) {
       return null;
     }
-    const buf = await NodeFSP.readFile(absPath);
+    const buf = await NodeFSP.readFile(realFile);
     // Skip binary files (NUL byte in first 4 KB)
     const probeLen = Math.min(buf.length, 4096);
     for (let i = 0; i < probeLen; i += 1) {
@@ -224,7 +270,7 @@ async function readTextIfScannable(absPath: string): Promise<string | null> {
 }
 
 async function collectDeclaredDependencies(
-  cwd: string,
+  realRoot: string,
   allFilePaths: readonly string[],
 ): Promise<DeclaredPackageDependency[]> {
   const pkgPaths = new Set<string>(["package.json"]);
@@ -235,10 +281,11 @@ async function collectDeclaredDependencies(
   }
   const deps: DeclaredPackageDependency[] = [];
   for (const rel of pkgPaths) {
-    const abs = NodePath.join(cwd, rel);
-    const text = await readTextIfScannable(abs);
+    const confined = await resolveConfinedFile(realRoot, rel);
+    if (!confined) continue;
+    const text = await readTextIfScannable(confined.realFile, realRoot);
     if (!text) continue;
-    deps.push(...extractPackageJsonDependencies(rel, text));
+    deps.push(...extractPackageJsonDependencies(confined.safeRel, text));
   }
   return deps;
 }
@@ -262,20 +309,27 @@ export function makeSecurityScanService(options?: {
               message: `Project directory does not exist: ${input.cwd}`,
             });
           }
+          const realRoot = await NodeFSP.realpath(cwd).catch(() => null);
+          if (!realRoot) {
+            throw new SecurityScanError({
+              code: "invalid_cwd",
+              message: `Project directory could not be resolved: ${input.cwd}`,
+            });
+          }
 
           const scope = input.scope ?? "changes";
           const includePatchline = input.includePatchline ?? false;
           const includeBuiltInDictionary = input.includeBuiltInDictionary ?? true;
           const customKeywords = input.customKeywords ?? [];
 
-          const ignoreRaw = await NodeFSP.readFile(
-            NodePath.join(cwd, IGNORE_FILE_NAME),
-            "utf8",
-          ).catch(() => "");
+          const confinedIgnoreFile = await resolveConfinedFile(realRoot, IGNORE_FILE_NAME);
+          const ignoreRaw = confinedIgnoreFile
+            ? await NodeFSP.readFile(confinedIgnoreFile.realFile, "utf8").catch(() => "")
+            : "";
           const ignoredFingerprints = parseSecurityIgnoreFile(ignoreRaw);
 
           const [candidateFiles, gitleaksAvailable] = await Promise.all([
-            collectFilesToScan(cwd, scope),
+            collectFilesToScan(realRoot, scope),
             gitleaksCache === null
               ? isGitleaksInstalled().then((v) => {
                   gitleaksCache = v;
@@ -285,20 +339,22 @@ export function makeSecurityScanService(options?: {
           ]);
 
           const rawFindings: SecurityScanFinding[] = [];
+          const confinedCandidatePaths: string[] = [];
           let filesScanned = 0;
 
           for (const relPath of candidateFiles) {
-            const safeRel = confineRelativePath(cwd, relPath);
-            if (!safeRel) continue;
+            const confined = await resolveConfinedFile(realRoot, relPath);
+            if (!confined) continue;
+            const { safeRel, realFile } = confined;
             if (safeRel === IGNORE_FILE_NAME) continue;
+            confinedCandidatePaths.push(safeRel);
 
             const pathFinding = scanSensitiveFilePath(safeRel);
             if (pathFinding) {
               rawFindings.push(pathFinding);
             }
 
-            const absPath = NodePath.join(cwd, safeRel);
-            const text = await readTextIfScannable(absPath);
+            const text = await readTextIfScannable(realFile, realRoot);
             if (text !== null) {
               filesScanned += 1;
               rawFindings.push(
@@ -322,13 +378,13 @@ export function makeSecurityScanService(options?: {
 
           if (includePatchline) {
             const [deps, feed] = await Promise.all([
-              collectDeclaredDependencies(cwd, candidateFiles),
+              collectDeclaredDependencies(realRoot, confinedCandidatePaths),
               patchlineClient.fetchFeed(),
             ]);
             const advisoryFindings = matchPatchlineAdvisories(deps, feed.index);
             const hardeningFindings =
               scope === "project"
-                ? matchPatchlineHardeningChecks(deps, candidateFiles, feed.hardening)
+                ? matchPatchlineHardeningChecks(deps, confinedCandidatePaths, feed.hardening)
                 : [];
             rawFindings.push(...advisoryFindings, ...hardeningFindings);
             patchlineStatus = {
@@ -381,23 +437,33 @@ export function makeSecurityScanService(options?: {
       Effect.tryPromise({
         try: async () => {
           const cwd = NodePath.resolve(input.cwd);
-          const safeRel = confineRelativePath(cwd, input.filePath);
+          const realRoot = await NodeFSP.realpath(cwd).catch(() => null);
+          if (!realRoot) {
+            throw new SecurityScanError({
+              code: "invalid_cwd",
+              message: `Project directory does not exist: ${input.cwd}`,
+            });
+          }
+          const safeRel = confineRelativePath(realRoot, input.filePath);
           if (!safeRel) {
             throw new SecurityScanError({
               code: "invalid_path",
               message: `Refusing to modify path outside project root: ${input.filePath}`,
             });
           }
+          const absTarget = NodePath.resolve(realRoot, safeRel);
+          await assertWritableTargetConfined(realRoot, absTarget, input.filePath);
 
           // Unstage from git index (works whether previously committed or newly staged)
-          const resetOut = await runGit(cwd, ["reset", "HEAD", "--", safeRel]);
+          const resetOut = await runGit(realRoot, ["reset", "HEAD", "--", safeRel]);
           const rmCachedOut =
             resetOut === null
-              ? await runGit(cwd, ["rm", "--cached", "--ignore-unmatch", "--", safeRel])
+              ? await runGit(realRoot, ["rm", "--cached", "--ignore-unmatch", "--", safeRel])
               : null;
           const unstaged = resetOut !== null || rmCachedOut !== null;
 
-          const gitignorePath = NodePath.join(cwd, ".gitignore");
+          const gitignorePath = NodePath.join(realRoot, ".gitignore");
+          await assertWritableTargetConfined(realRoot, gitignorePath, ".gitignore");
           const existing = await NodeFSP.readFile(gitignorePath, "utf8").catch(() => "");
           const lineSet = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
           let addedToGitignore = false;
@@ -440,6 +506,13 @@ export function makeSecurityScanService(options?: {
               message: `Project directory does not exist: ${input.cwd}`,
             });
           }
+          const realRoot = await NodeFSP.realpath(cwd).catch(() => null);
+          if (!realRoot) {
+            throw new SecurityScanError({
+              code: "invalid_cwd",
+              message: `Project directory could not be resolved: ${input.cwd}`,
+            });
+          }
           const fingerprint = input.fingerprint.trim();
           if (!fingerprint || /[\r\n]/.test(fingerprint)) {
             throw new SecurityScanError({
@@ -448,7 +521,8 @@ export function makeSecurityScanService(options?: {
             });
           }
 
-          const ignoreFilePath = NodePath.join(cwd, IGNORE_FILE_NAME);
+          const ignoreFilePath = NodePath.join(realRoot, IGNORE_FILE_NAME);
+          await assertWritableTargetConfined(realRoot, ignoreFilePath, IGNORE_FILE_NAME);
           const existing = await NodeFSP.readFile(ignoreFilePath, "utf8").catch(() => "");
           const existingSet = parseSecurityIgnoreFile(existing);
           let added = false;

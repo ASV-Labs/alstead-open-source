@@ -94,4 +94,22 @@ describe("agentAttribution", () => {
     expect(scrubbed.text).not.toContain("ProjectFalcon");
     expect(scrubbed.text).toContain("[redacted-by-alstead-security]");
   });
+
+  it("unconditionally scrubs private LAN and Tailscale IPv4 addresses from outbound coworker replies", () => {
+    const raw = [
+      "The public docs live at https://docs.example.com.",
+      "Staging Mac Studio is at http://192.168.1.42:11434/v1.",
+      "Tailscale peer is 100.88.12.34 for internal sync.",
+      "Internal VPC db is 10.20.30.40:5432.",
+    ].join("\n");
+
+    const scrubbed = scrubCoworkOutput(raw);
+
+    expect(scrubbed.redactionsApplied).toBe(3);
+    expect(scrubbed.matchedRuleIds).toContain("hygiene.private-network-ip");
+    expect(scrubbed.text).toContain("https://docs.example.com");
+    expect(scrubbed.text).not.toContain("192.168.1.42");
+    expect(scrubbed.text).not.toContain("100.88.12.34");
+    expect(scrubbed.text).not.toContain("10.20.30.40");
+  });
 });

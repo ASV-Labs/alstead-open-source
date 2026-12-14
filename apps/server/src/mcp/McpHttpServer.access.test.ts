@@ -403,10 +403,11 @@ it.effect("an agent inside a Workshop thread keeps its thread tools and gets no 
 
 // sha256 of the tool list a thread with browser and device access gets when it never set
 // `agentToolProfile`: the list from bc5933046, before tool profiles existed, plus the Board's
-// tools (board_file_card, board_read, board_assign_card) and Co-Work (ask_coworker_agent).
+// tools (board_file_card, board_read, board_assign_card), Co-Work (ask_coworker_agent), and
+// `ScheduledTaskRunStatus` `"skipped"` (P1-7c).
 // Update it only alongside a deliberate change to a tool's name, description or schema.
 const BASE_FULL_TOOL_LIST_SHA256 =
-  "5aeff686750886a32bb72eca61c596a747b5468d9ed423a571e218eab931a07f";
+  "e036f24863f500cfecf16670b91d9f2748c15bbe9ce136592a4742978d12dadf";
 
 it.effect("a thread that never set a tool profile is listed the tools it had before profiles", () =>
   Effect.scoped(

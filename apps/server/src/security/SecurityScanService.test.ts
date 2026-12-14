@@ -270,4 +270,89 @@ describe("SecurityScanService", () => {
       expect(yield* Effect.promise(() => isCwdWithinAllowedRoots("/etc", [repo]))).toBe(false);
     }),
   );
+
+  it.effect(
+    "skips in-repo file/directory symlinks escaping project root during run, dependency collection, and rejects them in unstageAndIgnore",
+    () =>
+      Effect.gen(function* () {
+        const repo = yield* Effect.promise(() => makeTempGitRepo());
+        const outside = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "alstead-sec-escape-")),
+        );
+        tempDirs.push(outside);
+
+        const outsideKey = ["sk", "ant", "api03", `${"Zx98".repeat(4)}${"Qw12".repeat(4)}`].join(
+          "-",
+        );
+        const outsideSecretFile = NodePath.join(outside, "host-secret.env");
+        const outsidePkgJson = NodePath.join(outside, "package.json");
+        yield* Effect.promise(async () => {
+          await NodeFSP.writeFile(outsideSecretFile, `ANTHROPIC_API_KEY=${outsideKey}\n`, "utf8");
+          await NodeFSP.writeFile(
+            outsidePkgJson,
+            JSON.stringify({ name: "outside", dependencies: { mongodb: "^7.5.0" } }),
+            "utf8",
+          );
+          await NodeFSP.symlink(outsideSecretFile, NodePath.join(repo, "leaked-link.ts"));
+          await NodeFSP.symlink(outsidePkgJson, NodePath.join(repo, "package.json"));
+          await NodeFSP.symlink(outside, NodePath.join(repo, "linked-outside-dir"));
+          await NodeFSP.writeFile(
+            NodePath.join(repo, "clean.ts"),
+            "export const ok = 1;\n",
+            "utf8",
+          );
+        });
+        NodeChildProcess.execFileSync(
+          "git",
+          ["add", "leaked-link.ts", "package.json", "linked-outside-dir", "clean.ts"],
+          { cwd: repo },
+        );
+
+        const mockFetch: typeof fetch = async (input) => {
+          const url = String(input);
+          if (url.endsWith("/index.json")) {
+            return new Response(
+              JSON.stringify({
+                generated_at: "2026-12-10T13:50:17Z",
+                advisories: [
+                  {
+                    id: "GHSA-qmhq-mh7j-xr7c",
+                    headline: "mongodb SRV redirect",
+                    severity: "CRITICAL",
+                    kev: true,
+                    urgency: "patch-now",
+                    packages: [{ ecosystem: "npm", name: "mongodb", fixed: ["7.8.0"] }],
+                  },
+                ],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response("[]", {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        };
+
+        const service = makeSecurityScanService({
+          patchlineClient: new PatchlineClient({
+            baseUrl: "https://patchline.test/data",
+            fetchImpl: mockFetch,
+          }),
+        });
+
+        // Escaping symlinks must never be read or produce findings (neither file scan nor Patchline deps).
+        const scan = yield* service.run({ cwd: repo, scope: "project", includePatchline: true });
+        expect(scan.findings).toHaveLength(0);
+        expect(scan.filesScanned).toBe(1);
+        expect(scan.patchline.matchedCount).toBe(0);
+        expect(JSON.stringify(scan)).not.toContain(outsideKey);
+
+        // unstageAndIgnore must reject an escaping symlink target with invalid_path.
+        const unstageErr = yield* service
+          .unstageAndIgnore({ cwd: repo, filePath: "leaked-link.ts" })
+          .pipe(Effect.flip);
+        expect(unstageErr.code).toBe("invalid_path");
+      }),
+  );
 });
