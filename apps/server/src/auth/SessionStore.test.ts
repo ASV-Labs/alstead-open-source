@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthStandardClientScopes, EnvironmentId } from "@t3tools/contracts";
+import { AuthStandardClientScopes, EnvironmentId } from "@alstead/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -851,6 +851,39 @@ it.layer(NodeServices.layer)("SessionStore.layer", (it) => {
 
       yield* sessions.recordClientConnection(issued.sessionId, {});
       expect((yield* readRow)[0]).toEqual({ surface: "mobile", appVersion: "1.3.0" });
+    }).pipe(Effect.provide(Layer.mergeAll(layerSessionStore(), SqlitePersistence.layerMemory))),
+  );
+
+  it.effect("rejects non-canonical session tokens and websocket tickets", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const issued = yield* sessions.issue({ subject: "canonical-token-test" });
+      const wsIssued = yield* sessions.issueWebSocketToken(issued.sessionId);
+
+      expect((yield* sessions.verify(issued.token)).sessionId).toBe(issued.sessionId);
+      expect((yield* sessions.verifyWebSocketToken(wsIssued.token)).sessionId).toBe(
+        issued.sessionId,
+      );
+
+      for (const badToken of [
+        `${issued.token}.garbage.extra`,
+        `${issued.token}!`,
+        `${issued.token}=`,
+        `${issued.token}.`,
+      ]) {
+        const exit = yield* sessions.verify(badToken).pipe(Effect.exit);
+        expect(exit._tag).toBe("Failure");
+      }
+
+      for (const badWsTicket of [
+        `${wsIssued.token}.garbage.extra`,
+        `${wsIssued.token}!`,
+        `${wsIssued.token}=`,
+        `${wsIssued.token}.`,
+      ]) {
+        const exit = yield* sessions.verifyWebSocketToken(badWsTicket).pipe(Effect.exit);
+        expect(exit._tag).toBe("Failure");
+      }
     }).pipe(Effect.provide(Layer.mergeAll(layerSessionStore(), SqlitePersistence.layerMemory))),
   );
 });

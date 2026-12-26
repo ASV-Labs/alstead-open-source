@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "@alstead/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Migrator from "effect/sql/Migrator";
@@ -47,6 +47,9 @@ describe("V2 preview upgrade", () => {
         [64, "ScheduledTaskGateScript"],
         [65, "CoworkTeamAgents"],
         [66, "CoworkSessionBinding"],
+        [67, "PersistentMode"],
+        [68, "PersistentModeLifecycleAndCache"],
+        [69, "PersistentModePhase1B"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -136,6 +139,9 @@ describe("V2 preview upgrade", () => {
         [64, "ScheduledTaskGateScript"],
         [65, "CoworkTeamAgents"],
         [66, "CoworkSessionBinding"],
+        [67, "PersistentMode"],
+        [68, "PersistentModeLifecycleAndCache"],
+        [69, "PersistentModePhase1B"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

@@ -8,12 +8,25 @@ export interface InferenceUsage {
   readonly completionTokens: number | null;
 }
 
+export interface NativeInferenceTimings {
+  /** Native engine decode throughput in tok/s (Ollama eval_count/eval_duration or llama.cpp timings.predicted_per_second). */
+  readonly decodeTokensPerSecond: number | null;
+  /** Native engine prompt evaluation duration in milliseconds (when reported). */
+  readonly promptEvalMs: number | null;
+  /** Native engine token decode duration in milliseconds (when reported). */
+  readonly evalMs: number | null;
+  /** Native engine evaluated output token count (when reported). */
+  readonly evalCount: number | null;
+}
+
 export interface UsageMeter {
   /** Returns true when this chunk carried the response's first generated content. */
   readonly push: (chunk: Uint8Array) => boolean;
   /** Whether a stream reached its protocol's terminal event; clients may disconnect right after it. */
   readonly finished: () => boolean;
   readonly finish: () => InferenceUsage;
+  /** Native Ollama / llama.cpp engine timing metrics captured from the stream or body. */
+  readonly timings: () => NativeInferenceTimings;
   /** The upstream's id for a Responses API response, which later requests may reference. */
   readonly responseId: () => string | undefined;
 }
@@ -48,12 +61,85 @@ const parseJson = (text: string): unknown => {
 const nonEmpty = (value: unknown) =>
   (typeof value === "string" && value.length > 0) || (Array.isArray(value) && value.length > 0);
 
+const positiveNumber = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+
+const nonNegativeNumber = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+
 interface Tally {
   prompt?: number;
   cached?: number;
   completion?: number;
   terminal?: boolean;
   responseId?: string;
+  nativeDecodeTps?: number;
+  nativePromptEvalMs?: number;
+  nativeEvalMs?: number;
+  nativeEvalCount?: number;
+}
+
+/**
+ * Extracts native local-engine timing fields from Ollama (`eval_count`, `eval_duration`,
+ * `prompt_eval_count`, `prompt_eval_duration`) and llama.cpp (`timings.predicted_per_second`,
+ * `timings.predicted_ms`, `timings.predicted_n`, `timings.prompt_ms`).
+ */
+function readNativeTimings(source: unknown, tally: Tally) {
+  if (!isRecord(source)) return;
+
+  // Ollama native timing fields (durations in nanoseconds)
+  const evalCount = count(source.eval_count);
+  const evalDurationNs = positiveNumber(source.eval_duration);
+  const promptEvalCount = count(source.prompt_eval_count);
+  const promptEvalDurationNs = nonNegativeNumber(source.prompt_eval_duration);
+
+  if (promptEvalCount !== undefined && tally.prompt === undefined) {
+    tally.prompt = promptEvalCount;
+  }
+  if (evalCount !== undefined) {
+    tally.nativeEvalCount = evalCount;
+    if (tally.completion === undefined) tally.completion = evalCount;
+  }
+  if (promptEvalDurationNs !== undefined) {
+    tally.nativePromptEvalMs = Number((promptEvalDurationNs / 1e6).toFixed(1));
+  }
+  if (evalDurationNs !== undefined) {
+    tally.nativeEvalMs = Number((evalDurationNs / 1e6).toFixed(1));
+    if (evalCount !== undefined && evalCount > 0) {
+      const tps = Number((evalCount / (evalDurationNs / 1e9)).toFixed(1));
+      if (Number.isFinite(tps) && tps > 0) tally.nativeDecodeTps = tps;
+    }
+  }
+
+  // llama.cpp `timings` object (durations in milliseconds)
+  const timings = source.timings;
+  if (isRecord(timings)) {
+    const predictedTps = positiveNumber(timings.predicted_per_second);
+    const predictedMs = positiveNumber(timings.predicted_ms);
+    const predictedN = count(timings.predicted_n);
+    const promptMs = nonNegativeNumber(timings.prompt_ms);
+    const promptN = count(timings.prompt_n);
+
+    if (promptN !== undefined && tally.prompt === undefined) {
+      tally.prompt = promptN;
+    }
+    if (predictedN !== undefined) {
+      tally.nativeEvalCount = predictedN;
+      if (tally.completion === undefined) tally.completion = predictedN;
+    }
+    if (promptMs !== undefined) {
+      tally.nativePromptEvalMs = Number(promptMs.toFixed(1));
+    }
+    if (predictedMs !== undefined) {
+      tally.nativeEvalMs = Number(predictedMs.toFixed(1));
+    }
+    if (predictedTps !== undefined) {
+      tally.nativeDecodeTps = Number(predictedTps.toFixed(1));
+    } else if (predictedN !== undefined && predictedN > 0 && predictedMs !== undefined) {
+      const tps = Number((predictedN / (predictedMs / 1_000)).toFixed(1));
+      if (Number.isFinite(tps) && tps > 0) tally.nativeDecodeTps = tps;
+    }
+  }
 }
 
 function readResponseId(response: unknown, tally: Tally) {
@@ -160,6 +246,7 @@ function readDeltas(
 /** Reads one streamed event; returns true when it carries generated content. */
 function readEvent(api: InferenceApi, event: unknown, tally: Tally): boolean {
   if (!isRecord(event)) return false;
+  readNativeTimings(event, tally);
   switch (api) {
     case "chat-completions":
     case "completions": {
@@ -209,6 +296,7 @@ function readEvent(api: InferenceApi, event: unknown, tally: Tally): boolean {
 }
 
 function readBody(api: InferenceApi, body: unknown, tally: Tally) {
+  readNativeTimings(body, tally);
   const usage = field(body, "usage");
   if (api === "responses") {
     readResponsesUsage(usage, tally);
@@ -303,10 +391,18 @@ export function makeUsageMeter(
     };
   };
 
+  const timings = (): NativeInferenceTimings => ({
+    decodeTokensPerSecond: tally.nativeDecodeTps ?? null,
+    promptEvalMs: tally.nativePromptEvalMs ?? null,
+    evalMs: tally.nativeEvalMs ?? null,
+    evalCount: tally.nativeEvalCount ?? null,
+  });
+
   return {
     push,
     finished: () => tally.terminal === true,
     finish,
+    timings,
     responseId: () => tally.responseId,
   };
 }
@@ -327,20 +423,35 @@ export function recordRecentDecodeSpeed(sample: {
   readonly model: string;
   readonly completionTokens: number | null;
   readonly decodeMs: number | null;
+  /** Native engine decode throughput (e.g. Ollama eval_count/eval_duration or llama.cpp predicted_per_second). */
+  readonly nativeTokensPerSecond?: number | null;
   readonly recordedAt?: number;
 }): number | null {
+  let tokensPerSecond: number | null = null;
   if (
-    sample.completionTokens === null ||
-    sample.decodeMs === null ||
-    !Number.isFinite(sample.completionTokens) ||
-    !Number.isFinite(sample.decodeMs) ||
-    sample.completionTokens <= 0 ||
-    sample.decodeMs < 100
+    typeof sample.nativeTokensPerSecond === "number" &&
+    Number.isFinite(sample.nativeTokensPerSecond) &&
+    sample.nativeTokensPerSecond > 0
   ) {
+    tokensPerSecond = Number(sample.nativeTokensPerSecond.toFixed(1));
+  } else if (
+    sample.completionTokens !== null &&
+    sample.decodeMs !== null &&
+    Number.isFinite(sample.completionTokens) &&
+    Number.isFinite(sample.decodeMs) &&
+    sample.completionTokens > 0 &&
+    sample.decodeMs >= 100
+  ) {
+    // Exclude the first token already accounted for in TTFT (firstContentAt -> completedAt covers N - 1 tokens).
+    const decodedTokens = Math.max(1, sample.completionTokens - 1);
+    const computed = Number((decodedTokens / (sample.decodeMs / 1_000)).toFixed(1));
+    if (Number.isFinite(computed) && computed > 0) {
+      tokensPerSecond = computed;
+    }
+  }
+  if (tokensPerSecond === null || !Number.isFinite(tokensPerSecond) || tokensPerSecond <= 0) {
     return null;
   }
-  const tokensPerSecond = Number((sample.completionTokens / (sample.decodeMs / 1_000)).toFixed(1));
-  if (!Number.isFinite(tokensPerSecond) || tokensPerSecond <= 0) return null;
   recentDecodeSpeeds.push({
     serverId: sample.serverId,
     model: sample.model,

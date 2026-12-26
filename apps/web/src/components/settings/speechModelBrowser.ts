@@ -1,4 +1,4 @@
-import type { EnvironmentSpeechModel } from "@t3tools/contracts";
+import type { EnvironmentSpeechModel } from "@alstead/contracts";
 
 export type SpeechModelSort = "recommended" | "size" | "accuracy" | "speed";
 

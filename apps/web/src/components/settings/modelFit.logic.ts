@@ -1,4 +1,4 @@
-import type { ComputerHardware, ModelFitEstimate, ModelFitVerdict } from "@t3tools/contracts";
+import type { ComputerHardware, ModelFitEstimate, ModelFitVerdict } from "@alstead/contracts";
 
 export const MODEL_FIT_LABELS = {
   fits: "Fits",

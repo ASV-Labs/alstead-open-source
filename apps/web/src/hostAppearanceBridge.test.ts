@@ -2,7 +2,7 @@ import {
   APPEARANCE_MESSAGE,
   APPEARANCE_PROTOCOL_VERSION,
   APPEARANCE_READY_MESSAGE,
-} from "@t3tools/contracts/alsteadContract";
+} from "@alstead/contracts/alsteadContract";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { HostAppearance } from "./hostAppearance";

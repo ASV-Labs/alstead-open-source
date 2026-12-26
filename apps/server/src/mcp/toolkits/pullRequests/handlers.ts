@@ -1,24 +1,25 @@
 import {
   threadPullRequestsOf,
   threadPullRequestKeysEqual,
-} from "@t3tools/shared/threadPullRequests";
+} from "@alstead/shared/threadPullRequests";
 import {
   CommandId,
+  OrchestratorMcpFailure,
   pullRequestHostOf,
   type OrchestrationProjectShell,
   type OrchestrationV2ThreadShell,
   type SourceControlProviderKind,
   type ThreadId,
   type ThreadPullRequestLink,
-} from "@t3tools/contracts";
-import { changeRequestUrlFor, parseChangeRequestUrl } from "@t3tools/shared/changeRequestUrl";
-import { sourceControlRepositorySelector } from "@t3tools/shared/sourceControl";
+} from "@alstead/contracts";
+import { changeRequestUrlFor, parseChangeRequestUrl } from "@alstead/shared/changeRequestUrl";
+import { sourceControlRepositorySelector } from "@alstead/shared/sourceControl";
 import {
   normalizeThreadPullRequestKey,
   resolveThreadPullRequestChains,
   threadPullRequestKeyOf,
   visibleThreadPullRequests,
-} from "@t3tools/shared/threadPullRequests";
+} from "@alstead/shared/threadPullRequests";
 import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
@@ -230,6 +231,21 @@ const make = Effect.gen(function* () {
     if (Option.isNone(thread) || thread.value.deletedAt !== null) {
       return yield* new PullRequestThreadNotFoundError({ threadId });
     }
+    if (scope.thread !== undefined && thread.value.id !== scope.thread.threadId) {
+      const caller = yield* engine
+        .getThreadShell(scope.thread.threadId)
+        .pipe(Effect.map(Option.fromNullishOr))
+        .pipe(Effect.mapError((cause) => new Failure({ cause })));
+      if (Option.isNone(caller) || caller.value.deletedAt !== null) {
+        return yield* new PullRequestThreadNotFoundError({ threadId: scope.thread.threadId });
+      }
+      if (thread.value.projectId !== caller.value.projectId) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `This thread-scoped MCP credential is confined to project ${caller.value.projectId} and cannot access project ${thread.value.projectId}.`,
+        });
+      }
+    }
     return thread.value;
   });
 
@@ -310,8 +326,9 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Resolves each requested pull request and the project it is read through. The caller's own
-   * project wins where it is a checkout of that repository; with no thread, any project here may.
+   * Resolves each requested pull request and the project it is read through.
+   * Thread-scoped callers are confined to their own project (SEC-006); external
+   * clients without a thread scope may resolve across any project here.
    */
   const locateAll = Effect.fn("PullRequestsToolkit.locateAll")(function* (
     targets: ReadonlyArray<Omit<PullRequestTargetInput, "threadId">>,
@@ -328,13 +345,15 @@ const make = Effect.gen(function* () {
       .listShells()
       .pipe(Effect.mapError((cause) => new PullRequestListFailedError({ cause })));
     const callerProject = known.find((project) => project.id === callerThread?.projectId);
+    const candidateProjects =
+      scope.thread !== undefined ? (callerProject !== undefined ? [callerProject] : []) : known;
     // Each target resolves on its own, so one bad URL in a batch is that entry's failure only.
     return yield* Effect.forEach(targets, (input) =>
       resolveTarget(input, callerProject).pipe(
         Effect.map((target) => ({
           input,
           target,
-          project: projectForPullRequest(known, target, callerProject),
+          project: projectForPullRequest(candidateProjects, target, callerProject),
           failure: null,
         })),
         Effect.catch((error) =>

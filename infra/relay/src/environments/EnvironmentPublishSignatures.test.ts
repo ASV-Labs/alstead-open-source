@@ -5,9 +5,9 @@ import type {
   RelayAgentActivityPublishProofPayload,
   RelayAgentActivityPublishRequest,
   RelayAgentActivityState,
-} from "@t3tools/contracts/relay";
-import { RELAY_ACTIVITY_PUBLISH_TYP } from "@t3tools/shared/relayJwt";
-import { stableStringify } from "@t3tools/shared/relaySigning";
+} from "@alstead/contracts/relay";
+import { RELAY_ACTIVITY_PUBLISH_TYP } from "@alstead/shared/relayJwt";
+import { stableStringify } from "@alstead/shared/relaySigning";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -221,5 +221,38 @@ describe("EnvironmentPublishSignatures", () => {
         }
       }
     }).pipe(Effect.provide(layer({ consume: () => Effect.succeed(false) }))),
+  );
+
+  it.effect("rejects unverified out-of-range exp without throwing an uncaught defect", () =>
+    Effect.gen(function* () {
+      const request = yield* freshRequest;
+      const badExpJwt = signTestJwt(
+        {
+          iss: "t3-env:env",
+          aud: "https://relay.example.test",
+          sub: "env",
+          jti: "bad-exp-jti",
+          iat: 0,
+          exp: -9_000_000_000_000,
+          environmentId: state.environmentId,
+          threadId: state.threadId,
+          state,
+        },
+        keyPair.privateKey,
+      );
+      const signatures = yield* EnvironmentPublishSignatures.EnvironmentPublishSignatures;
+      const error = yield* Effect.flip(
+        signatures.verify({
+          environmentId: state.environmentId,
+          environmentPublicKey: keyPair.publicKey,
+          threadId: state.threadId,
+          request: { ...request, proof: badExpJwt },
+        }),
+      );
+      expect(isEnvironmentPublishSignatureInvalid(error)).toBe(true);
+      if (isEnvironmentPublishSignatureInvalid(error)) {
+        expect(error.stage).toBe("validate_expiration");
+      }
+    }).pipe(Effect.provide(layer())),
   );
 });

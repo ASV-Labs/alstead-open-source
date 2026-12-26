@@ -1,3 +1,4 @@
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -9,9 +10,9 @@ import type {
   PullRequestReaction,
   PullRequestReactionContent,
   PullRequestReviewThread,
-} from "@t3tools/contracts";
-import type { ProviderChangeRequest } from "@t3tools/source-control-core/server/PullRequestProvider";
-import { dedupeChecks } from "@t3tools/source-control-core/server/pullRequestChecks";
+} from "@alstead/contracts";
+import type { ProviderChangeRequest } from "@alstead/source-control-core/server/PullRequestProvider";
+import { dedupeChecks } from "@alstead/source-control-core/server/pullRequestChecks";
 
 export const ForgejoUser = Schema.Struct({
   login: Schema.String,
@@ -41,9 +42,9 @@ const Branch = Schema.Struct({
 export const ForgejoPullRequest = Schema.Struct({
   number: Schema.Int,
   title: Schema.String,
-  body: Schema.NullOr(Schema.String),
+  body: Schema.optional(Schema.NullOr(Schema.String)),
   html_url: Schema.String,
-  user: Schema.NullOr(ForgejoUser),
+  user: Schema.optional(Schema.NullOr(ForgejoUser)),
   state: Schema.String,
   draft: Schema.optional(Schema.Boolean),
   merged: Schema.Boolean,
@@ -54,14 +55,14 @@ export const ForgejoPullRequest = Schema.Struct({
   merge_base: Schema.optional(Schema.String),
   created_at: Schema.String,
   updated_at: Schema.String,
-  closed_at: Schema.NullOr(Schema.String),
-  merged_at: Schema.NullOr(Schema.String),
+  closed_at: Schema.optional(Schema.NullOr(Schema.String)),
+  merged_at: Schema.optional(Schema.NullOr(Schema.String)),
   additions: Schema.optional(Schema.NullOr(Schema.Int)),
   deletions: Schema.optional(Schema.NullOr(Schema.Int)),
   changed_files: Schema.optional(Schema.NullOr(Schema.Int)),
   comments: Schema.optional(Schema.Int),
-  labels: Schema.NullOr(Schema.Array(ForgejoLabel)),
-  requested_reviewers: Schema.optional(Schema.NullOr(Schema.Array(ForgejoUser))),
+  labels: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
+  requested_reviewers: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
 });
 export const ForgejoComment = Schema.Struct({
   id: Schema.Int,
@@ -112,6 +113,33 @@ export const ForgejoReaction = Schema.Struct({
   user: Schema.NullOr(ForgejoUser),
 });
 
+const decodeForgejoLabelEntry = Schema.decodeUnknownExit(ForgejoLabel);
+const decodeForgejoUserEntry = Schema.decodeUnknownExit(ForgejoUser);
+
+function decodeValidEntries<A>(
+  entries: ReadonlyArray<unknown>,
+  decode: (input: unknown) => Exit.Exit<A, Schema.SchemaError>,
+): ReadonlyArray<A> {
+  const valid: A[] = [];
+  for (const entry of entries) {
+    const decoded = decode(entry);
+    if (Exit.isSuccess(decoded)) valid.push(decoded.value);
+  }
+  return valid;
+}
+
+export function forgejoLabels(
+  labels: ReadonlyArray<unknown> | null | undefined,
+): ReadonlyArray<typeof ForgejoLabel.Type> {
+  return labels ? decodeValidEntries(labels, decodeForgejoLabelEntry) : [];
+}
+
+export function forgejoRequestedReviewers(
+  reviewers: ReadonlyArray<unknown> | null | undefined,
+): ReadonlyArray<typeof ForgejoUser.Type> {
+  return reviewers ? decodeValidEntries(reviewers, decodeForgejoUserEntry) : [];
+}
+
 export function forgejoActor(
   user: typeof ForgejoUser.Type | null | undefined,
 ): PullRequestActor | null {
@@ -141,10 +169,15 @@ export function forgejoChangeRequest(pr: typeof ForgejoPullRequest.Type) {
     deletions: pr.deletions ?? 0,
     createdAt: toIsoUtc(pr.created_at),
     updatedAt: toIsoUtc(pr.updated_at),
-    closedAt: pr.closed_at === null ? null : toIsoUtc(pr.closed_at),
-    mergedAt: pr.merged_at === null ? null : toIsoUtc(pr.merged_at),
-    reviewRequestLogins: (pr.requested_reviewers ?? []).map((user) => user.login),
-    labels: (pr.labels ?? []).map((label) => ({ name: label.name, color: label.color ?? null })),
+    closedAt: pr.closed_at == null ? null : toIsoUtc(pr.closed_at),
+    mergedAt: pr.merged_at == null ? null : toIsoUtc(pr.merged_at),
+    reviewRequestLogins: forgejoRequestedReviewers(pr.requested_reviewers).map(
+      (user) => user.login,
+    ),
+    labels: forgejoLabels(pr.labels).map((label) => ({
+      name: label.name,
+      color: label.color ?? null,
+    })),
   } satisfies ProviderChangeRequest;
 }
 

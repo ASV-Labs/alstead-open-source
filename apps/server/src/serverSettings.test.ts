@@ -11,8 +11,8 @@ import {
   ServerSettings,
   ServerSettingsPatch,
   UsageLimitSourceId,
-} from "@t3tools/contracts";
-import { createModelSelection } from "@t3tools/shared/model";
+} from "@alstead/contracts";
+import { createModelSelection } from "@alstead/shared/model";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -20,6 +20,7 @@ import * as Duration from "effect/Duration";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
@@ -32,7 +33,7 @@ import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSe
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { writeFileStringAtomically } from "@alstead/shared/atomicWrite";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { resolveProviderInstanceTerminalEnvironment } from "./terminal/Manager.ts";
 
@@ -47,7 +48,7 @@ const layerServerSettings = () =>
     Layer.provideMerge(
       Layer.fresh(
         ServerConfig.layerTest(process.cwd(), {
-          prefix: "t3code-server-settings-test-",
+          prefix: "alstead-workshop-server-settings-test-",
         }),
       ),
     ),
@@ -61,7 +62,7 @@ const layerServerSettingsWithSecrets = () =>
     Layer.provideMerge(
       Layer.fresh(
         ServerConfig.layerTest(process.cwd(), {
-          prefix: "t3code-server-settings-test-",
+          prefix: "alstead-workshop-server-settings-test-",
         }),
       ),
     ),
@@ -399,7 +400,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
     });
     const layerConfig = Layer.fresh(
       ServerConfig.layerTest(process.cwd(), {
-        prefix: "t3code-server-settings-secret-failure-test-",
+        prefix: "alstead-workshop-server-settings-secret-failure-test-",
       }),
     );
     const layerSettings = ServerSettingsModule.layer.pipe(
@@ -1196,6 +1197,58 @@ it.layer(NodeServices.layer)("server settings", (it) => {
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect(
+    "backs up corrupt settings.json before overwriting and logs duplicate startup warnings only once",
+    () =>
+      Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const pathService = yield* Path.Path;
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const raw = "{not valid json!!!";
+        yield* fileSystem.writeFileString(serverConfig.settingsPath, raw);
+
+        const warnings: string[] = [];
+        const logger = Logger.make(({ logLevel, message }) => {
+          if (logLevel === "Warn") {
+            warnings.push(String(message));
+          }
+        });
+
+        yield* Effect.gen(function* () {
+          yield* serverSettings.getSettings;
+          yield* serverSettings.start;
+        }).pipe(Effect.provide(Logger.layer([logger])));
+
+        const parseWarnings = warnings.filter((msg) =>
+          msg.includes("failed to parse settings.json, using defaults"),
+        );
+        assert.equal(parseWarnings.length, 1);
+        assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), raw);
+
+        yield* serverSettings.updateSettings({ defaultThreadEnvMode: "worktree" });
+
+        const dir = pathService.dirname(serverConfig.settingsPath);
+        const baseName = pathService.basename(serverConfig.settingsPath);
+        const entries = yield* fileSystem.readDirectory(dir);
+        const backups = entries.filter(
+          (name) => name.startsWith(`${baseName}.corrupt-`) && name.endsWith(".bak"),
+        );
+        assert.equal(backups.length, 1);
+        assert.equal(yield* fileSystem.readFileString(pathService.join(dir, backups[0]!)), raw);
+        const updated = JSON.parse(yield* fileSystem.readFileString(serverConfig.settingsPath));
+        assert.equal(updated.defaultThreadEnvMode, "worktree");
+
+        // Subsequent updates must not create additional backups of the already-replaced file.
+        yield* serverSettings.updateSettings({ defaultThreadEnvMode: "local" });
+        const entriesAfter = yield* fileSystem.readDirectory(dir);
+        const backupsAfter = entriesAfter.filter(
+          (name) => name.startsWith(`${baseName}.corrupt-`) && name.endsWith(".bak"),
+        );
+        assert.equal(backupsAfter.length, 1);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("skips a disabled provider instance when picking the text generation fallback", () =>
     Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;
@@ -1922,7 +1975,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
       Layer.provideMerge(
         Layer.fresh(
           ServerConfig.layerTest(process.cwd(), {
-            prefix: "t3code-server-settings-legacy-failure-test-",
+            prefix: "alstead-workshop-server-settings-legacy-failure-test-",
           }),
         ),
       ),
@@ -2177,7 +2230,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         Layer.provideMerge(
           Layer.fresh(
             ServerConfig.layerTest(process.cwd(), {
-              prefix: "t3code-server-settings-materialization-failure-test-",
+              prefix: "alstead-workshop-server-settings-materialization-failure-test-",
             }),
           ),
         ),

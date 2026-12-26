@@ -1,4 +1,4 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@alstead/contracts";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -10,13 +10,13 @@ import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import { ChildProcessSpawner } from "effect/process";
 
-import { GitCommandError, SourceControlProviderError } from "@t3tools/contracts";
+import { GitCommandError, SourceControlProviderError } from "@alstead/contracts";
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as BitbucketApi from "@t3tools/source-control-bitbucket/server/BitbucketApi";
-import * as BitbucketSourceControlProvider from "@t3tools/source-control-bitbucket/server/BitbucketSourceControlProvider";
-import type * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
+import * as BitbucketApi from "@alstead/source-control-bitbucket/server/BitbucketApi";
+import * as BitbucketSourceControlProvider from "@alstead/source-control-bitbucket/server/BitbucketSourceControlProvider";
+import type * as SourceControlProvider from "@alstead/source-control-core/server/SourceControlProvider";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "./SourceControlRepositoryService.ts";
 
@@ -278,7 +278,11 @@ it.effect("clones a looked-up repository into the requested destination", () =>
       prefix: "t3-source-control-clone-parent-",
     });
     const destinationPath = path.join(parent, "t3code");
-    const cloneCalls: Array<{ cwd: string; args: ReadonlyArray<string> }> = [];
+    const cloneCalls: Array<{
+      cwd: string;
+      args: ReadonlyArray<string>;
+      env?: NodeJS.ProcessEnv | undefined;
+    }> = [];
 
     yield* Effect.gen(function* () {
       const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
@@ -294,19 +298,33 @@ it.effect("clones a looked-up repository into the requested destination", () =>
         remoteUrl: CLONE_URLS.url,
         repository: { provider: SourceControlProviderKind.make("github"), ...CLONE_URLS },
       });
-      assert.deepStrictEqual(cloneCalls, [
-        {
-          cwd: parent,
-          args: ["clone", "--progress", "--", CLONE_URLS.url, "t3code"],
-        },
-      ]);
+      assert.deepStrictEqual(
+        cloneCalls.map(({ cwd, args }) => ({ cwd, args })),
+        [
+          {
+            cwd: parent,
+            args: [
+              "-c",
+              "protocol.ext.allow=never",
+              "-c",
+              "protocol.file.allow=never",
+              "clone",
+              "--progress",
+              "--",
+              CLONE_URLS.url,
+              "t3code",
+            ],
+          },
+        ],
+      );
+      assert.strictEqual(cloneCalls[0]?.env?.GIT_ALLOW_PROTOCOL, "https:http:ssh:git");
     }).pipe(
       Effect.provide(
         layer({
           git: {
             execute: (input) =>
               Effect.sync(() => {
-                cloneCalls.push({ cwd: input.cwd, args: input.args });
+                cloneCalls.push({ cwd: input.cwd, args: input.args, env: input.env });
                 return processOutput();
               }),
           },
@@ -316,41 +334,73 @@ it.effect("clones a looked-up repository into the requested destination", () =>
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect.each(["--bare", "source.git"])(
-  "clones a local repository named %s as a working tree",
-  (repositoryName) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const git = yield* GitVcsDriver.GitVcsDriver;
-      const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-clone-options-" });
-      yield* git.execute({
-        operation: "test.init",
-        cwd: parent,
-        args: ["init", "--bare", path.join(parent, repositoryName)],
-      });
-      const destinationPath = path.join(parent, "checkout");
-      yield* Effect.gen(function* () {
-        const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-        const result = yield* service.cloneRepository({
-          remoteUrl: repositoryName,
+it.effect.each([
+  "ext::sh -c id",
+  "EXT::sh -c touch /tmp/pwn",
+  "file:///etc/passwd",
+  "fd::17/repo",
+  "--upload-pack=sh -c id",
+  "--bare",
+  "source.git",
+  "/tmp/local/repo.git",
+  "ftp://example.com/org/repo.git",
+  "ssh://-oProxyCommand=id@github.com/org/repo.git",
+  "ssh://%2doProxyCommand=id@github.com/org/repo.git",
+  "-oProxyCommand=id@github.com:org/repo.git",
+])("rejects disallowed or option-injected clone URL %s before spawning git", (disallowedUrl) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-clone-proto-reject-" });
+    const destinationPath = path.join(parent, "checkout");
+    let gitInvoked = false;
+    const error = yield* Effect.gen(function* () {
+      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+      return yield* Effect.flip(
+        service.cloneRepository({
+          remoteUrl: disallowedUrl,
           destinationPath,
-        });
-        assert.strictEqual(result.cwd, destinationPath);
-        assert.isTrue(yield* fs.exists(path.join(destinationPath, ".git")));
-      }).pipe(Effect.provide(layer({ git: { execute: git.execute } })));
+        }),
+      );
     }).pipe(
       Effect.provide(
-        GitVcsDriver.layer.pipe(
-          Layer.provide(
-            ServerConfig.layerTest(process.cwd(), {
-              prefix: "t3-clone-options-config-",
-            }),
-          ),
-          Layer.provideMerge(NodeServices.layer),
-        ),
+        layer({
+          git: {
+            execute: () =>
+              Effect.sync(() => {
+                gitInvoked = true;
+                return processOutput();
+              }),
+          },
+        }),
       ),
-    ),
+    );
+    assert.isFalse(gitInvoked);
+    assert.include(error.detail, "Unsupported clone URL");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  "https://github.com/octocat/t3code.git",
+  "http://internal.git.local/octocat/t3code.git",
+  "ssh://git@github.com/octocat/t3code.git",
+  "git://github.com/octocat/t3code.git",
+  "git@github.com:octocat/t3code.git",
+])("accepts safe clone protocol URL %s", (allowedUrl) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-clone-proto-allow-" });
+    const destinationPath = path.join(parent, "checkout");
+    const prepared = yield* Effect.gen(function* () {
+      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+      return yield* service.prepareClone({
+        remoteUrl: allowedUrl,
+        destinationPath,
+      });
+    }).pipe(Effect.provide(layer({})));
+    assert.strictEqual(prepared.cloneUrl, allowedUrl);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("reports clone progress from git's stderr and keeps its error text on failure", () =>

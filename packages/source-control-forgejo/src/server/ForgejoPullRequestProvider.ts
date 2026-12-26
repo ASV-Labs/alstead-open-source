@@ -1,17 +1,18 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@alstead/contracts";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
-import type { PullRequestCapabilities, PullRequestViewerPermissions } from "@t3tools/contracts";
-import { decodeJsonResult } from "@t3tools/shared/schemaJson";
+import type { PullRequestCapabilities, PullRequestViewerPermissions } from "@alstead/contracts";
+import { decodeJsonResult } from "@alstead/shared/schemaJson";
 import * as ForgejoCli from "./ForgejoCli.ts";
-import { parseDiffFileRevisions } from "@t3tools/source-control-core/server/diffFileRevisions";
+import { parseDiffFileRevisions } from "@alstead/source-control-core/server/diffFileRevisions";
 import {
   PullRequestProviderError,
   type ProviderChangeRequestDetail,
   type ProviderRepositoryRef,
   type PullRequestProviderApi,
-} from "@t3tools/source-control-core/server/PullRequestProvider";
+} from "@alstead/source-control-core/server/PullRequestProvider";
 import {
   ForgejoPullRequest,
   ForgejoRepository,
@@ -26,6 +27,8 @@ import {
   FORGEJO_REACTIONS,
   forgejoChangeRequest,
   forgejoActor,
+  forgejoLabels,
+  forgejoRequestedReviewers,
   forgejoComment,
   forgejoReview,
   forgejoReviewThread,
@@ -55,6 +58,9 @@ const CAPABILITIES: PullRequestCapabilities = {
   reviewers: { request: true, listCandidates: true },
   edit: { changeRequest: true, comment: true },
 };
+const MAX_CONSECUTIVE_EMPTY_DECODED_PAGES = 3;
+const MAX_PAGES_SCANNED = 50;
+
 const repoPath = (input: ProviderRepositoryRef) =>
   `repos/${input.repository.split("/").map(encodeURIComponent).join("/")}`;
 const pullPath = (input: ProviderRepositoryRef & { readonly number: number }) =>
@@ -109,10 +115,25 @@ export const make = Effect.gen(function* () {
       ? decoded.success
       : yield* failure(input.path, "Forgejo returned an invalid response.", decoded.failure);
   });
+  const decodeEntries = <A>(
+    rows: ReadonlyArray<unknown> | null,
+    schema: Schema.Codec<A, unknown, never, never>,
+  ): ReadonlyArray<A> => {
+    const decodeEntry = Schema.decodeUnknownExit(schema);
+    const items: A[] = [];
+    for (const entry of rows ?? []) {
+      const decoded = decodeEntry(entry);
+      if (Exit.isSuccess(decoded)) items.push(decoded.value);
+    }
+    return items;
+  };
   const readArray = <A>(
     input: ForgejoCli.ForgejoApiInput,
     schema: Schema.Codec<A, unknown, never, never>,
-  ) => read(input, Schema.NullOr(Schema.Array(schema))).pipe(Effect.map((rows) => rows ?? []));
+  ) =>
+    read(input, Schema.NullOr(Schema.Array(Schema.Unknown))).pipe(
+      Effect.map((rows) => decodeEntries(rows, schema)),
+    );
   const readPage = Effect.fn("ForgejoPullRequestProvider.readPage")(function* <A>(
     input: ForgejoCli.ForgejoApiInput,
     schema: Schema.Codec<A, unknown, never, never>,
@@ -124,14 +145,16 @@ export const make = Effect.gen(function* () {
     });
     if (result.stdoutTruncated)
       return yield* failure(input.path, "Forgejo response exceeded the output limit.");
-    const decoded = decodeJsonResult(Schema.NullOr(Schema.Array(schema)))(result.stdout);
+    const decoded = decodeJsonResult(Schema.NullOr(Schema.Array(Schema.Unknown)))(result.stdout);
     if (Result.isFailure(decoded))
       return yield* failure(input.path, "Forgejo returned an invalid response.", decoded.failure);
-    const rows = decoded.success ?? [];
+    const rawRows = decoded.success ?? [];
+    const rows = decodeEntries(rawRows, schema);
     const links = /^link:\s*(.*)$/im.exec(result.stderr)?.[1];
     return {
       rows,
-      more: rows.length > 0 && (links === undefined || /rel="?next"?/i.test(links)),
+      rawRowCount: rawRows.length,
+      more: rawRows.length > 0 && (links === undefined || /rel="?next"?/i.test(links)),
     };
   });
   // Use a stable, small page size that also works with Forgejo's default maximum of 50.
@@ -141,10 +164,24 @@ export const make = Effect.gen(function* () {
     limit = 500,
   ) {
     const items: A[] = [];
+    let consecutiveEmptyDecodedPages = 0;
+    let pagesScanned = 0;
     for (let index = 1; items.length < limit; index++) {
-      const { rows, more } = yield* readPage(input, schema, index);
+      const { rows, rawRowCount, more } = yield* readPage(input, schema, index);
+      pagesScanned++;
       items.push(...rows);
       if (!more) return { items, truncated: false };
+      if (rawRowCount > 0 && rows.length === 0) {
+        consecutiveEmptyDecodedPages++;
+        if (consecutiveEmptyDecodedPages >= MAX_CONSECUTIVE_EMPTY_DECODED_PAGES) {
+          return { items, truncated: true };
+        }
+      } else {
+        consecutiveEmptyDecodedPages = 0;
+      }
+      if (pagesScanned >= MAX_PAGES_SCANNED) {
+        return { items, truncated: true };
+      }
     }
     return { items, truncated: true };
   });
@@ -224,9 +261,13 @@ export const make = Effect.gen(function* () {
         const firstIndex = Math.floor(offset / pageSize) + 1;
         let consumed = 0;
         let more = true;
+        let consecutiveEmptyDecodedPages =
+          firstIndex > 1 && first.rawRowCount > 0 && first.rows.length === 0 ? 1 : 0;
+        let pagesScanned = firstIndex > 1 ? 1 : 0;
         for (let index = firstIndex; more && consumed < input.limit; index++) {
           const result =
             index === 1 ? first : yield* readPage(query, Schema.NullOr(ForgejoPullRequest), index);
+          pagesScanned++;
           const rows = result.rows;
           const start = index === firstIndex ? offset % pageSize : 0;
           const countBefore = consumed;
@@ -236,6 +277,18 @@ export const make = Effect.gen(function* () {
             if (row) items.push(forgejoChangeRequest(row));
           }
           more = result.more || rows.length - start > consumed - countBefore;
+          if (!more) break;
+          if (result.rawRowCount > 0 && rows.length === 0) {
+            consecutiveEmptyDecodedPages++;
+            if (consecutiveEmptyDecodedPages >= MAX_CONSECUTIVE_EMPTY_DECODED_PAGES) {
+              break;
+            }
+          } else {
+            consecutiveEmptyDecodedPages = 0;
+          }
+          if (pagesScanned >= MAX_PAGES_SCANNED) {
+            break;
+          }
         }
         return { items, truncated: more, continues: true, cursorAdvance: consumed };
       },
@@ -271,7 +324,7 @@ export const make = Effect.gen(function* () {
         headSha: pr.head.sha,
         body: pr.body ?? "",
         changedFiles: pr.changed_files ?? 0,
-        reviewers: (pr.requested_reviewers ?? []).flatMap((user) => {
+        reviewers: forgejoRequestedReviewers(pr.requested_reviewers).flatMap((user) => {
           const actor = forgejoActor(user);
           return actor ? [actor] : [];
         }),
@@ -528,9 +581,9 @@ export const make = Effect.gen(function* () {
                       ...actor,
                       id: user.login,
                       kind: "user" as const,
-                      isRequested:
-                        pr.requested_reviewers?.some((reviewer) => reviewer.login === user.login) ??
-                        false,
+                      isRequested: forgejoRequestedReviewers(pr.requested_reviewers).some(
+                        (reviewer) => reviewer.login === user.login,
+                      ),
                     },
                   ]
                 : [];
@@ -557,7 +610,7 @@ export const make = Effect.gen(function* () {
             name: label.name,
             color: label.color ?? null,
             description: label.description ?? null,
-            isApplied: pr.labels?.some((applied) => applied.id === label.id) ?? false,
+            isApplied: forgejoLabels(pr.labels).some((applied) => applied.id === label.id),
           })),
           truncated: labels.truncated,
         };

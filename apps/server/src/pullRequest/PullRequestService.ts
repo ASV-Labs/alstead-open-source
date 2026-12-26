@@ -2,8 +2,8 @@ import {
   canonicalRepositoryKey,
   isSshRemoteUrl,
   sourceControlRepositorySelector,
-} from "@t3tools/shared/sourceControl";
-import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
+} from "@alstead/shared/sourceControl";
+import { normalizeGitRemoteUrl } from "@alstead/shared/git";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -74,23 +74,23 @@ import {
   type SourceControlProviderInfo,
   SourceControlProviderKind,
   type ThreadPullRequestKey,
-} from "@t3tools/contracts";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { detectSourceControlProviderFromRemoteUrl } from "@t3tools/shared/sourceControl";
+} from "@alstead/contracts";
+import { resolveProjectSettings } from "@alstead/shared/projectSettings";
+import { detectSourceControlProviderFromRemoteUrl } from "@alstead/shared/sourceControl";
 
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
-import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as SourceControlRateLimit from "@alstead/source-control-core/server/SourceControlRateLimit";
 import {
   type ProviderChangeRequest,
   type ProviderListCursor,
   type ProviderChangeRequestWatchFingerprint,
   type PullRequestProviderApi,
   PullRequestProviderError,
-} from "@t3tools/source-control-core/server/PullRequestProvider";
+} from "@alstead/source-control-core/server/PullRequestProvider";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
 import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
 import * as ViewedFiles from "./pullRequestViewedFiles.ts";
@@ -199,7 +199,7 @@ export type PullRequestError = PullRequestUnavailableError | PullRequestOperatio
 const routingCredential = Context.Reference<{
   readonly credentialFingerprint: string;
   readonly viewer: string;
-} | null>("t3/PullRequestService/routingCredential", { defaultValue: () => null });
+} | null>("@alstead/server/PullRequestService/routingCredential", { defaultValue: () => null });
 // Internal only: the client cannot choose its cache's credential namespace.
 const credentialNamespace = Symbol("pullRequestCredentialNamespace");
 type CredentialRef = PullRequestRef & { readonly [credentialNamespace]?: string };
@@ -325,7 +325,7 @@ export class PullRequestService extends Context.Service<
       options?: { readonly notifyReaders?: boolean },
     ) => Effect.Effect<void>;
   }
->()("t3/pullRequest/PullRequestService") {}
+>()("@alstead/server/pullRequest/PullRequestService") {}
 
 /** What a verdict is called when refusing it, so the sentence reads as an action. */
 const VERDICT_LABELS: Record<PullRequestReviewVerdict, string> = {
@@ -534,6 +534,46 @@ function toUnavailableError(error: PullRequestProviderError): PullRequestUnavail
   });
 }
 
+function formatRateLimitedDetail(error: PullRequestProviderError): string {
+  const baseDetail = error.detail.trim() || "API rate limit exceeded.";
+  const hasRateLimitMention = /rate[\s-]?limit|429|too many requests/i.test(baseDetail);
+  const prefixed = hasRateLimitMention ? baseDetail : `Rate limited: ${baseDetail}`;
+  if (error.retryAt === undefined || !Number.isFinite(error.retryAt)) {
+    return /status\s*=\s*429|\b429\b/i.test(prefixed)
+      ? prefixed
+      : `${prefixed.replace(/\.+$/, "")} (status=429).`;
+  }
+  const retryIso = DateTime.formatIso(DateTime.makeUnsafe(error.retryAt));
+  if (prefixed.includes(retryIso)) {
+    return /status\s*=\s*429|\b429\b/i.test(prefixed)
+      ? prefixed
+      : `${prefixed.replace(/\.+$/, "")} (status=429).`;
+  }
+  return `${prefixed.replace(/\.+$/, "")}. Retry after ${retryIso} (status=429).`;
+}
+
+export function extractPullRequestRateLimit(error: PullRequestError): {
+  readonly rateLimited: boolean;
+  readonly retryAt: number | null;
+  readonly retryAtIso: string | null;
+} | null {
+  if (error._tag !== "PullRequestOperationError") {
+    return null;
+  }
+  if (isPullRequestProviderError(error.cause) && error.cause.reason === "rate-limited") {
+    const retryAt =
+      error.cause.retryAt !== undefined && Number.isFinite(error.cause.retryAt)
+        ? error.cause.retryAt
+        : null;
+    return {
+      rateLimited: true,
+      retryAt,
+      retryAtIso: retryAt !== null ? DateTime.formatIso(DateTime.makeUnsafe(retryAt)) : null,
+    };
+  }
+  return null;
+}
+
 function toPullRequestError(
   operation: string,
 ): (error: PullRequestProviderError) => PullRequestError {
@@ -542,7 +582,7 @@ function toPullRequestError(
       ? toUnavailableError(error)
       : new PullRequestOperationError({
           operation,
-          detail: error.detail,
+          detail: error.reason === "rate-limited" ? formatRateLimitedDetail(error) : error.detail,
           ...(error.reason === "not-found" ? { reason: "not-found" as const } : {}),
           cause: error,
         });
@@ -2536,21 +2576,20 @@ export const make = Effect.gen(function* () {
           );
         }
         return viewerPermissionsOf(project, input, "labelCandidates").pipe(
-          Effect.flatMap(
-            (viewer): Effect.Effect<PullRequestLabelCandidateList, PullRequestError> =>
-              viewer.labels === false
-                ? Effect.fail(
-                    new PullRequestOperationError({
-                      operation: "labelCandidates",
-                      detail: LABEL_CHANGE_REFUSAL,
-                    }),
-                  )
-                : list({
-                    cwd: project.project.workspaceRoot,
-                    repository: project.repository,
-                    host: project.host,
-                    number: input.number,
-                  }).pipe(Effect.mapError(toPullRequestError("labelCandidates"))),
+          Effect.flatMap((viewer): Effect.Effect<PullRequestLabelCandidateList, PullRequestError> =>
+            viewer.labels === false
+              ? Effect.fail(
+                  new PullRequestOperationError({
+                    operation: "labelCandidates",
+                    detail: LABEL_CHANGE_REFUSAL,
+                  }),
+                )
+              : list({
+                  cwd: project.project.workspaceRoot,
+                  repository: project.repository,
+                  host: project.host,
+                  number: input.number,
+                }).pipe(Effect.mapError(toPullRequestError("labelCandidates"))),
           ),
         );
       }),

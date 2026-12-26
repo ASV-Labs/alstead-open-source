@@ -1,7 +1,7 @@
-import { PAIRING_PATH, PAIRING_TOKEN_PARAM } from "@t3tools/contracts/alsteadContract";
+import { PAIRING_PATH, PAIRING_TOKEN_PARAM } from "@alstead/contracts/alsteadContract";
 import * as NodeOS from "node:os";
 
-import { QrCode } from "@t3tools/shared/qrCode";
+import { QrCode } from "@alstead/shared/qrCode";
 import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
 

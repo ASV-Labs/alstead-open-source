@@ -13,14 +13,14 @@ import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
-import { EnvironmentId } from "@t3tools/contracts";
-import { RelayApi, type RelayHookDeliveryProofPayload } from "@t3tools/contracts/relay";
+import { EnvironmentId } from "@alstead/contracts";
+import { RelayApi, type RelayHookDeliveryProofPayload } from "@alstead/contracts/relay";
 import {
   normalizeRelayIssuer,
   RELAY_HOOK_DELIVERY_HEADER,
   RELAY_HOOK_DELIVERY_TYP,
   signRelayJwt,
-} from "@t3tools/shared/relayJwt";
+} from "@alstead/shared/relayJwt";
 
 import * as RelayConfiguration from "../Config.ts";
 import { MANAGED_ENDPOINT_KEY_PATTERN } from "../deploymentConfig.ts";

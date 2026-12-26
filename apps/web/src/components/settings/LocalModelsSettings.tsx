@@ -6,11 +6,11 @@ import {
   type LocalModelFit,
   type LocalModelPullState,
   type LocalModelsScanResult,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import { CheckIcon, XIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";

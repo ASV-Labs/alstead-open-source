@@ -1,4 +1,4 @@
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@alstead/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {

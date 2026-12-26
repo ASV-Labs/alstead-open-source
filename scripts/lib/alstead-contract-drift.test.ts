@@ -21,7 +21,7 @@ import {
   PAIRING_PATH,
   RELAY_LIST_ENVIRONMENTS_PATH,
   UPDATE_FEED_MAC_MANIFEST_PATH,
-} from "@t3tools/contracts/alsteadContract";
+} from "@alstead/contracts/alsteadContract";
 
 /**
  * The Alstead workshop contract (packages/contracts/src/alsteadContract.ts, vendored) is the one

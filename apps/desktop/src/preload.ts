@@ -1,5 +1,6 @@
 import type {
   DesktopBridge,
+  DesktopHaloApprovalDecisionEvent,
   DesktopPreviewAnnotationVoiceEvent,
   DesktopPreviewOpenLinkEvent,
   DesktopPreviewPointerEvent,
@@ -7,7 +8,7 @@ import type {
   DesktopPreviewRecordingFrame,
   DesktopPreviewTabState,
   DesktopSnapShotEvent,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 
 import * as IpcChannels from "./ipc/channels.ts";
@@ -30,9 +31,27 @@ function isSnapShotEvent(value: unknown): value is DesktopSnapShotEvent {
   );
 }
 
-declare const __T3CODE_BUILD_ALSTEAD_AUTH_URL__: string | undefined;
+function isHaloApprovalDecisionEvent(value: unknown): value is DesktopHaloApprovalDecisionEvent {
+  if (typeof value !== "object" || value === null) return false;
+  const { id, decision, grantForConversation } = value as {
+    id?: unknown;
+    decision?: unknown;
+    grantForConversation?: unknown;
+  };
+  return (
+    typeof id === "string" &&
+    id.trim().length > 0 &&
+    (decision === "allow" || decision === "deny") &&
+    (grantForConversation === undefined || typeof grantForConversation === "boolean")
+  );
+}
+
+declare const __ALSTEAD_BUILD_ALSTEAD_AUTH_URL__: string | undefined;
 // Only a build configured for Sign in with Alstead exposes the bridge; other builds have no cloud auth.
-if (typeof __T3CODE_BUILD_ALSTEAD_AUTH_URL__ !== "undefined" && __T3CODE_BUILD_ALSTEAD_AUTH_URL__) {
+if (
+  typeof __ALSTEAD_BUILD_ALSTEAD_AUTH_URL__ !== "undefined" &&
+  __ALSTEAD_BUILD_ALSTEAD_AUTH_URL__
+) {
   contextBridge.exposeInMainWorld("alsteadAuthBridge", {
     getToken: () => ipcRenderer.invoke("alstead-connect-auth", "token"),
     signIn: () => ipcRenderer.invoke("alstead-connect-auth", "signin"),
@@ -507,6 +526,50 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.on(IpcChannels.PREVIEW_OPEN_LINK_CHANNEL, wrappedListener);
       return () =>
         ipcRenderer.removeListener(IpcChannels.PREVIEW_OPEN_LINK_CHANNEL, wrappedListener);
+    },
+  },
+  halo: {
+    setOverlayEnabled: (enabled) =>
+      ipcRenderer.invoke(IpcChannels.HALO_SET_OVERLAY_ENABLED_CHANNEL, enabled),
+    setKillShortcutEnabled: (enabled) =>
+      ipcRenderer.invoke(IpcChannels.HALO_SET_KILL_SHORTCUT_ENABLED_CHANNEL, enabled),
+    pushOverlayEvent: (event) =>
+      ipcRenderer.invoke(IpcChannels.HALO_PUSH_OVERLAY_EVENT_CHANNEL, event),
+    clearOverlay: () => ipcRenderer.invoke(IpcChannels.HALO_CLEAR_OVERLAY_CHANNEL, undefined),
+    openPermissionSettings: (permission) =>
+      ipcRenderer.invoke(IpcChannels.HALO_OPEN_PERMISSION_SETTINGS_CHANNEL, permission),
+    getVoiceStatus: () => ipcRenderer.invoke(IpcChannels.HALO_GET_VOICE_STATUS_CHANNEL, undefined),
+    warmupVoice: () => ipcRenderer.invoke(IpcChannels.HALO_WARMUP_VOICE_CHANNEL, undefined),
+    synthesizeSpeech: (input) =>
+      ipcRenderer.invoke(IpcChannels.HALO_SYNTHESIZE_SPEECH_CHANNEL, input),
+    onEmergencyKill: (listener) => {
+      const wrappedListener = () => listener();
+      ipcRenderer.on(IpcChannels.HALO_EMERGENCY_KILL_CHANNEL, wrappedListener);
+      return () => {
+        ipcRenderer.removeListener(IpcChannels.HALO_EMERGENCY_KILL_CHANNEL, wrappedListener);
+      };
+    },
+    onOverlayApprovalDecision: (listener) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (!isHaloApprovalDecisionEvent(payload)) return;
+        listener(payload);
+      };
+      ipcRenderer.on(IpcChannels.HALO_APPROVAL_DECISION_CHANNEL, wrappedListener);
+      return () => {
+        ipcRenderer.removeListener(IpcChannels.HALO_APPROVAL_DECISION_CHANNEL, wrappedListener);
+      };
+    },
+    onHudAction: (listener) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (typeof payload !== "object" || payload === null) return;
+        const action = (payload as { action?: unknown }).action;
+        if (action !== "toggle-mute" && action !== "open-settings" && action !== "disarm") return;
+        listener({ action });
+      };
+      ipcRenderer.on(IpcChannels.HALO_HUD_ACTION_CHANNEL, wrappedListener);
+      return () => {
+        ipcRenderer.removeListener(IpcChannels.HALO_HUD_ACTION_CHANNEL, wrappedListener);
+      };
     },
   },
 } satisfies DesktopBridge);

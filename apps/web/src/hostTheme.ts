@@ -3,7 +3,7 @@ import {
   ALSTEAD_LIGHT_THEME_COLORS,
   ALSTEAD_THEME,
   type ThemeDefinition,
-} from "@t3tools/shared/themePalettes";
+} from "@alstead/shared/themePalettes";
 
 import { readEmbedHost, readHostAppearance, type HostAppearance } from "./hostAppearance";
 

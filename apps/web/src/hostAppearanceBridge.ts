@@ -3,7 +3,7 @@ import {
   APPEARANCE_PROTOCOL_VERSION,
   APPEARANCE_READY_MESSAGE,
   type AppearanceReadyMessage,
-} from "@t3tools/contracts/alsteadContract";
+} from "@alstead/contracts/alsteadContract";
 
 import { readEmbedHost, setHostAppearance, type HostAppearance } from "./hostAppearance";
 
@@ -28,7 +28,7 @@ import { readEmbedHost, setHostAppearance, type HostAppearance } from "./hostApp
  * it, a window alone says nothing about where its code came from. Without a trusted origin nothing
  * is posted and nothing is accepted.
  */
-export const EMBED_HOST_ORIGIN_STORAGE_KEY = "t3code:embed-host-origin";
+export const EMBED_HOST_ORIGIN_STORAGE_KEY = "alstead:embed-host-origin";
 
 const READY_MESSAGE: AppearanceReadyMessage = {
   type: APPEARANCE_READY_MESSAGE,

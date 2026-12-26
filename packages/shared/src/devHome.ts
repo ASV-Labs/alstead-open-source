@@ -4,7 +4,7 @@
  *
  * A linked git worktree gets its own (gitignored) `.haven`: feature work in a
  * throwaway branch must not share a database with the real app, and an ambient
- * `HAVEN_HOME`/`T3CODE_HOME` counts as an explicit base dir — flipping the state directory
+ * `HAVEN_HOME`/`ALSTEAD_HOME` counts as an explicit base dir — flipping the state directory
  * from `<base>/dev` to `<base>/userdata`, the live production database.
  */
 

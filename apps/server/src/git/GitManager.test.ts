@@ -1,4 +1,5 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -31,7 +32,7 @@ import type {
   GitManagerServiceError,
   GitPreparePullRequestThreadInput,
   ModelSelection,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -43,13 +44,13 @@ import {
   SourceControlProviderError as SourceControlProviderFailure,
   TextGenerationError,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as DateTime from "effect/DateTime";
-import { decodeGitHubPullRequestListJson } from "@t3tools/source-control-github/server/gitHubPullRequests";
-import * as GitHubChangeRequestTemplate from "@t3tools/source-control-github/server/gitHubChangeRequestTemplate";
-import * as GitLabCli from "@t3tools/source-control-gitlab/server/GitLabCli";
-import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
-import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import { decodeGitHubPullRequestListJson } from "@alstead/source-control-github/server/gitHubPullRequests";
+import * as GitHubChangeRequestTemplate from "@alstead/source-control-github/server/gitHubChangeRequestTemplate";
+import * as GitLabCli from "@alstead/source-control-gitlab/server/GitLabCli";
+import type * as SourceControlHost from "@alstead/source-control-core/server/SourceControlHost";
+import * as TestSourceControlHost from "@alstead/source-control-testing/TestSourceControlHost";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -58,13 +59,13 @@ import * as VcsProjectConfig from "../vcs/VcsProjectConfig.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "./GitWorkflowService.ts";
-import * as ForgejoSourceControlProvider from "@t3tools/source-control-forgejo/server/ForgejoSourceControlProvider";
-import * as GitLabSourceControlProvider from "@t3tools/source-control-gitlab/server/GitLabSourceControlProvider";
+import * as ForgejoSourceControlProvider from "@alstead/source-control-forgejo/server/ForgejoSourceControlProvider";
+import * as GitLabSourceControlProvider from "@alstead/source-control-gitlab/server/GitLabSourceControlProvider";
 import {
   ForgejoPullRequestSchema,
   toForgejoChangeRequest,
-} from "@t3tools/source-control-forgejo/server/forgejoPullRequests";
-import type { SourceControlProvider } from "@t3tools/source-control-core/server/SourceControlProvider";
+} from "@alstead/source-control-forgejo/server/forgejoPullRequests";
+import type { SourceControlProvider } from "@alstead/source-control-core/server/SourceControlProvider";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -2573,7 +2574,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         yield* runGit(repoDir, ["add", "fork-pr.txt"]);
         yield* runGit(repoDir, ["commit", "-m", "Fork PR branch"]);
         yield* runGit(repoDir, ["push", "-u", "fork-seed", "statemachine"]);
-        yield* runGit(repoDir, ["checkout", "-b", "t3code/pr-488/statemachine"]);
+        yield* runGit(repoDir, ["checkout", "-b", "alstead/pr-488/statemachine"]);
         yield* runGit(repoDir, ["branch", "--set-upstream-to", "fork-seed/statemachine"]);
         yield* configureVisibleRemoteUrlWithLocalRewrite(
           repoDir,
@@ -2608,7 +2609,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         });
 
         const status = yield* manager.status({ cwd: repoDir });
-        expect(status.refName).toBe("t3code/pr-488/statemachine");
+        expect(status.refName).toBe("alstead/pr-488/statemachine");
         expect(status.pr).toEqual({
           number: 488,
           title: "Rebase this PR on latest main",
@@ -2638,7 +2639,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         yield* runGit(repoDir, ["remote", "set-head", "origin", "main"]);
         yield* runGit(repoDir, ["remote", "add", "fork-seed", forkDir]);
         yield* runGit(repoDir, ["push", "fork-seed", "main"]);
-        yield* runGit(repoDir, ["checkout", "-b", "t3code/pr-777/main"]);
+        yield* runGit(repoDir, ["checkout", "-b", "alstead/pr-777/main"]);
         yield* runGit(repoDir, ["branch", "--set-upstream-to", "fork-seed/main"]);
         yield* configureVisibleRemoteUrlWithLocalRewrite(
           repoDir,
@@ -2673,7 +2674,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         });
 
         const status = yield* manager.status({ cwd: repoDir });
-        expect(status.refName).toBe("t3code/pr-777/main");
+        expect(status.refName).toBe("alstead/pr-777/main");
         expect(status.pr).toEqual({
           number: 777,
           title: "Fork PR from main",
@@ -4462,7 +4463,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const forkDir = yield* createBareRemote();
         yield* runGit(repoDir, ["remote", "add", "fork-seed", forkDir]);
         yield* runGit(repoDir, ["push", "-u", "fork-seed", "statemachine"]);
-        yield* runGit(repoDir, ["checkout", "-b", "t3code/pr-142/statemachine"]);
+        yield* runGit(repoDir, ["checkout", "-b", "alstead/pr-142/statemachine"]);
         yield* runGit(repoDir, ["branch", "--set-upstream-to", "fork-seed/statemachine"]);
         yield* configureVisibleRemoteUrlWithLocalRewrite(
           repoDir,
@@ -4474,7 +4475,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const { manager, ghCalls } = yield* makeManager({
           ghScenario: {
             prListByHeadSelector: {
-              "t3code/pr-142/statemachine": JSON.stringify([]),
+              "alstead/pr-142/statemachine": JSON.stringify([]),
               statemachine: JSON.stringify([
                 {
                   number: 41,
@@ -4528,7 +4529,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const forkDir = yield* createBareRemote();
         yield* runGit(repoDir, ["remote", "add", "fork-seed", forkDir]);
         yield* runGit(repoDir, ["push", "-u", "fork-seed", "statemachine"]);
-        yield* runGit(repoDir, ["checkout", "-b", "t3code/pr-142/statemachine"]);
+        yield* runGit(repoDir, ["checkout", "-b", "alstead/pr-142/statemachine"]);
         yield* runGit(repoDir, ["branch", "--set-upstream-to", "fork-seed/statemachine"]);
         yield* configureVisibleRemoteUrlWithLocalRewrite(
           repoDir,
@@ -4557,7 +4558,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
                   },
                 },
               ]),
-              "t3code/pr-142/statemachine": JSON.stringify([]),
+              "alstead/pr-142/statemachine": JSON.stringify([]),
             },
           },
         });
@@ -4985,7 +4986,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(repoDir, ["add", "changes.txt"]);
       yield* runGit(repoDir, ["commit", "-m", "Feature commit"]);
       yield* runGit(repoDir, ["push", "-u", "fork-seed", "statemachine"]);
-      yield* runGit(repoDir, ["checkout", "-b", "t3code/pr-91/statemachine"]);
+      yield* runGit(repoDir, ["checkout", "-b", "alstead/pr-91/statemachine"]);
       yield* runGit(repoDir, ["branch", "--set-upstream-to", "fork-seed/statemachine"]);
       yield* configureVisibleRemoteUrlWithLocalRewrite(
         repoDir,
@@ -5478,7 +5479,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         pullRequestNumber: 93,
         headRepository: "octocat/codething-mvp",
         headBranch: "feature/missing-fork-branch",
-        localBranch: "t3code/pr-93/feature/missing-fork-branch",
+        localBranch: "alstead/pr-93/feature/missing-fork-branch",
       });
       if (!(error.cause instanceof AggregateError)) {
         return yield* Effect.die(error.cause);
@@ -6360,7 +6361,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           mode: "worktree",
         });
 
-        expect(result.branch).toBe("t3code/pr-91/main");
+        expect(result.branch).toBe("alstead/pr-91/main");
         expect(result.worktreePath).not.toBeNull();
         expect((yield* runGit(repoDir, ["branch", "--show-current"])).stdout.trim()).toBe("main");
         expect((yield* runGit(repoDir, ["rev-parse", "main"])).stdout.trim()).toBe(mainBefore);
@@ -6369,7 +6370,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             "branch",
             "--show-current",
           ])).stdout.trim(),
-        ).toBe("t3code/pr-91/main");
+        ).toBe("alstead/pr-91/main");
       }),
   );
 
@@ -6421,7 +6422,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           mode: "worktree",
         });
 
-        expect(result.branch).toBe("t3code/pr-92/main");
+        expect(result.branch).toBe("alstead/pr-92/main");
         expect((yield* runGit(repoDir, ["rev-parse", "main"])).stdout.trim()).toBe(localMainBefore);
         expect(
           (yield* runGit(result.worktreePath as string, [
@@ -6857,5 +6858,71 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         }).pipe(Effect.flip);
         expect(frozenErr.message).toContain("frozen");
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect("creates a feature branch cleanly on an unborn HEAD repository", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-unborn-");
+      yield* runGit(repoDir, ["init", "-b", "main"]);
+      yield* runGit(repoDir, ["config", "user.name", "Test User"]);
+      yield* runGit(repoDir, ["config", "user.email", "test@example.com"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "first.txt"), "hello unborn head\n");
+
+      const { manager } = yield* makeManager();
+      const result = yield* runStackedAction(manager, {
+        cwd: repoDir,
+        action: "commit",
+        featureBranch: true,
+        commitMessage: "feat: initial feature commit",
+      });
+
+      expect(result.branch.status).toBe("created");
+      expect(result.branch.name).toBeTruthy();
+      expect(result.commit.status).toBe("created");
+      const currentBranch = (yield* runGit(repoDir, ["branch", "--show-current"])).stdout.trim();
+      expect(currentBranch).toBe(result.branch.name);
+      const logSubject = (yield* runGit(repoDir, ["log", "-1", "--format=%s"])).stdout.trim();
+      expect(logSubject).toBe("feat: initial feature commit");
+    }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "rolls back a newly created empty feature branch when the commit step fails",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-rollback-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "change.txt"), "will fail hook\n");
+        const hookPath = NodePath.join(repoDir, ".git", "hooks", "pre-commit");
+        NodeFS.writeFileSync(hookPath, "#!/bin/sh\necho 'hook rejected' >&2\nexit 1\n");
+        NodeFS.chmodSync(hookPath, 0o755);
+
+        const { manager } = yield* makeManager();
+        const error = yield* runStackedAction(manager, {
+          cwd: repoDir,
+          action: "commit",
+          featureBranch: true,
+          commitMessage: "feat: doomed commit",
+        }).pipe(Effect.flip);
+
+        expect(error).toBeDefined();
+        const currentBranch = (yield* runGit(repoDir, ["branch", "--show-current"])).stdout.trim();
+        expect(currentBranch).toBe("main");
+        const branches = (yield* runGit(repoDir, ["branch", "--format=%(refname:short)"])).stdout
+          .trim()
+          .split("\n")
+          .filter(Boolean);
+        expect(branches).toEqual(["main"]);
+        // Staged index must also be cleaned up without losing working-tree edits.
+        const stagedFiles = (yield* runGit(repoDir, [
+          "diff",
+          "--cached",
+          "--name-only",
+        ])).stdout.trim();
+        expect(stagedFiles).toBe("");
+        expect(NodeFS.readFileSync(NodePath.join(repoDir, "change.txt"), "utf8")).toBe(
+          "will fail hook\n",
+        );
+      }),
   );
 });

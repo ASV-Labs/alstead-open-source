@@ -1,12 +1,12 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
+import { clampFileAttachmentUploadBytes } from "@alstead/client-runtime/state/attachments";
 import {
   nextPastedTextFileName,
   pastedTextDisposition,
   replaceTextSelection,
-} from "@t3tools/client-runtime/text-paste";
+} from "@alstead/client-runtime/text-paste";
 import { NativeHeaderToolbar, NativeStackScreenOptions } from "../../native/StackHeader";
 import {
   CommonActions,
@@ -35,7 +35,7 @@ import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   isProviderAvailable,
   resolveEnvironmentMachineKind,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   mapMorningBriefLaneToEffort,
   mapEffortPresetToProviderEffort,
@@ -43,8 +43,8 @@ import {
   type LocalQuickRunProviderCandidate,
   type LocalQuickRunTarget,
   type QuickRunRecipe,
-} from "@t3tools/client-runtime/task-routing";
-import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+} from "@alstead/client-runtime/task-routing";
+import { deriveThreadTitleSeed } from "@alstead/client-runtime/operations";
 
 import {
   ComposerEditor,
@@ -77,7 +77,7 @@ import { VideoPreviewModal, type VideoPreviewSource } from "../../components/Vid
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { SymbolView } from "../../components/AppSymbol";
 import { AppText as Text } from "../../components/AppText";
-import { hasProviderUsageLimits, isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
+import { hasProviderUsageLimits, isUsageLimitsCommand } from "@alstead/shared/usageLimits";
 import { COMPOSER_LAYOUT_TRANSITION, ComposerSurface } from "./ThreadComposer";
 import { ComposerCommandPopover } from "./ComposerCommandPopover";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
@@ -86,6 +86,7 @@ import {
   ComposerDictationPrimaryAction,
   ComposerDictationStatus,
   ComposerDictationToolbar,
+  ComposerPromptModeToggle,
 } from "../voice-input/ComposerDictationControl";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
@@ -122,12 +123,12 @@ import {
   useServerConfigs,
   useThreadShells,
 } from "../../state/entities";
-import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
-import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { availableScratchWorkspaceRoot } from "@alstead/client-runtime/operations/projects";
+import { isScratchProject } from "@alstead/client-runtime/state/projects";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { useWorkspaceState } from "../../state/workspace";
 import { AppActivityIndicator } from "../../components/AppActivityIndicator";
@@ -353,10 +354,24 @@ export function NewTaskDraftScreen(props: {
         enabled: provider.enabled,
         isAvailable: isProviderAvailable(provider) && provider.status === "ready",
         instanceId: provider.instanceId,
-        snapshot: { inferenceServerId: provider.inferenceServerId },
+        snapshot: {
+          ...(provider.inference !== undefined ? { inference: provider.inference } : {}),
+          ...(provider.inferenceServerId !== undefined
+            ? { inferenceServerId: provider.inferenceServerId }
+            : {}),
+        },
         models: provider.models,
       })),
     [selectedEnvironmentServerConfig?.providers],
+  );
+
+  const selectableQuickRunTargets = useMemo<ReadonlyArray<LocalQuickRunTarget>>(
+    () =>
+      flow.modelOptions.map((candidate) => ({
+        instanceId: candidate.selection.instanceId,
+        model: candidate.selection.model,
+      })),
+    [flow.modelOptions],
   );
 
   const openLocalComputeSettings = useCallback(() => {
@@ -382,7 +397,10 @@ export function NewTaskDraftScreen(props: {
             candidate.selection.instanceId === target.instanceId &&
             candidate.selection.model === target.model,
         );
-        if (matchedOption) {
+        if (!matchedOption) {
+          // F-04 fail-closed guard: never prefill a localOnly prompt onto an unverified model.
+          if (input.recipe.localOnly) return;
+        } else {
           const targetDescriptors = resolveProviderOptionDescriptors({
             capabilities: matchedOption.capabilities,
             selections: matchedOption.selection.options,
@@ -407,6 +425,7 @@ export function NewTaskDraftScreen(props: {
           flow.setSelectedModelKey(matchedOption.key, targetOptions ?? undefined);
         }
       } else {
+        if (input.recipe.localOnly) return;
         applyEffortPreset(input.recipe.suggestedEffort);
       }
       flow.setPrompt(input.recipe.prompt);
@@ -712,6 +731,7 @@ export function NewTaskDraftScreen(props: {
   const voiceInput = useVoiceInputController({
     ownerKey: flow.draftKey,
     label: selectedProjectLabel ? `New thread in ${selectedProjectLabel}` : "New thread",
+    environmentId: selectedEnvironmentId,
     readDraftMessage: () => (flow.draftKey ? getComposerDraftSnapshot(flow.draftKey).text : null),
     subscribeToDraftChanges: (onChange) => appAtomRegistry.subscribe(composerDraftsAtom, onChange),
     selection: composerMenu.selection,
@@ -722,6 +742,7 @@ export function NewTaskDraftScreen(props: {
   const voicePresentation = resolveVoiceComposerPresentation(
     voiceInput.state,
     voiceInput.elapsedSeconds,
+    voiceInput.promptMode,
   );
   const isVoiceInputPresented = voicePresentation.statusLabel !== null;
   const preventRemove =
@@ -1917,9 +1938,11 @@ export function NewTaskDraftScreen(props: {
           <QuickRunsDeck
             disabled={isComposerInteractionLocked}
             hasTelemetryLocalModel={localCompute.hasLocalInference}
+            inferenceServersById={localCompute.inferenceServersById}
             onApplyQuickRun={handleApplyQuickRun}
             onOpenLocalComputeSettings={openLocalComputeSettings}
             providerCandidates={localQuickRunCandidates}
+            selectableTargets={selectableQuickRunTargets}
           />
         </View>
       ) : null}
@@ -2171,6 +2194,13 @@ export function NewTaskDraftScreen(props: {
                   </View>
                 </>
               )}
+              <ComposerPromptModeToggle
+                isAvailable={voiceInput.isAvailable}
+                active={voiceInput.promptMode}
+                ready={voiceInput.promptModeReady}
+                disabled={isIncomingShareTransferPending || isImportingShare || flow.submitting}
+                onToggle={voiceInput.togglePromptMode}
+              />
               <ComposerDictationPrimaryAction
                 state={voiceInput.state}
                 presentation={voicePresentation}

@@ -1,8 +1,8 @@
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/shell";
+import { EnvironmentId, ProjectId, ThreadId } from "@alstead/contracts";
 import { assert, it } from "@effect/vitest";
 
 import {

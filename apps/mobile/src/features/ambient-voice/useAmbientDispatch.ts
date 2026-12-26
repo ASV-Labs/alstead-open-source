@@ -1,4 +1,4 @@
-import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+import { deriveThreadTitleSeed } from "@alstead/client-runtime/operations";
 import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -8,7 +8,7 @@ import {
   type AgentId,
   type EnvironmentId,
   type ProjectId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { useCallback } from "react";
 
 import { buildModelOptions, resolveNewTaskModelSelection } from "../../lib/modelOptions";

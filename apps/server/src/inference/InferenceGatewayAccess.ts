@@ -15,8 +15,8 @@ import {
   type InferenceServerSnapshot,
   type ProviderInstanceId,
   type ServerSettings,
-} from "@t3tools/contracts";
-import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
+} from "@alstead/contracts";
+import * as InferenceGateway from "@alstead/provider-core/server/inferenceGateway";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

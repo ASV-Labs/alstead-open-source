@@ -1,0 +1,257 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		100000010000000000000001 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000010000000000000001 /* main.swift */; };
+		100000020000000000000001 /* DuoPostureUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000020000000000000001 /* DuoPostureUITests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		300000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 400000010000000000000001;
+			remoteInfo = HostApp;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		200000010000000000000001 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		200000010000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		200000020000000000000001 /* DuoPostureUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuoPostureUITests.swift; sourceTree = "<group>"; };
+		200000020000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		200000030000000000000001 /* HostApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HostApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		200000030000000000000002 /* DuoPostureUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DuoPostureUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		500000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		500000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		600000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				600000020000000000000001 /* HostApp */,
+				600000030000000000000001 /* DuoPostureUITests */,
+				600000040000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		600000020000000000000001 /* HostApp */ = {
+			isa = PBXGroup;
+			children = (
+				200000010000000000000001 /* main.swift */,
+				200000010000000000000002 /* Info.plist */,
+			);
+			path = HostApp;
+			sourceTree = "<group>";
+		};
+		600000030000000000000001 /* DuoPostureUITests */ = {
+			isa = PBXGroup;
+			children = (
+				200000020000000000000001 /* DuoPostureUITests.swift */,
+				200000020000000000000002 /* Info.plist */,
+			);
+			path = DuoPostureUITests;
+			sourceTree = "<group>";
+		};
+		600000040000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				200000030000000000000001 /* HostApp.app */,
+				200000030000000000000002 /* DuoPostureUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		400000010000000000000001 /* HostApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 700000010000000000000001 /* Build configuration list for PBXNativeTarget "HostApp" */;
+			buildPhases = (
+				800000010000000000000001 /* Sources */,
+				500000010000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HostApp;
+			productName = HostApp;
+			productReference = 200000030000000000000001 /* HostApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+		400000020000000000000001 /* DuoPostureUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 700000020000000000000001 /* Build configuration list for PBXNativeTarget "DuoPostureUITests" */;
+			buildPhases = (
+				800000020000000000000001 /* Sources */,
+				500000020000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				900000010000000000000001 /* PBXTargetDependency */,
+			);
+			name = DuoPostureUITests;
+			productName = DuoPostureUITests;
+			productReference = 200000030000000000000002 /* DuoPostureUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		000000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					400000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					400000020000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = 400000010000000000000001;
+					};
+				};
+			};
+			buildConfigurationList = 700000030000000000000001 /* Build configuration list for PBXProject "DuoPostureHarness" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 600000010000000000000001;
+			productRefGroup = 600000040000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				400000010000000000000001 /* HostApp */,
+				400000020000000000000001 /* DuoPostureUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		800000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				100000010000000000000001 /* main.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		800000020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				100000020000000000000001 /* DuoPostureUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		900000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 400000010000000000000001 /* HostApp */;
+			targetProxy = 300000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		A00000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CODE_SIGNING_ALLOWED = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A00000020000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HostApp/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.asaltyvet.alstead.duoHarnessHost;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A00000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = DuoPostureUITests/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.asaltyvet.alstead.duoHarnessUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = HostApp;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		700000010000000000000001 /* Build configuration list for PBXNativeTarget "HostApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A00000020000000000000001 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		700000020000000000000001 /* Build configuration list for PBXNativeTarget "DuoPostureUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A00000030000000000000001 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		700000030000000000000001 /* Build configuration list for PBXProject "DuoPostureHarness" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A00000010000000000000001 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+	};
+	rootObject = 000000010000000000000001 /* Project object */;
+}

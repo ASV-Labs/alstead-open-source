@@ -1,13 +1,13 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef } from "@alstead/client-runtime/environment";
 import {
   formatLastRequestCompact,
   formatLastRequestServer,
   formatLastRequestTiming,
   inferenceServerSnapshotName,
   lastRequestObservations,
-} from "@t3tools/client-runtime/state/inference-presentation";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/inference-presentation";
+import type { EnvironmentId, ThreadId } from "@alstead/contracts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { GaugeIcon } from "lucide-react";
 import { useEffect, useRef } from "react";

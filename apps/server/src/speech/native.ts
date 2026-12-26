@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off - native inference and IPC cleanup need killable Promise boundaries outside the Effect runtime.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeSea from "node:sea";
-import type { SpeechStreamText } from "@t3tools/contracts";
+import type { SpeechStreamText } from "@alstead/contracts";
 import { createSpeechAudio } from "./audio.ts";
 
 // Inline the small child entry so the packaged CLI does not need a separate worker artifact.
@@ -146,7 +146,7 @@ process.on("message", async (message) => {
       if (message.acceleration.startsWith("gpu:") && !device)
         throw new Error("The selected speech GPU is unavailable.");
       model = await TranscribeModel.load(message.path, device ? { device } : { backend: message.acceleration });
-      process.send({ type: "t3-speech-reply", ok: true, backend: model.backend,
+      process.send({ type: "alstead-speech-reply", ok: true, backend: model.backend,
         languages: model.capabilities.languages,
         supportsStreaming: model.capabilities.supportsStreaming,
         supportsLongForm: model.supports("long_form"),
@@ -154,31 +154,31 @@ process.on("message", async (message) => {
         supportsVocabulary: model.supports("vocabulary") });
     } else if (message.kind === "begin") {
       await begin(message, true);
-      process.send({ type: "t3-speech-reply", ok: true });
+      process.send({ type: "alstead-speech-reply", ok: true });
     } else if (message.kind === "feed") {
       const preview = await feed(message.pcm);
-      process.send({ type: "t3-speech-reply", ok: true, revision: ++revision, preview });
+      process.send({ type: "alstead-speech-reply", ok: true, revision: ++revision, preview });
     } else if (message.kind === "finish") {
       await feed(undefined, true);
       if (nativeStreaming && heardAudio) await stream.finalize();
       const text = nativeStreaming ? (heardAudio ? stream.text.full : "") : texts.join(" ").trim();
       resetAsr();
       audio = undefined;
-      process.send({ type: "t3-speech-reply", ok: true, text });
+      process.send({ type: "alstead-speech-reply", ok: true, text });
     } else if (message.kind === "reset") {
       resetAsr();
       if (vad) await vad.streamReset();
       audio = undefined;
-      process.send({ type: "t3-speech-reply", ok: true });
+      process.send({ type: "alstead-speech-reply", ok: true });
     } else if (message.kind === "transcribe") {
       await begin(message, false);
       await feed(message.pcm, true);
       const text = texts.join(" ").trim();
       audio = undefined;
-      process.send({ type: "t3-speech-reply", ok: true, text });
+      process.send({ type: "alstead-speech-reply", ok: true, text });
     }
   } catch (error) {
-    process.send({ type: "t3-speech-reply", ok: false,
+    process.send({ type: "alstead-speech-reply", ok: false,
       error: error instanceof Error ? error.stack ?? error.message : String(error) });
   }
 });
@@ -186,7 +186,7 @@ process.on("disconnect", () => process.exit(0));
 `;
 
 type Reply = {
-  readonly type: "t3-speech-reply";
+  readonly type: "alstead-speech-reply";
   readonly ok: boolean;
   readonly text?: string;
   readonly error?: string;
@@ -264,7 +264,7 @@ export async function listNativeSpeechGpuDevices(moduleUrl?: string) {
   });
   return await new Promise<{ id: string; name: string }[]>((resolve, reject) => {
     const timer = setTimeout(() => {
-      child.kill();
+      child.kill("SIGKILL");
       reject(new Error("Speech device discovery timed out."));
     }, 10_000);
     child.on("message", (devices: unknown) => {
@@ -287,7 +287,7 @@ export async function listNativeSpeechGpuDevices(moduleUrl?: string) {
     });
     child.once("error", (error) => {
       clearTimeout(timer);
-      child.kill();
+      child.kill("SIGKILL");
       reject(error);
     });
     child.once("exit", (code) => {
@@ -312,6 +312,16 @@ export async function loadNativeSpeechModel(
   }
 }
 
+const DEFAULT_SEND_TIMEOUT_MS = 120_000;
+const OPERATION_TIMEOUT_MS: Readonly<Record<string, number>> = {
+  load: 120_000,
+  begin: 30_000,
+  feed: 60_000,
+  finish: 120_000,
+  reset: 10_000,
+  transcribe: 300_000,
+};
+
 async function loadNativeSpeechModelOnce(
   path: string,
   signal: AbortSignal,
@@ -330,12 +340,22 @@ async function loadNativeSpeechModelOnce(
     },
   });
   let stopped = false;
-  let pending: ReturnType<typeof Promise.withResolvers<Reply>> | undefined;
+  let pending:
+    | {
+        readonly request: ReturnType<typeof Promise.withResolvers<Reply>>;
+        readonly clearTimer: () => void;
+      }
+    | undefined;
   const exited = Promise.withResolvers<void>();
+  const clearPending = () => {
+    const active = pending;
+    pending = undefined;
+    active?.clearTimer();
+    return active?.request;
+  };
   const fail = (error: Error) => {
     stopped = true;
-    pending?.reject(error);
-    pending = undefined;
+    clearPending()?.reject(error);
   };
   child.on("error", (error) => {
     fail(error);
@@ -343,7 +363,7 @@ async function loadNativeSpeechModelOnce(
   });
   child.on("exit", (code, exitSignal) => {
     fail(new Error(`Speech process exited (${exitSignal ?? code}).`));
-    signal.removeEventListener("abort", stop);
+    signal.removeEventListener("abort", onAbort);
     exited.resolve();
   });
   child.on("message", (message: unknown) => {
@@ -351,31 +371,43 @@ async function loadNativeSpeechModelOnce(
       typeof message !== "object" ||
       message === null ||
       !("type" in message) ||
-      message.type !== "t3-speech-reply"
+      message.type !== "alstead-speech-reply"
     )
       return;
     const reply = message as Reply;
-    const request = pending;
-    pending = undefined;
+    const request = clearPending();
     if (reply.ok) request?.resolve(reply);
     else request?.reject(new Error(reply.error ?? "Native speech failed."));
   });
-  function stop() {
-    fail(new Error("Speech process stopped."));
+  function stop(reason = new Error("Speech process stopped.")) {
+    fail(reason);
     // Never call native dispose while inference is active. The OS owns cleanup of the isolated process.
     child.kill("SIGKILL");
   }
-  signal.addEventListener("abort", stop, { once: true });
+  const onAbort = () => stop();
+  signal.addEventListener("abort", onAbort, { once: true });
   if (signal.aborted) stop();
-  const send = (message: object) => {
+  const send = (message: { readonly kind: string; readonly [key: string]: unknown }) => {
     if (stopped) return Promise.reject(new Error("Speech process stopped."));
     if (pending) return Promise.reject(new Error("Speech process is busy."));
     const request = Promise.withResolvers<Reply>();
-    pending = request;
+    const timeoutMs = OPERATION_TIMEOUT_MS[message.kind] ?? DEFAULT_SEND_TIMEOUT_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+      if (pending?.request !== request) return;
+      stop(new Error(`Speech worker ${message.kind} timed out after ${timeoutMs}ms.`));
+    }, timeoutMs);
+    const clearTimer = () => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+    };
+    const entry = { request, clearTimer };
+    pending = entry;
     child.send(message, (error) => {
       if (error) {
+        clearTimer();
         request.reject(error);
-        if (pending === request) pending = undefined;
+        if (pending === entry) pending = undefined;
       }
     });
     return request.promise;
@@ -415,7 +447,7 @@ async function loadNativeSpeechModelOnce(
       return reply.text;
     },
     reset: async () => {
-      const inFlight = pending?.promise;
+      const inFlight = pending?.request.promise;
       if (inFlight) {
         let timeout: ReturnType<typeof setTimeout> | undefined;
         try {

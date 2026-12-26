@@ -1,5 +1,5 @@
-import type { DesktopBridge } from "@t3tools/contracts";
-import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
+import type { DesktopBridge } from "@alstead/contracts";
+import { safeErrorLogAttributes } from "@alstead/client-runtime/errors";
 import * as Schema from "effect/Schema";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { subscribeHostAppearance } from "../hostAppearance";
@@ -42,7 +42,7 @@ type ThemeSnapshot = {
 
 type DesktopThemeBridge = Pick<DesktopBridge, "setTheme">;
 
-const STORAGE_KEY = "t3code:theme";
+const STORAGE_KEY = "alstead:theme";
 const MEDIA_QUERY = "(prefers-color-scheme: dark)";
 // No saved theme (or one that no longer resolves) wears the default theme, following the system.
 const DEFAULT_THEME_SNAPSHOT: ThemeSnapshot = {

@@ -1,4 +1,4 @@
-import { CONNECT_AUDIENCE } from "@t3tools/contracts/alsteadContract";
+import { CONNECT_AUDIENCE } from "@alstead/contracts/alsteadContract";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Dialog, DialogPopup, DialogTitle } from "../components/ui/dialog";
 import { AlsteadAuthContext as Context, alsteadWebConfig } from "./AlsteadAuthContext";

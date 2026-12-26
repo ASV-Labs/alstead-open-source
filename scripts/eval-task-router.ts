@@ -27,7 +27,7 @@ import {
   type RoutingReceipt,
   type TaskRoutingHistoryTurn,
   type TaskRoutingPolicy,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 type RouterModule = {
   readonly TIER_ORDER: Record<JevTier, number>;

@@ -7,11 +7,11 @@ import * as NodeUtil from "node:util";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { SourceControlProviderError, SourceControlProviderKind } from "@t3tools/contracts";
+import { SourceControlProviderError, SourceControlProviderKind } from "@alstead/contracts";
 import {
   appendAgentCommitTrailers,
   parseAgentCommitTrailers,
-} from "@t3tools/shared/agentAttribution";
+} from "@alstead/shared/agentAttribution";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 

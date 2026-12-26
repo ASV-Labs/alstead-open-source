@@ -14,7 +14,7 @@ import {
   type AgentPermissionMode,
   type EnvironmentId,
   type ProjectId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { useMemo, useState } from "react";
 
 import { getCustomModelOptionsByInstance } from "../../modelSelection";

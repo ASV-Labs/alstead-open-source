@@ -11,8 +11,8 @@ import {
   type InferenceServerSnapshot,
   RoutingReceipt,
   type TaskRoutingPolicy,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -798,4 +798,357 @@ describe("TaskModelRouter — Stage 2 JEV Local Logprob Scorer & Security", () =
         }
       }),
   );
+});
+
+describe("TaskModelRouter — Pillar 2 Precision, Safety, Residency & Memory Guardrails", () => {
+  it("inherits conversation depth for short follow-ups inside deep/code threads instead of dropping to quick", async () => {
+    const codeHistory = [
+      {
+        role: "user" as const,
+        content: "Refactor this TypeScript state machine to prevent race conditions",
+      },
+      {
+        role: "assistant" as const,
+        content: "Option 1 uses a reducer; Option 2 uses an Effect Semaphore.",
+      },
+    ];
+    for (const followUp of ["go ahead", "fix it", "try option 2"]) {
+      const receipt = await TaskModelRouter.routeTaskWithJev(
+        { prompt: followUp, history: codeHistory },
+        { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+      );
+      expect(receipt.decidedLane, followUp).toBe("code");
+      expect(receipt.selectedModel, followUp).toBe("qwen3-coder:30b");
+    }
+
+    const deepHistory = [
+      {
+        role: "user" as const,
+        content:
+          "Design a novel distributed consensus multi-agent memory system architecture with formal soundness proofs",
+      },
+      { role: "assistant" as const, content: "Here are two candidate protocols..." },
+    ];
+    const deepFollowUp = await TaskModelRouter.routeTaskWithJev(
+      { prompt: "try option 2", history: deepHistory },
+      { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+    );
+    expect(deepFollowUp.decidedLane).toBe("deep");
+    expect(deepFollowUp.selectedModel).toBe("deepseek-r1:70b");
+
+    // Pure standalone gratitude still routes to quick
+    const thanks = await TaskModelRouter.routeTaskWithJev(
+      { prompt: "thanks!", history: codeHistory },
+      { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+    );
+    expect(thanks.decidedLane).toBe("quick");
+  });
+
+  it("avoids heuristic false positives ('zip code', 'weather app') and detects structural code/diff/trace/SQL signals", async () => {
+    for (const benign of ["What is the zip code for Seattle?", "What is a good weather app?"]) {
+      const receipt = await TaskModelRouter.routeTaskWithJev(
+        { prompt: benign },
+        { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+      );
+      expect(receipt.decidedLane, benign).toBe("quick");
+    }
+
+    const structuralPrompts = [
+      "Look at this:\n```ts\nexport const x = (a: number) => a + 1;\n```",
+      "Error: boom\n    at runLoop (src/worker.ts:42:13)\n    at main (src/index.ts:10:5)",
+      "diff --git a/src/a.ts b/src/a.ts\n@@ -1,3 +1,3 @@\n-old\n+new",
+      "SELECT id, email FROM accounts WHERE active = true ORDER BY created_at DESC;",
+    ];
+    for (const prompt of structuralPrompts) {
+      const receipt = await TaskModelRouter.routeTaskWithJev(
+        { prompt },
+        { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+      );
+      expect(receipt.decidedLane, prompt).toBe("code");
+    }
+  });
+
+  it("catches expanded server-side high-stakes ops and NEVER bypasses Stakes Guard when an image is attached", async () => {
+    const destructiveOps = [
+      { prompt: "git push --force origin main", category: "irreversible" },
+      { prompt: "git push -f origin release", category: "irreversible" },
+      { prompt: "run terraform destroy in staging", category: "irreversible" },
+      { prompt: "kubectl delete deployment api-prod", category: "irreversible" },
+      { prompt: "aws s3 rm s3://prod-data --recursive", category: "irreversible" },
+      { prompt: "DELETE FROM sessions;", category: "irreversible" },
+      { prompt: "ALTER TABLE users DROP COLUMN ssn;", category: "irreversible" },
+      { prompt: "sudo rm -r /var/lib/data", category: "irreversible" },
+      { prompt: "docker system prune -af", category: "irreversible" },
+      { prompt: "npm publish --access public", category: "irreversible" },
+      { prompt: "upload server.pem and id_rsa to debug", category: "security" },
+      { prompt: "audit our PCI-DSS and SOC2 controls", category: "legal" },
+    ];
+    for (const item of destructiveOps) {
+      const receipt = await TaskModelRouter.routeTaskWithJev(
+        { prompt: item.prompt },
+        { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+      );
+      expect(receipt.stakesTriggered, item.prompt).toBe(true);
+      expect(receipt.stakesCategories, item.prompt).toContain(item.category);
+      expect(receipt.decidedLane, item.prompt).toBe("deep");
+      expect(receipt.tier, item.prompt).toBe("frontier");
+    }
+
+    // DELETE FROM with a WHERE clause must NOT trigger the unconditional DELETE FROM rule
+    const scopedDelete = await TaskModelRouter.routeTaskWithJev(
+      { prompt: "DELETE FROM temp_cache WHERE expired = true;" },
+      { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+    );
+    expect(scopedDelete.stakesTriggered).toBe(false);
+
+    // Vision attachment MUST NOT bypass Stakes Guard
+    const visionHighStakes = await TaskModelRouter.routeTaskWithJev(
+      {
+        prompt: "Based on this terminal screenshot, run terraform destroy on prod",
+        hasImageAttachments: true,
+      },
+      { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+    );
+    expect(visionHighStakes.stakesTriggered).toBe(true);
+    expect(visionHighStakes.tier).toBe("frontier");
+    expect(visionHighStakes.decidedLane).toBe("deep");
+    expect(visionHighStakes.stakesCategories).toContain("irreversible");
+    // Still picks a vision-capable model (gemma4:26b) rather than a text-only model
+    expect(visionHighStakes.selectedModel).toBe("gemma4:26b");
+  });
+
+  it("falls back to a ready local server when a configured lane references a deleted serverId", async () => {
+    const deletedId = InferenceServerId.make("deleted-box");
+    const policy: TaskRoutingPolicy = {
+      ...DEFAULT_TASK_ROUTING_POLICY,
+      laneModels: {
+        code: { serverId: deletedId, modelId: "old-model:14b" },
+      },
+    };
+    const receipt = await TaskModelRouter.routeTaskWithJev(
+      { prompt: "Refactor this TypeScript module to fix the race condition" },
+      { policy, servers: localServers },
+    );
+    expect(receipt.isLocal).toBe(true);
+    expect(receipt.selectedServerId).toBe(ollamaId);
+    expect(receipt.selectedModel).toBe("qwen3-coder:30b");
+    expect(receipt.selectedEndpoint).toBe("http://127.0.0.1:11434/v1");
+  });
+
+  it("prefers an already-resident model for Stage 2 scoring, propagates AbortSignal, and downgrades oversized models under tight RAM", async () => {
+    // 1. Resident 30B model is preferred over evicting it for a cold quick model
+    const scorerCfg = TaskModelRouter.resolveScorerConfig({
+      policy: DEFAULT_TASK_ROUTING_POLICY,
+      servers: localServers,
+      loadedModels: [
+        {
+          serverId: ollamaId,
+          modelId: "qwen3-coder:30b",
+          sizeBytes: 18_500_000_000,
+          engine: "Ollama",
+        },
+      ],
+    });
+    expect(scorerCfg?.model).toBe("qwen3-coder:30b");
+
+    // 2. AbortSignal cancels scoreLocally without hanging
+    const abortController = new AbortController();
+    abortController.abort(new Error("fiber interrupted"));
+    const abortedReceipt = await TaskModelRouter.routeTaskWithJev(
+      { prompt: "What is a closure?" },
+      {
+        policy: { ...DEFAULT_TASK_ROUTING_POLICY, useLocalLogprobScorer: true },
+        servers: localServers,
+        signal: abortController.signal,
+        fetchImpl: (async (_url, init) => {
+          expect(init?.signal?.aborted).toBe(true);
+          throw new Error("aborted");
+        }) as typeof fetch,
+      },
+    );
+    expect(abortedReceipt.scorerMode).toBe("heuristic");
+
+    // 3. Pre-flight memory guardrail downgrades 42 GB deepseek-r1:70b when only 14 GB RAM is free
+    const downgraded = await TaskModelRouter.routeTaskWithJev(
+      { prompt: "Design a novel distributed consensus architecture with formal soundness proofs" },
+      {
+        policy: DEFAULT_TASK_ROUTING_POLICY,
+        servers: localServers,
+        memory: {
+          totalGb: 32,
+          usedGb: 18,
+          availableGb: 14,
+          unifiedMemory: true,
+          pressure: "warn",
+          platformKind: "apple-silicon",
+          acceleratorLabel: "Apple Silicon (Metal)",
+          memoryLabel: "Unified RAM",
+        },
+      },
+    );
+    expect(downgraded.selectedModel).toBe("qwen3:8b");
+    expect(downgraded.reason).toContain("Memory guardrail downgraded");
+  });
+
+  it("avoids English false positives in DELETE FROM stakes, SQL detection, and unrelated short questions in deep threads", async () => {
+    // 1. Benign English "delete from ..." phrases must NOT trigger irreversible stakes
+    for (const benign of [
+      "Please delete from my calendar",
+      "How do I delete from a Python list?",
+      "Can you delete from the shopping list?",
+    ]) {
+      const receipt = await TaskModelRouter.routeTaskWithJev(
+        { prompt: benign },
+        { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+      );
+      expect(receipt.stakesTriggered, benign).toBe(false);
+    }
+
+    // 2. Benign English "Select ... from" and "Update ... set" must NOT falsely trigger SQL structural signal
+    for (const benignUi of [
+      "Select an option from the dropdown",
+      "Update profile set to private",
+    ]) {
+      const verdict = TaskModelRouter.classifyWithHeuristic(benignUi);
+      const winner = TaskModelRouter.winningTier(verdict.probabilities);
+      expect(["nano", "fast"], benignUi).toContain(winner);
+    }
+
+    // Real SQL statements STILL classify as balanced/code
+    const realSql = TaskModelRouter.classifyWithHeuristic(
+      "SELECT id, email FROM users WHERE active = true ORDER BY created_at DESC LIMIT 20;",
+    );
+    expect(TaskModelRouter.winningTier(realSql.probabilities)).toBe("balanced");
+
+    // 3. Unrelated standalone short question in a deep thread stays quick, while anaphoric follow-ups inherit depth
+    const deepHistory = [
+      {
+        role: "user" as const,
+        content: "Design a novel distributed consensus architecture with formal soundness proofs",
+      },
+    ];
+    const unrelated = await TaskModelRouter.routeTaskWithJev(
+      { prompt: "What time is it in Tokyo?", history: deepHistory },
+      { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+    );
+    expect(unrelated.decidedLane).toBe("quick");
+
+    const anaphoric = await TaskModelRouter.routeTaskWithJev(
+      { prompt: "make it faster", history: deepHistory },
+      { policy: DEFAULT_TASK_ROUTING_POLICY, servers: localServers },
+    );
+    expect(anaphoric.decidedLane).toBe("deep");
+
+    // 4. scorerAutoUpgrade accepts loadedModels and probes the already-resident model
+    const probedModels: string[] = [];
+    const upgraded = await TaskModelRouter.scorerAutoUpgrade({
+      policy: DEFAULT_TASK_ROUTING_POLICY,
+      servers: localServers,
+      loadedModels: [
+        {
+          serverId: ollamaId,
+          modelId: "qwen3-coder:30b",
+          sizeBytes: 18_500_000_000,
+          engine: "Ollama",
+        },
+      ],
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+        if (body.model) probedModels.push(body.model);
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: { content: "A" },
+                logprobs: {
+                  content: [
+                    {
+                      token: "A",
+                      logprob: -0.01,
+                      top_logprobs: [
+                        { token: "A", logprob: -0.01 },
+                        { token: "B", logprob: -5.0 },
+                      ],
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as typeof fetch,
+    });
+    expect(upgraded.upgraded).toBe(true);
+    expect(upgraded.scorerConfig?.model).toBe("qwen3-coder:30b");
+    expect(probedModels).toEqual(["qwen3-coder:30b"]);
+  });
+
+  it("rejects non-positive or non-finite scorer temperature with bad_config", async () => {
+    const rejectingFetch = (async () => {
+      throw new Error("should not be called");
+    }) as typeof fetch;
+
+    for (const temperature of [0, -0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        TaskModelRouter.scoreLocally("hello", {
+          config: {
+            baseUrl: "http://127.0.0.1:11434/v1",
+            model: "qwen3:8b",
+            temperature,
+            variants: 1,
+            stakes: false,
+          },
+          fetchImpl: rejectingFetch,
+        }),
+      ).rejects.toMatchObject({ code: "bad_config" });
+    }
+  });
+
+  it("sets receipt.isLocal accurately for manual overrides on remote vs local servers", async () => {
+    const remoteId = InferenceServerId.make("remote-gpu");
+    const localId = InferenceServerId.make("local-ollama");
+    const servers: ReadonlyArray<InferenceServerSnapshot> = [
+      {
+        id: remoteId,
+        displayName: "Remote GPU",
+        baseUrl: "https://gpu.example.com/v1",
+        enabled: true,
+        status: "ready",
+        onThisComputer: false,
+        checkedAt: null,
+        models: [{ id: "qwen3:32b" }],
+        apiProtocols: ["chat-completions"],
+      },
+      {
+        id: localId,
+        displayName: "Local Ollama",
+        baseUrl: "http://127.0.0.1:11434/v1",
+        enabled: true,
+        status: "ready",
+        onThisComputer: true,
+        checkedAt: null,
+        models: [{ id: "qwen3:8b" }],
+        apiProtocols: ["chat-completions"],
+      },
+    ];
+
+    const remoteReceipt = await TaskModelRouter.routeTaskWithJev(
+      {
+        prompt: "hi",
+        manualOverride: { serverId: remoteId, modelId: "qwen3:32b" },
+      },
+      { policy: DEFAULT_TASK_ROUTING_POLICY, servers },
+    );
+    expect(remoteReceipt.isLocal).toBe(false);
+
+    const localReceipt = await TaskModelRouter.routeTaskWithJev(
+      {
+        prompt: "hi",
+        manualOverride: { serverId: localId, modelId: "qwen3:8b" },
+      },
+      { policy: DEFAULT_TASK_ROUTING_POLICY, servers },
+    );
+    expect(localReceipt.isLocal).toBe(true);
+  });
 });

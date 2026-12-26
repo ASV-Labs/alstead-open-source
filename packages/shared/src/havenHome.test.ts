@@ -9,23 +9,23 @@ import {
 const joinPath = (first: string, ...segments: string[]) => [first, ...segments].join("/");
 
 describe("readWorkshopHomeFromEnv", () => {
-  it("prefers ALSTEAD_WORKSHOP_HOME over HAVEN_HOME and T3CODE_HOME", () => {
+  it("prefers ALSTEAD_WORKSHOP_HOME over HAVEN_HOME and ALSTEAD_HOME", () => {
     assert.equal(
       readWorkshopHomeFromEnv({
         ALSTEAD_WORKSHOP_HOME: "/data/workshop",
         HAVEN_HOME: "/data/haven",
-        T3CODE_HOME: "/data/t3",
+        ALSTEAD_HOME: "/data/t3",
       }),
       "/data/workshop",
     );
   });
 
-  it("falls back to HAVEN_HOME, then T3CODE_HOME", () => {
+  it("falls back to HAVEN_HOME, then ALSTEAD_HOME", () => {
     assert.equal(
-      readWorkshopHomeFromEnv({ HAVEN_HOME: "/data/haven", T3CODE_HOME: "/data/t3" }),
+      readWorkshopHomeFromEnv({ HAVEN_HOME: "/data/haven", ALSTEAD_HOME: "/data/t3" }),
       "/data/haven",
     );
-    assert.equal(readWorkshopHomeFromEnv({ T3CODE_HOME: "/data/t3" }), "/data/t3");
+    assert.equal(readWorkshopHomeFromEnv({ ALSTEAD_HOME: "/data/t3" }), "/data/t3");
   });
 
   it("skips blank values and trims the one it returns", () => {
@@ -34,7 +34,7 @@ describe("readWorkshopHomeFromEnv", () => {
       "/data/haven",
     );
     assert.equal(
-      readWorkshopHomeFromEnv({ ALSTEAD_WORKSHOP_HOME: "", T3CODE_HOME: " " }),
+      readWorkshopHomeFromEnv({ ALSTEAD_WORKSHOP_HOME: "", ALSTEAD_HOME: " " }),
       undefined,
     );
     assert.equal(readWorkshopHomeFromEnv({}), undefined);

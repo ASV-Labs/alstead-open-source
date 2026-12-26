@@ -4,6 +4,7 @@ import { usageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
 import { ThreadRecoveryActions, threadRecoveryBannerItem } from "./chat/ThreadRecoveryBanner";
 import { subscribeThreadRecovery } from "./chat/threadRecoveryActionBus";
 import {
+  DRAFT_THREAD_CHANGES_DISABLED_REASON,
   resolveBackgroundDraftWorkspaceOptions,
   resolveDraftHeroState,
   shouldDockDraftHeroForSubmission,
@@ -14,7 +15,7 @@ import {
 } from "./ChatView.logic";
 import * as DateTime from "effect/DateTime";
 import { restorePlanFollowUpComposer } from "./ChatView.logic";
-import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
+import { assistantCitationsToPlainText } from "@alstead/shared/assistantCitations";
 import { prepareQueuedEditAttachments, recoverQueuedMessageEdit } from "./chat/queuedMessageEdit";
 import {
   isPaintOnlyThreadTimeline,
@@ -28,24 +29,24 @@ import {
 } from "./ChatView.logic";
 import { useLoadBalancedEnvironment } from "../hooks/useLoadBalancedEnvironment";
 import { useScratchProject } from "../hooks/useScratchProject";
-import { isScratchProject } from "@t3tools/client-runtime/state/projects";
-import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
+import { isScratchProject } from "@alstead/client-runtime/state/projects";
+import { visibleThreadPullRequests } from "@alstead/shared/threadPullRequests";
 import {
   buildRecoveryTurnInput,
   formatThreadRecoveryDetails,
   isRecoveryAvailable,
   presentThreadRecovery,
   threadRecoveryProviderLabel,
-} from "@t3tools/client-runtime/state/threadRecovery";
-import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/threadRecovery";
+import type { UsageLimitSourceSnapshots } from "@alstead/contracts";
 import {
   collectProviderUsageLimits,
   hasProviderUsageLimits,
   isUsageLimitsCommand,
-} from "@t3tools/shared/usageLimits";
+} from "@alstead/shared/usageLimits";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { usageLimitsBannerItem } from "./chat/ComposerUsageLimits";
-import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
+import { getTerminalLabel } from "@alstead/shared/terminalLabels";
 import * as Schema from "effect/Schema";
 import {
   questionAttachmentDraftId,
@@ -92,16 +93,16 @@ import {
   RuntimeMode,
   TerminalOpenInput,
   type WorktreeSetupSnapshot,
-} from "@t3tools/contracts";
-import { type EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
-import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+} from "@alstead/contracts";
+import { type EnvironmentConnectionPresentation } from "@alstead/client-runtime/connection";
+import { deriveThreadTitleSeed } from "@alstead/client-runtime/operations";
 import {
   wasBootstrapThreadDeleted,
   wasBootstrapThreadNotCreated,
-} from "@t3tools/client-runtime/errors";
+} from "@alstead/client-runtime/errors";
 import { readPastedComposerContext } from "./composerInlineTokenPaste";
-import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
-import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+import { isPasteAsTextShortcut } from "@alstead/client-runtime/text-paste";
+import { effectiveSnoozed, threadWokeAt } from "@alstead/client-runtime/state/thread-settled";
 import { useAcknowledgeThreadWoke, useThreadActions } from "../hooks/useThreadActions";
 import {
   deriveProviderSubagentStatus,
@@ -113,46 +114,46 @@ import {
   deriveThreadRuntime,
   presentPendingBackgroundWork,
   presentProviderGoal,
-} from "@t3tools/client-runtime/state/thread-execution";
-import { threadSupportsProviderHandoff } from "@t3tools/client-runtime/state/thread-workflows";
+} from "@alstead/client-runtime/state/thread-execution";
+import { threadSupportsProviderHandoff } from "@alstead/client-runtime/state/thread-workflows";
 import {
   codexFeedbackMessage,
   parseCodexFeedbackCommand,
   shouldShowLoadEarlierControl,
   submitCodexFeedback,
   type CodexFeedbackSubmission,
-} from "@t3tools/client-runtime/state/threads";
+} from "@alstead/client-runtime/state/threads";
 import { resolveThreadLastVisitedAt } from "./Sidebar.logic";
-import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
+import { derivePendingThreadRequests } from "@alstead/client-runtime/state/thread-requests";
 import {
   parseScopedThreadKey,
   scopedThreadKey,
   scopeProjectRef,
   scopeThreadRef,
-} from "@t3tools/client-runtime/environment";
+} from "@alstead/client-runtime/environment";
 import {
   applyClaudePromptEffortPrefix,
   createModelSelection,
   formatModelSlugName,
   resolvePromptInjectedEffort,
   resolveSelectableModel,
-} from "@t3tools/shared/model";
+} from "@alstead/shared/model";
 import {
   projectScriptCwd,
   projectScriptRuntimeEnv,
   resolveProjectScripts,
-} from "@t3tools/shared/projectScripts";
-import { CHAT_LIST_ANCHOR_OFFSET } from "@t3tools/shared/chatList";
-import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+} from "@alstead/shared/projectScripts";
+import { CHAT_LIST_ANCHOR_OFFSET } from "@alstead/shared/chatList";
+import { derivePendingBackgroundWork } from "@alstead/shared/orchestrationV2PendingBackgroundWork";
 import {
   latestUnheldRun,
   usageLimitRunPresentedAsLatest,
-} from "@t3tools/shared/orchestrationV2ThreadError";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { sourceControlRepositorySelector } from "@t3tools/shared/sourceControl";
-import { truncate } from "@t3tools/shared/String";
-import { resolveThreadReferenceCopyTarget } from "@t3tools/shared/threadReference";
-import { nextTerminalId, resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabels";
+} from "@alstead/shared/orchestrationV2ThreadError";
+import { resolveProjectSettings } from "@alstead/shared/projectSettings";
+import { sourceControlRepositorySelector } from "@alstead/shared/sourceControl";
+import { truncate } from "@alstead/shared/String";
+import { resolveThreadReferenceCopyTarget } from "@alstead/shared/threadReference";
+import { nextTerminalId, resolveTerminalSessionLabel } from "@alstead/shared/terminalLabels";
 import { Debouncer } from "@tanstack/react-pacer";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
@@ -182,7 +183,7 @@ import {
   settlePromise,
   squashAtomCommandFailure,
   type AtomCommandResult,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { isElectron } from "../env";
@@ -225,7 +226,7 @@ import {
   togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
 } from "../pendingUserInput";
-import { seedUserInputDraftAnswers } from "@t3tools/client-runtime/state/thread-requests";
+import { seedUserInputDraftAnswers } from "@alstead/client-runtime/state/thread-requests";
 import { useUiStateStore } from "../uiStateStore";
 import { useWorkspaceMutationRefresh } from "../hooks/useWorkspaceMutationRefresh";
 import {
@@ -303,7 +304,7 @@ import { WizardPopup } from "./ui/wizard";
 import { BranchToolbar, type BranchToolbarHandle } from "./BranchToolbar";
 import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
 import { isEditableFocused } from "../lib/editableFocus";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@alstead/shared/keybindings";
 import { resolveChatShortcutCommand, shortcutLabelForCommand } from "../keybindings";
 import ThreadTerminalDrawer from "./ThreadTerminalDrawer";
 import {
@@ -399,7 +400,7 @@ import {
   removeInlineContextReference,
   stripInlineContextReferences,
 } from "../lib/composerContextReferences";
-import { serializeLegacyContextMessage } from "@t3tools/shared/composerContextLegacySend";
+import { serializeLegacyContextMessage } from "@alstead/shared/composerContextLegacySend";
 import {
   buildMessageContext,
   previewAnnotationContextLabel,
@@ -423,12 +424,12 @@ import {
 } from "../state/server";
 import { terminalEnvironment } from "../state/terminal";
 import { threadEnvironment } from "../state/threads";
-import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
-import { resolveProviderSkillsForCwd } from "@t3tools/client-runtime/providerSkills";
+import { workspacePreparationRetryRunIds } from "@alstead/client-runtime/state/turn-item-presentation";
+import { resolveProviderSkillsForCwd } from "@alstead/client-runtime/providerSkills";
 import { vcsEnvironment } from "../state/vcs";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { useProjectClone } from "../state/projectClones";
-import { projectCloneDisplayName, projectCloneProgressSummary } from "@t3tools/contracts";
+import { projectCloneDisplayName, projectCloneProgressSummary } from "@alstead/contracts";
 import { useEnvironments, usePrimaryEnvironment } from "../state/environments";
 import {
   resolveThreadDetailRef,
@@ -508,6 +509,7 @@ import { resolveThreadSyncPhase } from "../threadSync";
 import {
   hasAvailableCompactionProvider,
   hasDismissedResumeCompaction,
+  resolveResumeCompactionExpiryDelayMs,
   shouldOfferResumeCompaction,
 } from "./chat/ContextWindowMeter.logic";
 import {
@@ -521,7 +523,7 @@ import {
   MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME,
   runMobileComposerTransition,
 } from "./chat/draftHeroTransition";
-import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
+import type { ComposerDispatchMode } from "@alstead/client-runtime/state/composer-dispatch";
 import {
   MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
   agentControlledBrowserCloseConfirmation,
@@ -582,7 +584,7 @@ import {
 import { sanitizeThreadErrorMessage } from "~/rpc/transportError";
 import { RightPanelSheet } from "./RightPanelSheet";
 import { previewEnvironment } from "../state/preview";
-import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
+import { clampFileAttachmentUploadBytes } from "@alstead/client-runtime/state/attachments";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { fileAttachmentCapabilityBlockReason } from "./chat/composerAttachmentFiles";
 import { assetEnvironment } from "../state/assets";
@@ -621,14 +623,14 @@ import {
   supportsServerUpdateThreadContinuation,
 } from "../versionSkew";
 import { useAssetUrls } from "../assets/assetUrls";
-import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
+import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@alstead/shared/composerContextReferences";
 import { recallableComposerPrompt } from "./chat/composerPromptHistory";
 import { observeResize } from "~/lib/observeResize";
 
 const EMPTY_PROVIDERS: ServerProvider[] = [];
 const EMPTY_PROVIDER_MODELS: ServerProvider["models"] = [];
 const EMPTY_USAGE_LIMIT_SOURCES: UsageLimitSourceSnapshots = [];
-import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
+import type { CodexArtifactTemplate } from "@alstead/shared/codexArtifactTemplates";
 
 const TIMELINE_SCROLL_CANCEL_SENTINEL = Object.freeze({});
 const EMPTY_FEEDBACK_SUBMISSIONS: ReadonlyArray<CodexFeedbackSubmission> = [];
@@ -720,6 +722,55 @@ const PreviewPanel = lazy(() =>
 const DiffPanel = lazy(() => import("./DiffPanel"));
 const selectAutoShowFloatingPreview = (settings: { browserAutoShowFloatingPreview: boolean }) =>
   settings.browserAutoShowFloatingPreview;
+const LiveThreadStatusLine = memo(function LiveThreadStatusLine(props: {
+  readonly mode: "snoozed" | "settled";
+  readonly timestamp: string | null | undefined;
+  readonly icon: React.ReactNode;
+  readonly actionLabel: string;
+  readonly actionDisabled: boolean;
+  readonly onAction: () => void;
+}) {
+  // Minute-ticking relative timestamps stay isolated inside this small leaf
+  // so the 12k-LOC ChatView monolith never re-renders on every minute tick.
+  const nowMinute = useNowMinute();
+  void nowMinute;
+  const label =
+    props.mode === "snoozed"
+      ? props.timestamp
+        ? `Snoozed, ${formatRelativeTimeUntilLabel(props.timestamp)}`
+        : "Snoozed"
+      : props.timestamp
+        ? `Settled ${formatRelativeTimeLabel(props.timestamp)}`
+        : "Settled";
+  return (
+    <ThreadStatusLine
+      icon={props.icon}
+      label={label}
+      actionLabel={props.actionLabel}
+      actionDisabled={props.actionDisabled}
+      onAction={props.onAction}
+    />
+  );
+});
+
+export const CHAT_WORKBENCH_COMMAND_EVENT = "alstead:chat:workbench-command";
+
+export type ChatWorkbenchCommand =
+  | "terminal.toggle"
+  | "terminal.new"
+  | "terminal.split"
+  | "diff.toggle";
+
+export interface ChatWorkbenchCommandDetail {
+  readonly threadKey: string;
+  readonly command: ChatWorkbenchCommand;
+}
+
+const selectLoadBalancingEnabled = (settings: { loadBalancingEnabled: boolean }) =>
+  settings.loadBalancingEnabled;
+const selectLoadBalancingWeights = (settings: {
+  loadBalancingWeights: Readonly<Record<string, number>>;
+}) => settings.loadBalancingWeights;
 const DevicePanel = lazy(() =>
   import("./device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
 );
@@ -1729,7 +1780,7 @@ export default function ChatView(props: ChatViewProps) {
     readonly messageId: MessageId;
     readonly originalText: string;
     readonly existingAttachments: ReadonlyArray<ContractChatAttachment>;
-    readonly context?: import("@t3tools/contracts").OrchestrationMessageContext | undefined;
+    readonly context?: import("@alstead/contracts").OrchestrationMessageContext | undefined;
   } | null>(null);
   const queuedEditDraftTargetFor = useCallback(
     (runId: RunId) => DraftId.make(`queued-edit:${scopedThreadKey(routeThreadRef)}:${runId}`),
@@ -2307,7 +2358,7 @@ export default function ChatView(props: ChatViewProps) {
   const browserAvailable = isPreviewSupportedInRuntime() || activeEnvironmentServerBrowser;
   const previewPanelInlineSize = usePreviewPanelInlineSize(undefined, {
     container: workspaceLayoutElement,
-    widthStorageKey: `t3code:preview-panel-width:${activeThreadKey}`,
+    widthStorageKey: `alstead:preview-panel-width:${activeThreadKey}`,
   });
   const activeThreadShell = useThreadShell(isServerThread ? activeThreadRef : null);
 
@@ -3101,13 +3152,14 @@ export default function ChatView(props: ChatViewProps) {
       : clampFileAttachmentUploadBytes(advertisedFileAttachmentBytes);
   const envLocked = Boolean(activeThread && (activeMessageCount > 0 || activeRuntime !== null));
 
-  const loadBalancingSettings = useClientSettings();
+  const loadBalancingEnabled = useClientSettings(selectLoadBalancingEnabled);
+  const loadBalancingWeights = useClientSettings(selectLoadBalancingWeights);
   const automaticEnvironment = Boolean(
     clientSettingsHydrated &&
     draftId &&
     !envLocked &&
     canAutoBalanceEnvironments &&
-    loadBalancingSettings.loadBalancingEnabled &&
+    loadBalancingEnabled &&
     draftThread?.environmentSelection !== "manual" &&
     (!composerHasAttachments || Boolean(draftThread?.loadBalancedEnvironmentId)) &&
     (!draftThread?.branch || draftThread.environmentSelection === "auto") &&
@@ -4257,7 +4309,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const [resumeCompactionPermanentlyDismissed, setResumeCompactionPermanentlyDismissed] =
     useLocalStorage(
-      `t3code:resume-compaction-dismissed:${environmentId}:${activeProviderInstanceId ?? "claudeAgent"}`,
+      `alstead:resume-compaction-dismissed:${environmentId}:${activeProviderInstanceId ?? "claudeAgent"}`,
       false,
       Schema.Boolean,
     );
@@ -4429,7 +4481,7 @@ export default function ChatView(props: ChatViewProps) {
               const environment = environmentById.get(candidate.environmentId);
               return (
                 environment?.connection.phase === "connected" &&
-                (loadBalancingSettings.loadBalancingWeights[candidate.environmentId] ?? 50) > 0 &&
+                (loadBalancingWeights[candidate.environmentId] ?? 50) > 0 &&
                 environment.serverConfig?.providers.some(
                   (provider) =>
                     (activeProviderInstanceId === null ||
@@ -4456,15 +4508,12 @@ export default function ChatView(props: ChatViewProps) {
       needsLoadBalancing,
       logicalProjectEnvironments,
       environmentById,
-      loadBalancingSettings.loadBalancingWeights,
+      loadBalancingWeights,
       activeProviderInstanceId,
       selectedProvider,
     ],
   );
-  const loadBalancing = useLoadBalancedEnvironment(
-    loadBalancingCandidates,
-    loadBalancingSettings.loadBalancingWeights,
-  );
+  const loadBalancing = useLoadBalancedEnvironment(loadBalancingCandidates, loadBalancingWeights);
   useEffect(() => {
     if (!needsLoadBalancing || loadBalancing.pending || !draftId || sendInFlightRef.current) return;
     const target = logicalProjectEnvironments.find(
@@ -7218,11 +7267,17 @@ export default function ChatView(props: ChatViewProps) {
   const supportsSnooze = serverConfig?.environment.capabilities.threadSnooze === true;
   const supportsPinning = serverConfig?.environment.capabilities.threadPinning === true;
   const activeThreadPinned = supportsPinning && activeThreadShell?.pinnedAt != null;
+  const [snoozeWakeTick, bumpSnoozeWakeTick] = useState(0);
+  const snoozeEvaluationNow = useMemo(() => {
+    void snoozeWakeTick;
+    void activeThreadShell?.snoozedAt;
+    void activeThreadShell?.snoozedUntil;
+    return new Date().toISOString();
+  }, [activeThreadShell?.snoozedAt, activeThreadShell?.snoozedUntil, snoozeWakeTick]);
   const activeThreadSnoozed =
     activeThreadShell !== null &&
     supportsSnooze &&
-    effectiveSnoozed(activeThreadShell, { now: new Date().toISOString() });
-  const [snoozeWakeTick, bumpSnoozeWakeTick] = useState(0);
+    effectiveSnoozed(activeThreadShell, { now: snoozeEvaluationNow });
   useEffect(() => {
     void snoozeWakeTick;
     if (!activeThreadSnoozed) return;
@@ -7236,7 +7291,7 @@ export default function ChatView(props: ChatViewProps) {
   }, [activeThreadShell?.snoozedUntil, activeThreadSnoozed, snoozeWakeTick]);
   const activeThreadWokeAt =
     activeThreadShell !== null && supportsSnooze
-      ? threadWokeAt(activeThreadShell, { now: new Date().toISOString() })
+      ? threadWokeAt(activeThreadShell, { now: snoozeEvaluationNow })
       : null;
   const acknowledgeThreadWoke = useAcknowledgeThreadWoke();
   const acknowledgeActiveThreadWoke = useCallback(() => {
@@ -7371,7 +7426,6 @@ export default function ChatView(props: ChatViewProps) {
   const composerHasDraftContent = useComposerDraftStore((store) =>
     composerDraftHasUserContent(store.getComposerDraft(composerDraftTarget)),
   );
-  const nowMinute = useNowMinute();
   const activeBranchMismatchKey = branchMismatchKey(
     activeThread?.id ?? null,
     localCheckoutBranchMismatch,
@@ -7739,27 +7793,20 @@ export default function ChatView(props: ChatViewProps) {
   // Memoized: it is the timeline's list footer, and a new element re-renders that footer.
   // nowMinute keeps the relative time fresh.
   const threadStatusLine = useMemo(() => {
-    void nowMinute;
     return activeThreadSnoozed ? (
-      <ThreadStatusLine
+      <LiveThreadStatusLine
+        mode="snoozed"
+        timestamp={activeThreadShell?.snoozedUntil}
         icon={<AlarmClockIcon />}
-        label={
-          activeThreadShell?.snoozedUntil
-            ? `Snoozed, ${formatRelativeTimeUntilLabel(activeThreadShell.snoozedUntil)}`
-            : "Snoozed"
-        }
         actionLabel={isUnsnoozing ? "Waking..." : "Wake now"}
         actionDisabled={!canOperateThread || isUnsnoozing}
         onAction={() => void handleUnsnoozeActiveThread()}
       />
     ) : activeThreadSettled ? (
-      <ThreadStatusLine
+      <LiveThreadStatusLine
+        mode="settled"
+        timestamp={activeThreadShell?.settledAt}
         icon={<CheckCircle2Icon />}
-        label={
-          activeThreadShell?.settledAt
-            ? `Settled ${formatRelativeTimeLabel(activeThreadShell.settledAt)}`
-            : "Settled"
-        }
         actionLabel={isUnsettling ? "Un-settling..." : "Un-settle"}
         actionDisabled={!canOperateThread || isUnsettling}
         onAction={() => void handleUnsettleActiveThread()}
@@ -7784,7 +7831,6 @@ export default function ChatView(props: ChatViewProps) {
     handleUnsnoozeActiveThread,
     isUnsettling,
     isUnsnoozing,
-    nowMinute,
   ]);
   const activeThreadHasCompactableConversation = serverVisibleTurnItems.some(
     ({ item }) =>
@@ -7821,6 +7867,43 @@ export default function ChatView(props: ChatViewProps) {
   // the composer shows a Compact chip and Enter compacts first; turning the
   // chip off sends the next message with full history. Held queues and
   // multi-model sends never compact first, so the offer hides for them.
+  const [resumeCompactionTick, bumpResumeCompactionTick] = useState(0);
+  const resumeCompactionNowIso = useMemo(() => {
+    void resumeCompactionTick;
+    void activeContextWindow?.updatedAt;
+    void activeContextWindow?.usedTokens;
+    void activeThreadLiveTokenUsage?.promptCacheTtlMs;
+    void selectedProvider;
+    return new Date().toISOString();
+  }, [
+    activeContextWindow?.updatedAt,
+    activeContextWindow?.usedTokens,
+    activeThreadLiveTokenUsage?.promptCacheTtlMs,
+    resumeCompactionTick,
+    selectedProvider,
+  ]);
+  useEffect(() => {
+    void resumeCompactionTick;
+    const delayMs = resolveResumeCompactionExpiryDelayMs({
+      provider: selectedProvider,
+      usedTokens: activeContextWindow?.usedTokens,
+      updatedAt: activeContextWindow?.updatedAt,
+      promptCacheTtlMs: activeThreadLiveTokenUsage?.promptCacheTtlMs,
+      nowMs: Date.now(),
+    });
+    if (delayMs === null) return;
+    const timer = window.setTimeout(
+      () => bumpResumeCompactionTick((tick) => tick + 1),
+      Math.min(delayMs + 50, 2_147_483_647),
+    );
+    return () => window.clearTimeout(timer);
+  }, [
+    activeContextWindow?.updatedAt,
+    activeContextWindow?.usedTokens,
+    activeThreadLiveTokenUsage?.promptCacheTtlMs,
+    resumeCompactionTick,
+    selectedProvider,
+  ]);
   const resumeCompactionTokens =
     activeContextWindow &&
     !resumeCompactionPermanentlyDismissed &&
@@ -7834,7 +7917,7 @@ export default function ChatView(props: ChatViewProps) {
       updatedAt: activeContextWindow.updatedAt,
       // Only the live report carries a TTL, and only when it is the window's source.
       promptCacheTtlMs: activeThreadLiveTokenUsage?.promptCacheTtlMs,
-      now: `${nowMinute}:00.000Z`,
+      now: resumeCompactionNowIso,
     })
       ? activeContextWindow.usedTokens
       : null;
@@ -8447,11 +8530,40 @@ export default function ChatView(props: ChatViewProps) {
       closeThreadFind();
       focusComposer();
     };
+    const onWorkbenchCommand = (event: Event) => {
+      const detail = (event as CustomEvent<ChatWorkbenchCommandDetail>).detail;
+      if (!detail || detail.threadKey !== routeThreadKey) return;
+      switch (detail.command) {
+        case "terminal.toggle":
+          if (!terminalUiState.terminalOpen && !canReadTerminal && !canOperateTerminal) return;
+          toggleTerminalVisibility();
+          return;
+        case "terminal.new":
+          if (!canOperateTerminal) return;
+          if (!terminalUiState.terminalOpen) {
+            setTerminalOpen(true);
+          }
+          createNewTerminal();
+          return;
+        case "terminal.split":
+          if (!canOperateTerminal) return;
+          if (!terminalUiState.terminalOpen) {
+            setTerminalOpen(true);
+          }
+          splitTerminal();
+          return;
+        case "diff.toggle":
+          onToggleDiff();
+          return;
+      }
+    };
     window.addEventListener("keydown", handler, true);
     window.addEventListener("keydown", dismissFind);
+    window.addEventListener(CHAT_WORKBENCH_COMMAND_EVENT, onWorkbenchCommand);
     return () => {
       window.removeEventListener("keydown", handler, true);
       window.removeEventListener("keydown", dismissFind);
+      window.removeEventListener(CHAT_WORKBENCH_COMMAND_EVENT, onWorkbenchCommand);
     };
   }, [
     activeProject,
@@ -10334,7 +10446,7 @@ export default function ChatView(props: ChatViewProps) {
       if (userInputResponsesInFlight.current.has(responseKey)) return;
       const attachmentsByQuestionId = new Map<
         string,
-        import("@t3tools/contracts").UserInputAttachments[string]
+        import("@alstead/contracts").UserInputAttachments[string]
       >();
       for (const question of pendingInput.questions) {
         const target = questionAttachmentDraftId(
@@ -10357,7 +10469,7 @@ export default function ChatView(props: ChatViewProps) {
         }
         attachmentsByQuestionId.set(
           question.id,
-          uploaded as import("@t3tools/contracts").UserInputAttachments[string],
+          uploaded as import("@alstead/contracts").UserInputAttachments[string],
         );
       }
       userInputResponsesInFlight.current.add(responseKey);
@@ -11430,10 +11542,7 @@ export default function ChatView(props: ChatViewProps) {
     availableEnvironments: logicalProjectEnvironments,
     autoEnvironmentLabel,
     onAutoEnvironment:
-      draftId &&
-      !envLocked &&
-      canAutoBalanceEnvironments &&
-      loadBalancingSettings.loadBalancingEnabled
+      draftId && !envLocked && canAutoBalanceEnvironments && loadBalancingEnabled
         ? onAutoEnvironment
         : undefined,
     onEnvironmentChange,
@@ -12122,7 +12231,7 @@ export default function ChatView(props: ChatViewProps) {
                                   draftId &&
                                   !envLocked &&
                                   canAutoBalanceEnvironments &&
-                                  loadBalancingSettings.loadBalancingEnabled
+                                  loadBalancingEnabled
                                     ? onAutoEnvironment
                                     : undefined
                                 }
@@ -12270,6 +12379,9 @@ export default function ChatView(props: ChatViewProps) {
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
           diffAvailable={isServerThread && isGitRepo}
+          {...(!isServerThread && (routeKind === "draft" || isLocalDraftThread)
+            ? { diffDisabledReason: DRAFT_THREAD_CHANGES_DISABLED_REASON }
+            : {})}
           filesAvailable={activeProject !== null}
           pullRequestAvailable={pullRequestSurfaceAvailable}
           pullRequestsAvailable={pullRequestsSurfaceAvailable}
@@ -12329,6 +12441,9 @@ export default function ChatView(props: ChatViewProps) {
             browserAvailable={canOperatePreview && browserAvailable}
             terminalAvailable={activeProject !== null && canOperateTerminal}
             diffAvailable={isServerThread && isGitRepo}
+            {...(!isServerThread && (routeKind === "draft" || isLocalDraftThread)
+              ? { diffDisabledReason: DRAFT_THREAD_CHANGES_DISABLED_REASON }
+              : {})}
             filesAvailable={activeProject !== null}
             pullRequestAvailable={pullRequestSurfaceAvailable}
             pullRequestsAvailable={pullRequestsSurfaceAvailable}

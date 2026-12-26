@@ -1,4 +1,4 @@
-import { PAIRING_PATH, PAIRING_TOKEN_PARAM } from "@t3tools/contracts/alsteadContract";
+import { PAIRING_PATH, PAIRING_TOKEN_PARAM } from "@alstead/contracts/alsteadContract";
 import {
   AuthAccessTokenType,
   AuthAccessWriteScope,
@@ -25,8 +25,8 @@ import {
   type AuthWebSocketTicketResult,
   DpopFailureReason,
   type DpopFailureReason as DpopFailureReasonType,
-} from "@t3tools/contracts";
-import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
+} from "@alstead/contracts";
+import { encodeOAuthScope } from "@alstead/shared/oauthScope";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -86,9 +86,7 @@ export interface IssuedBearerSession {
 const MCP_CLIENT_SUBJECT = "mcp-client";
 const MCP_CLIENT_SESSION_TTL = Duration.days(30);
 
-export const mcpClientScopes = (
-  access: AuthMcpClientAccess,
-): ReadonlyArray<AuthEnvironmentScope> =>
+export const mcpClientScopes = (access: AuthMcpClientAccess): ReadonlyArray<AuthEnvironmentScope> =>
   access === "read-only"
     ? [AuthOrchestrationReadScope]
     : access === "full-access"
@@ -589,7 +587,7 @@ export class EnvironmentAuth extends Context.Service<
       request: HttpServerRequest.HttpServerRequest,
     ) => Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError>;
   }
->()("t3/auth/EnvironmentAuth") {}
+>()("@alstead/server/auth/EnvironmentAuth") {}
 
 type BootstrapExchangeResult = {
   readonly response: AuthBrowserSessionResult;

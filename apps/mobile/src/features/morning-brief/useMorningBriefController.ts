@@ -6,9 +6,9 @@ import {
   type EnvironmentId,
   type MorningBriefSchedulePolicyPatch,
   type MorningBriefStateResponse,
-} from "@t3tools/contracts";
-import { mergeMorningBriefPolicyPatch } from "@t3tools/client-runtime/task-routing";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/contracts";
+import { mergeMorningBriefPolicyPatch } from "@alstead/client-runtime/task-routing";
+import { squashAtomCommandFailure } from "@alstead/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { useCallback, useEffect, useRef, useState } from "react";
 

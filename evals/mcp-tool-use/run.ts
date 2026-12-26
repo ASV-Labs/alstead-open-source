@@ -19,7 +19,7 @@ import {
   DeviceSummary,
   OrchestratorMcpTaskRole,
   ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -38,12 +38,12 @@ import { Tool } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { taskPrompt } from "../../apps/server/src/mcp/OrchestratorMcpService.ts";
-import { PullRequestState } from "@t3tools/contracts";
+import { PullRequestState } from "@alstead/contracts";
 import {
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3OrchestrationSystemPrompt,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
-import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+} from "@alstead/provider-core/server/orchestrationInstructions";
+import { projectComposerContextForProvider } from "@alstead/shared/composerContextReferences";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
@@ -87,7 +87,7 @@ import {
   type PiTemplate,
   servedModel,
 } from "./pi.ts";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import { buildRuntimeInstructions } from "@alstead/provider-core/server/runtimeInstructions";
 import {
   codexLocalCall,
   codexLocalCallName,

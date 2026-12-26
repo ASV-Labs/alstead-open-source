@@ -1,7 +1,7 @@
 import type {
   RelayAgentActivityAggregateState,
   RelayAgentActivityState,
-} from "@t3tools/contracts/relay";
+} from "@alstead/contracts/relay";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
@@ -1570,6 +1570,7 @@ describe("ApnsDeliveries", () => {
           userId: target.user_id,
           deviceId: target.device_id,
           kind: "push_notification",
+          token: "apns-device-token",
         },
       ]);
     }).pipe(
@@ -1673,6 +1674,7 @@ describe("ApnsDeliveries", () => {
           userId: target.user_id,
           deviceId: target.device_id,
           kind: "live_activity_start",
+          token: target.push_to_start_token ?? "start-token",
         },
       ]);
     }).pipe(
@@ -1728,6 +1730,7 @@ describe("ApnsDeliveries", () => {
           userId: target.user_id,
           deviceId: target.device_id,
           kind: "live_activity_update",
+          token: target.activity_push_token ?? "activity-token",
         },
       ]);
     }).pipe(

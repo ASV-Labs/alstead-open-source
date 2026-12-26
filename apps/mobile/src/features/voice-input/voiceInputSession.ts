@@ -1,14 +1,17 @@
+import type { EnvironmentId } from "@alstead/contracts";
 import {
   VoiceInputController,
   voiceInputBlocksSubmission,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
-} from "@t3tools/client-runtime/voice-input";
+} from "@alstead/client-runtime/voice-input";
 
 export type VoiceInputTarget = {
   readonly ownerKey: string;
   /** Names the draft being dictated into while its composer is off screen. */
   readonly label?: string;
+  /** Environment whose post-processing model handles Slop-to-Prompt shaping. */
+  readonly environmentId?: EnvironmentId | null;
   readonly readDraft: () => VoiceDraftSnapshot | null;
   readonly commitDraft: VoiceInputControllerDependencies["commitDraft"];
   readonly subscribe: () => () => void;
@@ -69,6 +72,10 @@ export class VoiceInputSession {
 
   get label(): string | null {
     return this.target?.label ?? null;
+  }
+
+  get environmentId(): EnvironmentId | null {
+    return this.target?.environmentId ?? null;
   }
 
   cancel(ownerKey: string | null): void {

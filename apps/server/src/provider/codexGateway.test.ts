@@ -1,8 +1,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import { ProviderInstanceId, type ServerProviderModel } from "@t3tools/contracts";
-import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
-import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import { ProviderInstanceId, type ServerProviderModel } from "@alstead/contracts";
+import * as InferenceGateway from "@alstead/provider-core/server/inferenceGateway";
+import type { McpProviderSessionConfig } from "@alstead/provider-core/server/mcpSession";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -38,7 +38,7 @@ it("points Codex at the gateway's Responses route with the token only in its env
   expect(launch).toEqual({
     args: [
       "-c",
-      'model_providers.t3-rtx={name="rtx (Alstead Workshop)",base_url="http://t3/inference/rtx/v1",wire_api="responses",env_key="T3_GATEWAY_TOKEN"}',
+      'model_providers.t3-rtx={name="rtx (Alstead Workshop)",base_url="http://t3/inference/rtx/v1",wire_api="responses",env_key="ALSTEAD_GATEWAY_TOKEN"}',
       "-c",
       'model_provider="t3-rtx"',
       "-c",

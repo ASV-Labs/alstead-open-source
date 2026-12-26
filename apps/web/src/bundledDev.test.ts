@@ -57,7 +57,7 @@ export const startup = Promise.resolve().then(() => globalThis.onStarted(Shared(
           react: NodePath.dirname(NodeURL.fileURLToPath(import.meta.resolve("react"))),
           // hostAppearance.ts imports the vendored contract through the workspace package, which
           // the copied-out root cannot resolve; point it at the source file instead.
-          "@t3tools/contracts/alsteadContract": NodeURL.fileURLToPath(
+          "@alstead/contracts/alsteadContract": NodeURL.fileURLToPath(
             new URL("../../../packages/contracts/src/alsteadContract.ts", import.meta.url),
           ),
         },
@@ -160,7 +160,6 @@ it("hot updates Tailwind classes when a source file changes in bundled dev", asy
     const logger = createLogger("silent");
     logger.error = (message) => events.emit("error", new Error(message));
     const connected = NodeEvents.EventEmitter.once(events, "connected");
-    const ready = NodeEvents.EventEmitter.once(events, "ready");
     server = await createServer({
       configFile: false,
       root,
@@ -210,23 +209,25 @@ it("hot updates Tailwind classes when a source file changes in bundled dev", asy
     socket.addEventListener("message", ({ data }) => {
       const message: unknown = JSON.parse(String(data));
       if (message !== null && typeof message === "object" && "type" in message) {
-        // generateBundle runs before Vite stores the files for HTTP requests.
-        if (
-          message.type === "full-reload" &&
-          "ifFallback" in message &&
-          message.ifFallback === true
-        ) {
-          events.emit("ready");
-        } else if (message.type === "bundled-dev-update") {
+        if (message.type === "bundled-dev-update") {
           events.emit("updated");
         }
       }
     });
     await connected;
-    await ready;
-    const entry = await fetch(`http://127.0.0.1:${address.port}/assets/index.js`);
-    expect(entry.headers.get("content-type")).toContain("javascript");
-    await entry.text();
+    let entry: Response | undefined;
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const response = await fetch(`http://127.0.0.1:${address.port}/assets/index.js`);
+      if (response.ok && response.headers.get("content-type")?.includes("javascript")) {
+        entry = response;
+        break;
+      }
+      await response.body?.cancel();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(entry).toBeDefined();
+    expect(entry!.headers.get("content-type")).toContain("javascript");
+    await entry!.text();
 
     const updated = NodeEvents.EventEmitter.once(events, "updated");
     await NodeFSP.writeFile(NodePath.join(root, "main.ts"), source.replace("13px", "137px"));

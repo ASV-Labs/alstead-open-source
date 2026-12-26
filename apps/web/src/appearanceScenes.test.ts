@@ -2,7 +2,7 @@ import {
   BACKGROUND_SCENE_GALLERY_IDS,
   MAX_BACKGROUND_PANEL_OPACITY,
   MIN_BACKGROUND_PANEL_OPACITY,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

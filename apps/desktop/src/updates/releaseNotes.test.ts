@@ -211,4 +211,38 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
       omittedReleaseCount: 0,
     });
   });
+
+  it("strips entity-encoded HTML tags after decoding entities", () => {
+    const result = normalizeDesktopUpdateReleaseNotes(
+      "- &lt;img src=x onerror=alert(1)&gt;\n- Keep &lt;b&gt;safe text&lt;/b&gt;",
+      "1.6.1",
+      "latest",
+    );
+    expect(result).toEqual({
+      releaseNotes: [{ version: "1.6.1", items: ["Keep safe text"], totalItems: 1 }],
+      omittedReleaseCount: 0,
+    });
+  });
+
+  it("strips nested and double-layered markup tags to a fixed point", () => {
+    const rawNested = normalizeDesktopUpdateReleaseNotes(
+      "- <<script>script>alert(1)</<script>script>",
+      "1.6.1",
+      "latest",
+    );
+    expect(rawNested).toEqual({
+      releaseNotes: [{ version: "1.6.1", items: ["alert(1)"], totalItems: 1 }],
+      omittedReleaseCount: 0,
+    });
+
+    const entityNested = normalizeDesktopUpdateReleaseNotes(
+      "- &lt;&lt;script&gt;script&gt;x&lt;/script&gt;",
+      "1.6.1",
+      "latest",
+    );
+    expect(entityNested).toEqual({
+      releaseNotes: [{ version: "1.6.1", items: ["x"], totalItems: 1 }],
+      omittedReleaseCount: 0,
+    });
+  });
 });

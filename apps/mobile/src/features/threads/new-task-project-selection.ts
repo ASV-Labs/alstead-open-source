@@ -1,5 +1,5 @@
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { repositoryGroupingKeyOf, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentProject } from "@alstead/client-runtime/state/shell";
+import { repositoryGroupingKeyOf, type EnvironmentId } from "@alstead/contracts";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
 import { findHomeProjectScope, type HomeProjectScope } from "../home/homeThreadList";

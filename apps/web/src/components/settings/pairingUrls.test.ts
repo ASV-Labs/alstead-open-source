@@ -25,6 +25,13 @@ describe("settings pairing URL helpers", () => {
       "https://preview.example.test/pair?host=https%3A%2F%2Fhost.tailnet.example.ts.net%3A3773#token=PAIRCODE",
     );
   });
+
+  it("returns null instead of throwing for malformed endpoint URLs", () => {
+    expect(resolveDesktopPairingUrl("", "PAIRCODE")).toBeNull();
+    expect(resolveDesktopPairingUrl("not-a-url", "PAIRCODE")).toBeNull();
+    expect(resolveHostedPairingUrl("", "PAIRCODE")).toBeNull();
+    expect(resolveHostedPairingUrl("not-a-url", "PAIRCODE")).toBeNull();
+  });
 });
 
 describe("this page's own pairing link", () => {

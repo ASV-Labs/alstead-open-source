@@ -3,13 +3,13 @@ import * as CoworkService from "../cowork/CoworkService.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
-import { LEAN_MCP_TOOL_NAMES } from "@t3tools/provider-core/server/mcpToolProfile";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@alstead/contracts";
+import { LEAN_MCP_TOOL_NAMES } from "@alstead/provider-core/server/mcpToolProfile";
 import {
   t3AcpPromptWithInstructions,
   t3OrchestrationPromptForFirstRun,
   t3OrchestrationSystemPrompt,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
+} from "@alstead/provider-core/server/orchestrationInstructions";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -20,6 +20,7 @@ import { HttpBody, HttpClient, HttpRouter } from "effect/http";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as HaloService from "../halo/HaloService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -122,34 +123,36 @@ const readTools = [
   "list_thread_pull_requests",
   "orchestrator_capabilities",
   "read_pull_request_guide",
-  "t3_environment_read",
-  "t3_pending_request_list",
-  "t3_pending_request_read",
-  "t3_project_list",
-  "t3_project_read",
-  "t3_queue_list",
-  "t3_queue_read",
-  "t3_thread_configuration",
-  "t3_thread_list",
-  "t3_thread_read",
-  "t3_thread_search",
-  "t3_thread_transfers",
-  "t3_thread_wait",
-  "t3_worktree_list",
+  "alstead_environment_read",
+  "alstead_pending_request_list",
+  "alstead_pending_request_read",
+  "alstead_project_list",
+  "alstead_project_read",
+  "alstead_queue_list",
+  "alstead_queue_read",
+  "alstead_thread_configuration",
+  "alstead_thread_list",
+  "alstead_thread_read",
+  "alstead_thread_search",
+  "alstead_thread_transfers",
+  "alstead_thread_wait",
+  "alstead_worktree_list",
 ];
 
 /** Projects, environment settings, and running scheduled tasks need full access. */
 const environmentTools = [
   "run_scheduled_task_now",
-  "t3_environment_preferences_update",
-  "t3_project_clone",
-  "t3_project_create",
-  "t3_project_delete",
-  "t3_project_update",
+  "alstead_environment_preferences_update",
+  "alstead_project_clone",
+  "alstead_project_create",
+  "alstead_project_delete",
+  "alstead_project_update",
 ];
 
 const isBrowserOrDeviceTool = (name: string) =>
-  name.startsWith("preview_") || name.startsWith("t3_preview_") || name.startsWith("device_");
+  name.startsWith("preview_") || name.startsWith("alstead_preview_") || name.startsWith("device_");
+
+const isHaloTool = (name: string) => name.startsWith("halo_");
 
 /** Tools that read or act as the calling Haven thread, beyond its browser and devices. */
 const callerThreadTools = [
@@ -161,8 +164,8 @@ const callerThreadTools = [
   "html_preview",
   "html_render",
   "request_secret",
-  "t3_worktree_handoff",
-  "t3_worktree_status",
+  "alstead_worktree_handoff",
+  "alstead_worktree_status",
   "task_cancel",
   "task_status",
 ];
@@ -171,6 +174,7 @@ const layerStubServices = Layer.mergeAll(
   Layer.mock(Orchestrator.OrchestratorV2)({}),
   Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
   Layer.mock(DeviceService.DeviceService)({}),
+  Layer.mock(HaloService.HaloService)({ isArmedForProfile: () => false }),
   Layer.mock(ThreadManagementService.ThreadManagementService)({}),
   Layer.mock(ProviderRegistry.ProviderRegistry)({}),
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
@@ -332,13 +336,13 @@ it.effect(
         yield* serveMcp;
         const session = yield* connect(sessions.readOnlyClient.token);
         expect(session.serverName).toBe("Alstead Workshop");
-        expect(session.tools).toEqual(readTools);
+        expect(session.tools).toEqual(readTools.toSorted());
         expect(session.instructions).toContain(
           "Alstead Workshop is its owner's always-on environment",
         );
         expect(session.instructions).toContain("Your access is read-only.");
-        expect(session.instructions).toContain("t3_project_list");
-        expect(session.instructions).not.toContain("t3_thread_launch");
+        expect(session.instructions).toContain("alstead_project_list");
+        expect(session.instructions).not.toContain("alstead_thread_launch");
       }),
     ).pipe(Effect.provide(layerHttp)),
 );
@@ -352,16 +356,17 @@ it.effect(
         const operateTools = registry.filter(
           (name) =>
             !isBrowserOrDeviceTool(name) &&
+            !isHaloTool(name) &&
             !callerThreadTools.includes(name) &&
             !environmentTools.includes(name),
         );
         expect(operateTools).toEqual(
           expect.arrayContaining([
             ...readTools,
-            "t3_thread_launch",
-            "t3_thread_send",
-            "t3_thread_interrupt",
-            "t3_pending_request_respond",
+            "alstead_thread_launch",
+            "alstead_thread_send",
+            "alstead_thread_interrupt",
+            "alstead_pending_request_respond",
           ]),
         );
         for (const access of ["supervisedClient", "autoClient"] as const) {
@@ -391,12 +396,14 @@ it.effect("an agent inside a Workshop thread keeps its thread tools and gets no 
     Effect.gen(function* () {
       const { registry } = yield* serveMcp;
       const full = yield* connect(sessions.threadWithBrowserAndDevices.token);
-      expect(full.tools).toEqual(registry);
+      expect(full.tools).toEqual(registry.filter((name) => !isHaloTool(name)));
       expect(full.tools).toEqual(expect.arrayContaining(callerThreadTools));
       expect(full.instructions).toBeUndefined();
 
       const plain = yield* connect(sessions.threadWithoutBrowserOrDevices.token);
-      expect(plain.tools).toEqual(registry.filter((name) => !isBrowserOrDeviceTool(name)));
+      expect(plain.tools).toEqual(
+        registry.filter((name) => !isBrowserOrDeviceTool(name) && !isHaloTool(name)),
+      );
     }),
   ).pipe(Effect.provide(layerHttp)),
 );
@@ -407,7 +414,7 @@ it.effect("an agent inside a Workshop thread keeps its thread tools and gets no 
 // `ScheduledTaskRunStatus` `"skipped"` (P1-7c).
 // Update it only alongside a deliberate change to a tool's name, description or schema.
 const BASE_FULL_TOOL_LIST_SHA256 =
-  "e036f24863f500cfecf16670b91d9f2748c15bbe9ce136592a4742978d12dadf";
+  "ac0cb9bf4b774aa661a7bbbb9dd47177c60a6306007547657bc3f85003bee927";
 
 it.effect("a thread that never set a tool profile is listed the tools it had before profiles", () =>
   Effect.scoped(
@@ -454,7 +461,7 @@ const leanInstructionTexts = () => {
     nativeThreadId: "lean-thread",
     resume: false,
     cwd: null,
-    mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
+    mcpServers: { alstead: { type: "http", url: "http://127.0.0.1/mcp" } },
     toolProfile: "lean",
   }).systemPrompt;
   return {
@@ -477,7 +484,7 @@ const leanInstructionTexts = () => {
   };
 };
 
-/** Registered tools `text` names, bare or behind a harness prefix such as `mcp__t3_code__`. */
+/** Registered tools `text` names, bare or behind a harness prefix such as `mcp__alstead__`. */
 const namedTools = (text: string, tools: ReadonlyArray<string>) =>
   tools.filter((name) => new RegExp(`(?:^|[^a-z0-9_]|__)${name}(?![a-z0-9_])`).test(text));
 
@@ -488,9 +495,9 @@ it.effect("nothing a lean session reads names a tool lean leaves out", () =>
       const outside = registry.filter((name) => !LEAN_MCP_TOOL_NAMES.includes(name));
       const { toolsJson } = yield* connect(sessions.leanThreadAsIssued.token);
       const tools = JSON.parse(toolsJson) as ReadonlyArray<{ readonly name: string }>;
-      // t3_thread_update's own action values share pull request tool names; they name no tool.
+      // alstead_thread_update's own action values share pull request tool names; they name no tool.
       const ownActions: Readonly<Record<string, ReadonlyArray<string>>> = {
-        t3_thread_update: ["link_pull_request", "unlink_pull_request"],
+        alstead_thread_update: ["link_pull_request", "unlink_pull_request"],
       };
       for (const tool of tools) {
         const named = namedTools(JSON.stringify(tool), outside).filter(
@@ -501,7 +508,7 @@ it.effect("nothing a lean session reads names a tool lean leaves out", () =>
       for (const [channel, text] of Object.entries(leanInstructionTexts())) {
         // Codex and Claude also send the runtime text every session gets, whatever its profile
         // and even without Workshop's MCP server. Its pull request block names its tools only
-        // "when the t3-code MCP server exposes" them, so it never sends a lean agent to one.
+        // "when the alstead MCP server exposes" them, so it never sends a lean agent to one.
         const withoutRuntimeBlock = text.replace(
           /<pull_request_linking>[\s\S]*?<\/pull_request_linking>/g,
           "",

@@ -1,4 +1,4 @@
-import type { MorningBriefSchedulePolicyPatch } from "@t3tools/contracts";
+import type { MorningBriefSchedulePolicyPatch } from "@alstead/contracts";
 
 export function enforceLocalOnlyBriefPolicyPatch(
   patch: MorningBriefSchedulePolicyPatch,

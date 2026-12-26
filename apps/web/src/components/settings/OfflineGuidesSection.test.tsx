@@ -54,7 +54,8 @@ describe("OfflineGuidesSection inline code rendering (P1-7c)", () => {
     const article = trigger?.closest("article");
     const codes = Array.from(article?.querySelectorAll("code") ?? []).map((el) => el.textContent);
     expect(codes).toContain("git status");
-    expect(codes).toContain("bash -lc");
+    expect(codes).toContain("bash");
+    expect(codes).toContain("cmd");
     expect(codes).toContain("terminal:operate");
     expect(article?.textContent).not.toContain("`");
   });

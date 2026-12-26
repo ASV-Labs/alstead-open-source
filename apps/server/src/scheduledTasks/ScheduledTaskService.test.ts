@@ -7,7 +7,15 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import { ScheduledTaskError, ScheduledTaskUpsertInput } from "@t3tools/contracts";
+import {
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ScheduledTaskError,
+  ScheduledTaskUpsertInput,
+  ThreadId,
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -23,6 +31,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
@@ -219,6 +228,7 @@ it.effect(
                 Layer.mock(SecretRequests.SecretRequests)({}),
                 NodeCrypto.layer,
                 Scheduler.layer,
+                Layer.succeed(ScheduledTaskService.ScheduledTaskPollConcurrency, 1),
               ),
             ),
           );
@@ -325,6 +335,7 @@ it.effect(
                 Layer.mock(SecretRequests.SecretRequests)({}),
                 NodeCrypto.layer,
                 Scheduler.layer,
+                Layer.succeed(ScheduledTaskService.ScheduledTaskPollConcurrency, 1),
               ),
             ),
           );
@@ -364,9 +375,17 @@ it.live("runs real shell gate scripts with exit 0, non-zero skip, cwd, and timeo
       NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-gate-script-")),
     );
     try {
+      const platform = yield* HostProcess.Platform;
+      const isWindows = platform === "win32";
+      const existsScript = isWindows
+        ? "if exist trigger.flag (exit 0) else (exit 1)"
+        : "test -f trigger.flag";
+      const sleepScript = isWindows
+        ? `"${process.execPath}" -e "setTimeout(()=>{}, 5000)"`
+        : "sleep 5";
       const markerPath = NodePath.join(tmpDir, "trigger.flag");
       const missingOutcome = yield* ScheduledTaskService.runGateScriptShell({
-        script: "test -f trigger.flag",
+        script: existsScript,
         cwd: tmpDir,
         timeoutMs: 5_000,
       });
@@ -374,20 +393,22 @@ it.live("runs real shell gate scripts with exit 0, non-zero skip, cwd, and timeo
 
       yield* Effect.promise(() => NodeFSP.writeFile(markerPath, "ok"));
       const presentOutcome = yield* ScheduledTaskService.runGateScriptShell({
-        script: "test -f trigger.flag",
+        script: existsScript,
         cwd: tmpDir,
         timeoutMs: 5_000,
       });
       assert.deepEqual(presentOutcome, { _tag: "passed" });
 
       const timedOutOutcome = yield* ScheduledTaskService.runGateScriptShell({
-        script: "sleep 5",
+        script: sleepScript,
         cwd: tmpDir,
         timeoutMs: 100,
       });
       assert.deepEqual(timedOutOutcome, { _tag: "timed_out" });
     } finally {
-      yield* Effect.promise(() => NodeFSP.rm(tmpDir, { recursive: true, force: true }));
+      yield* Effect.promise(() =>
+        NodeFSP.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }),
+      );
     }
   }),
 );
@@ -448,6 +469,7 @@ it.effect(
                 Layer.mock(SecretRequests.SecretRequests)({}),
                 NodeCrypto.layer,
                 Scheduler.layer,
+                Layer.succeed(ScheduledTaskService.ScheduledTaskPollConcurrency, 1),
               ),
             ),
           );
@@ -607,4 +629,759 @@ it.effect("enforces user-only gateScript invariant against MCP mutations", () =>
       assert.isNull(userCleared.task.gateScript);
     }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.live("kills entire POSIX process group on gate script timeout so grandchildren never leak", () =>
+  Effect.gen(function* () {
+    if ((yield* HostProcess.Platform) === "win32") return;
+    const tmpDir = yield* Effect.promise(() =>
+      NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-gate-pgroup-")),
+    );
+    const pidFile = NodePath.join(tmpDir, "grandchild.pid");
+    try {
+      const outcome = yield* ScheduledTaskService.runGateScriptShell({
+        script: `sleep 30 & echo $! > "${pidFile}"; wait`,
+        cwd: tmpDir,
+        timeoutMs: 250,
+      });
+      assert.deepEqual(outcome, { _tag: "timed_out" });
+
+      const rawPid = yield* Effect.promise(() => NodeFSP.readFile(pidFile, "utf8").catch(() => ""));
+      const grandchildPid = Number(rawPid.trim());
+      assert.isTrue(Number.isInteger(grandchildPid) && grandchildPid > 0);
+
+      // Give the OS kernel a brief moment to reap SIGKILL, then verify ESRCH.
+      let alive = true;
+      for (let i = 0; i < 20; i += 1) {
+        const stillAlive = yield* Effect.sync(() => {
+          try {
+            process.kill(grandchildPid, 0);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        if (!stillAlive) {
+          alive = false;
+          break;
+        }
+        yield* Effect.sleep("25 millis");
+      }
+      assert.isFalse(alive, `Grandchild PID ${grandchildPid} leaked after gate timeout`);
+    } finally {
+      yield* Effect.promise(() =>
+        NodeFSP.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }),
+      );
+    }
+  }),
+);
+
+it.effect(
+  "tracks scheduled runs to true completion, prevents overlapping launches while running, and records real run outcome",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const now = "2026-09-09T12:00:00.000Z";
+      yield* TestClock.setTime(Date.parse(now) + 1_000);
+
+      const launchCount = yield* Ref.make(0);
+      const run1Launched = yield* Deferred.make<void>();
+      const finishRun1 = yield* Deferred.make<string>();
+      const run2Launched = yield* Deferred.make<void>();
+      const finishRun2 = yield* Deferred.make<string>();
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const context = yield* Layer.build(
+            Layer.provideMerge(
+              ScheduledTaskService.layer,
+              Layer.mergeAll(
+                Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+                  launch: () =>
+                    Ref.updateAndGet(launchCount, (n) => n + 1).pipe(
+                      Effect.tap((n) =>
+                        n === 1
+                          ? Deferred.succeed(run1Launched, undefined)
+                          : Deferred.succeed(run2Launched, undefined),
+                      ),
+                      Effect.map(
+                        (n) =>
+                          ({
+                            threadId: ThreadId.make(`thread-sched-${n}`),
+                            projection: {
+                              runs: [{ id: RunId.make(`run-sched-${n}`), status: "running" }],
+                            },
+                            resumed: false,
+                          }) as never,
+                      ),
+                    ),
+                }),
+                Layer.mock(ThreadManagementService.ThreadManagementService)({
+                  waitForThread: (input) =>
+                    (input.runId === "run-sched-1"
+                      ? Deferred.await(finishRun1)
+                      : Deferred.await(finishRun2)
+                    ).pipe(
+                      Effect.map(
+                        (status) =>
+                          ({
+                            threadId: input.threadId,
+                            run: { id: input.runId, status },
+                            timedOut: false,
+                          }) as never,
+                      ),
+                    ),
+                }),
+                Layer.mock(SecretRequests.SecretRequests)({}),
+                NodeCrypto.layer,
+                Scheduler.layer,
+              ),
+            ),
+          );
+          const service = yield* ScheduledTaskService.ScheduledTaskService.pipe(
+            Effect.provide(context),
+          );
+          const { task } = yield* service.upsert(
+            yield* decodeUpsertInput({
+              id: "scheduled-task:overlap-guard",
+              title: "Slow agent job",
+              prompt: "Do deep work",
+              enabled: true,
+              schedule: { type: "interval", everyMs: 60_000 },
+              projectId: "project:overlap",
+              workspaceStrategy: { type: "root" },
+              modelSelection: { instanceId: "codex", model: "gpt-5" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            }),
+          );
+          yield* sql`UPDATE scheduled_tasks SET next_run_at = ${now} WHERE task_id = ${task.id}`;
+
+          // Trigger first poll -> launches run-sched-1.
+          yield* TestClock.adjust("6 seconds");
+          yield* Deferred.await(run1Launched);
+          yield* Effect.yieldNow;
+
+          // While run-sched-1 is still executing, lastRunStatus MUST remain 'running'!
+          const duringRun = (yield* service.list()).tasks[0]!;
+          assert.equal(duringRun.lastRunStatus, "running");
+          assert.equal(duringRun.runCount, 0);
+
+          // Advance past the 60s interval while run-sched-1 is STILL running:
+          // NO overlapping second launch may occur!
+          yield* TestClock.adjust("2 minutes");
+          assert.equal(yield* Ref.get(launchCount), 1);
+
+          // Even manual runNow is rejected while the scheduled turn is running!
+          const overlapErr = yield* service.runNow({ id: task.id }).pipe(Effect.flip);
+          assert.include(overlapErr.message, "Could not run schedule task");
+
+          // Run 1 actually FAILS -> task records real 'failed' outcome!
+          yield* Deferred.succeed(finishRun1, "failed");
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          const afterFailure = (yield* service.list()).tasks[0]!;
+          assert.equal(afterFailure.lastRunStatus, "failed");
+          assert.include(afterFailure.lastRunError ?? "", "failed");
+          assert.equal(afterFailure.runCount, 1);
+
+          // Next cycle launches run-sched-2 and completes -> records 'succeeded'!
+          yield* TestClock.adjust("70 seconds");
+          yield* Deferred.await(run2Launched);
+          yield* Deferred.succeed(finishRun2, "completed");
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          const afterSuccess = (yield* service.list()).tasks[0]!;
+          assert.equal(afterSuccess.lastRunStatus, "succeeded");
+          assert.isNull(afterSuccess.lastRunError);
+          assert.equal(afterSuccess.runCount, 2);
+        }),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "runs due tasks with bounded parallelism so one slow gate script does not starve others",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const now = "2026-09-09T12:00:00.000Z";
+      yield* TestClock.setTime(Date.parse(now) + 1_000);
+
+      const slowGateStarted = yield* Deferred.make<void>();
+      const releaseSlowGate = yield* Deferred.make<void>();
+      const fastDispatched = yield* Deferred.make<void>();
+      const launched = yield* Ref.make<ReadonlyArray<string>>([]);
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const context = yield* Layer.build(
+            Layer.provideMerge(
+              ScheduledTaskService.layer,
+              Layer.mergeAll(
+                Layer.succeed(ScheduledTaskService.ScheduledTaskGateRunner, (input) =>
+                  input.script === "slow-gate"
+                    ? Deferred.succeed(slowGateStarted, undefined).pipe(
+                        Effect.andThen(Deferred.await(releaseSlowGate)),
+                        Effect.as({ _tag: "passed" as const }),
+                      )
+                    : Effect.succeed({ _tag: "passed" as const }),
+                ),
+                Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+                  launch: (launchInput) =>
+                    Ref.updateAndGet(launched, (all) => [...all, launchInput.title]).pipe(
+                      Effect.tap((all) =>
+                        all.includes("fast-task-1") && all.includes("fast-task-2")
+                          ? Deferred.succeed(fastDispatched, undefined)
+                          : Effect.void,
+                      ),
+                      Effect.as({} as never),
+                    ),
+                }),
+                Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+                Layer.mock(SecretRequests.SecretRequests)({}),
+                NodeCrypto.layer,
+                Scheduler.layer,
+              ),
+            ),
+          );
+          const service = yield* ScheduledTaskService.ScheduledTaskService.pipe(
+            Effect.provide(context),
+          );
+          for (const spec of [
+            { id: "task-a-slow", title: "slow-task", gateScript: "slow-gate" },
+            { id: "task-b-fast", title: "fast-task-1", gateScript: "fast-gate" },
+            { id: "task-c-fast", title: "fast-task-2", gateScript: "fast-gate" },
+          ]) {
+            yield* service.upsert(
+              yield* decodeUpsertInput({
+                id: spec.id,
+                title: spec.title,
+                prompt: "Run",
+                enabled: true,
+                schedule: { type: "interval", everyMs: 60_000 },
+                projectId: "project:parallel-gates",
+                workspaceStrategy: { type: "root" },
+                modelSelection: { instanceId: "codex", model: "gpt-5" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                creationSource: "web",
+                gateScript: spec.gateScript,
+              }),
+            );
+            yield* sql`UPDATE scheduled_tasks SET next_run_at = ${now} WHERE task_id = ${spec.id}`;
+          }
+
+          yield* TestClock.adjust("6 seconds");
+          yield* Deferred.await(slowGateStarted);
+          // Both fast tasks dispatch while slow-gate is STILL blocked!
+          yield* Deferred.await(fastDispatched);
+          const beforeRelease = yield* Ref.get(launched);
+          assert.include(beforeRelease, "fast-task-1");
+          assert.include(beforeRelease, "fast-task-2");
+          assert.notInclude(beforeRelease, "slow-task");
+
+          yield* Deferred.succeed(releaseSlowGate, undefined);
+        }),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "retries transient dispatch failures with backoff and fails fast on non-retryable errors",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const now = "2026-09-09T12:00:00.000Z";
+      yield* TestClock.setTime(Date.parse(now) + 1_000);
+
+      const transientAttempts = yield* Ref.make<ReadonlyArray<string>>([]);
+      const permanentAttempts = yield* Ref.make(0);
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const context = yield* Layer.build(
+            Layer.provideMerge(
+              ScheduledTaskService.layer,
+              Layer.mergeAll(
+                Layer.succeed(ScheduledTaskService.ScheduledTaskDispatchRetryPolicy, {
+                  maxAttempts: 3,
+                  baseDelayMs: 1_000,
+                  maxDelayMs: 5_000,
+                }),
+                Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+                  launch: (input) => {
+                    if (input.title === "Transient task") {
+                      return Ref.updateAndGet(transientAttempts, (all) => [
+                        ...all,
+                        input.commandId,
+                      ]).pipe(
+                        Effect.flatMap((all) =>
+                          all.length < 3
+                            ? Effect.fail(
+                                new ThreadLaunchService.ThreadLaunchError({
+                                  operation: "dispatch-message",
+                                  commandId: input.commandId,
+                                  projectId: input.projectId,
+                                  cause: new Error("temporary sqlite busy"),
+                                }),
+                              )
+                            : Effect.succeed({} as never),
+                        ),
+                      );
+                    }
+                    return Ref.update(permanentAttempts, (n) => n + 1).pipe(
+                      Effect.andThen(
+                        Effect.fail(
+                          new ThreadManagementService.ThreadManagementProviderInstanceDisabledError(
+                            {
+                              projectId: ProjectId.make("project:retry"),
+                              instanceId: ProviderInstanceId.make("codex"),
+                            },
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                }),
+                Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+                Layer.mock(SecretRequests.SecretRequests)({}),
+                NodeCrypto.layer,
+                Scheduler.layer,
+              ),
+            ),
+          );
+          const service = yield* ScheduledTaskService.ScheduledTaskService.pipe(
+            Effect.provide(context),
+          );
+
+          const { task: transientTask } = yield* service.upsert(
+            yield* decodeUpsertInput({
+              id: "scheduled-task:transient",
+              title: "Transient task",
+              prompt: "Run",
+              enabled: true,
+              schedule: { type: "fixed_time", timeOfDay: "09:00" },
+              projectId: "project:retry",
+              workspaceStrategy: { type: "root" },
+              modelSelection: { instanceId: "codex", model: "gpt-5" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            }),
+          );
+          const { task: permanentTask } = yield* service.upsert(
+            yield* decodeUpsertInput({
+              id: "scheduled-task:permanent",
+              title: "Permanent task",
+              prompt: "Run",
+              enabled: true,
+              schedule: { type: "fixed_time", timeOfDay: "09:00" },
+              projectId: "project:retry",
+              workspaceStrategy: { type: "root" },
+              modelSelection: { instanceId: "codex", model: "gpt-5" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            }),
+          );
+          yield* sql`UPDATE scheduled_tasks SET next_run_at = ${now} WHERE task_id IN (${transientTask.id}, ${permanentTask.id})`;
+
+          // Tick to start both; permanent fails immediately (1 attempt), transient retries at +1s and +2s!
+          yield* TestClock.adjust("6 seconds");
+          yield* TestClock.adjust("3 seconds");
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          const commandIds = yield* Ref.get(transientAttempts);
+          assert.equal(commandIds.length, 3);
+          // All 3 retry attempts reused the exact same idempotent commandId!
+          assert.equal(new Set(commandIds).size, 1);
+          assert.equal(yield* Ref.get(permanentAttempts), 1);
+
+          const listed = yield* service.list();
+          const byId = new Map(listed.tasks.map((t) => [t.id, t]));
+          assert.equal(byId.get(transientTask.id)?.lastRunStatus, "succeeded");
+          assert.equal(byId.get(permanentTask.id)?.lastRunStatus, "failed");
+        }),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "tracks manual runNow to completion, blocks overlapping scheduled ticks, and interrupts active tracker on deleteTask",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const now = "2026-09-09T12:00:00.000Z";
+      yield* TestClock.setTime(Date.parse(now) + 1_000);
+
+      const launchCount = yield* Ref.make(0);
+      const finishManual1 = yield* Deferred.make<string>();
+      const tracker2Started = yield* Deferred.make<void>();
+      const tracker2Interrupted = yield* Deferred.make<void>();
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const context = yield* Layer.build(
+            Layer.provideMerge(
+              ScheduledTaskService.layer,
+              Layer.mergeAll(
+                Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+                  launch: () =>
+                    Ref.updateAndGet(launchCount, (n) => n + 1).pipe(
+                      Effect.map(
+                        (n) =>
+                          ({
+                            threadId: ThreadId.make(`thread-manual-${n}`),
+                            projection: {
+                              runs: [{ id: RunId.make(`run-manual-${n}`), status: "running" }],
+                            },
+                            resumed: false,
+                          }) as never,
+                      ),
+                    ),
+                }),
+                Layer.mock(ThreadManagementService.ThreadManagementService)({
+                  waitForThread: (input) =>
+                    input.runId === "run-manual-1"
+                      ? Deferred.await(finishManual1).pipe(
+                          Effect.map(
+                            (status) =>
+                              ({
+                                threadId: input.threadId,
+                                run: { id: input.runId, status },
+                                timedOut: false,
+                              }) as never,
+                          ),
+                        )
+                      : Deferred.succeed(tracker2Started, undefined).pipe(
+                          Effect.andThen(Effect.never),
+                          Effect.onInterrupt(() =>
+                            Deferred.succeed(tracker2Interrupted, undefined).pipe(Effect.asVoid),
+                          ),
+                        ),
+                }),
+                Layer.mock(SecretRequests.SecretRequests)({}),
+                NodeCrypto.layer,
+                Scheduler.layer,
+              ),
+            ),
+          );
+          const service = yield* ScheduledTaskService.ScheduledTaskService.pipe(
+            Effect.provide(context),
+          );
+          const { task } = yield* service.upsert(
+            yield* decodeUpsertInput({
+              id: "scheduled-task:manual-track",
+              title: "Manual tracked task",
+              prompt: "Run now",
+              enabled: true,
+              schedule: { type: "interval", everyMs: 60_000 },
+              projectId: "project:manual",
+              workspaceStrategy: { type: "root" },
+              modelSelection: { instanceId: "codex", model: "gpt-5" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            }),
+          );
+          // Make the task immediately due for scheduled ticks too.
+          yield* sql`UPDATE scheduled_tasks SET next_run_at = ${now} WHERE task_id = ${task.id}`;
+
+          // Manual runNow launches and returns 'running' while tracking to completion.
+          const started = yield* service.runNow({ id: task.id });
+          assert.equal(started.task.lastRunStatus, "running");
+          assert.equal(yield* Ref.get(launchCount), 1);
+
+          // Advance past scheduled poll ticks while manual run is still active: NO overlap!
+          yield* TestClock.adjust("2 minutes");
+          assert.equal(yield* Ref.get(launchCount), 1);
+
+          // Finish manual run 1 -> task settles as 'succeeded'.
+          yield* Deferred.succeed(finishManual1, "completed");
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          const settled = (yield* service.list()).tasks[0]!;
+          assert.equal(settled.lastRunStatus, "succeeded");
+          assert.equal(settled.runCount, 1);
+
+          // Start a second manual run and delete the task mid-flight:
+          // deleteTask MUST interrupt the active tracker fiber cleanly and delete active run row!
+          yield* service.runNow({ id: task.id });
+          yield* Deferred.await(tracker2Started);
+          yield* service.delete({ id: task.id });
+          yield* Deferred.await(tracker2Interrupted);
+
+          const remainingActive = yield* sql<{ readonly task_id: string }>`
+            SELECT task_id FROM scheduled_task_active_runs WHERE task_id = ${task.id}
+          `;
+          assert.equal(remainingActive.length, 0);
+        }),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "reattaches completion tracker across restart when a provider-runtime.continue effect is pending instead of falsely failing",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const now = "2026-09-09T12:00:00.000Z";
+      yield* TestClock.setTime(Date.parse(now) + 1_000);
+
+      // Seed two tasks stuck in 'running' from before restart.
+      yield* insertRow(
+        sql,
+        { id: "task-continuing", next: now, enabled: 1, status: "running" },
+        now,
+      );
+      yield* insertRow(sql, { id: "task-orphaned", next: now, enabled: 1, status: "running" }, now);
+      yield* sql`UPDATE scheduled_tasks SET last_run_at = ${now} WHERE task_id IN ('task-continuing', 'task-orphaned')`;
+
+      // Seed active run record + pending `provider-runtime.continue` effect for task-continuing.
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS scheduled_task_active_runs (
+          task_id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL,
+          run_id TEXT,
+          started_at TEXT NOT NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO scheduled_task_active_runs (task_id, thread_id, run_id, started_at)
+        VALUES ('task-continuing', 'thread-continuing-1', 'run-old-1', ${now})
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_effect_outbox (
+          effect_id, command_id, thread_id, effect_type, payload_json,
+          status, attempt_count, available_at, created_at, updated_at
+        )
+        VALUES (
+          'effect:restart-continuation:run-old-1',
+          'cmd-recover-1',
+          'thread-continuing-1',
+          'provider-runtime.continue',
+          '{"type":"provider-runtime.continue","sourceRunId":"run-old-1"}',
+          'pending',
+          0,
+          ${now},
+          ${now},
+          ${now}
+        )
+      `;
+
+      // Seed the prior cancelled run in `orchestration_v2_projection_runs` so continuation lookup can match it.
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs (
+          run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, payload_json
+        ) VALUES (
+          'run-old-1',
+          'thread-continuing-1',
+          1,
+          'codex',
+          'pt-1',
+          'cancelled',
+          '2026-06-01T09:00:00.000Z',
+          '2026-06-01T09:00:30.000Z',
+          ${JSON.stringify({ id: "run-old-1", ordinal: 1, status: "cancelled" })}
+        )
+      `;
+
+      const activationGate = yield* Deferred.make<void>();
+      const waitCalled = yield* Deferred.make<RunId | undefined>();
+      const finishContinuedRun = yield* Deferred.make<string>();
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const context = yield* Layer.build(
+            Layer.provideMerge(
+              ScheduledTaskService.layer,
+              Layer.mergeAll(
+                Layer.succeed(ServerActivation, Deferred.await(activationGate)),
+                Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+                Layer.mock(ThreadManagementService.ThreadManagementService)({
+                  waitForThread: (input) =>
+                    Deferred.succeed(waitCalled, input.runId).pipe(
+                      Effect.andThen(Deferred.await(finishContinuedRun)),
+                      Effect.map(
+                        (status) =>
+                          ({
+                            threadId: input.threadId,
+                            run: { id: input.runId ?? RunId.make("run-continued-2"), status },
+                            timedOut: false,
+                          }) as never,
+                      ),
+                    ),
+                }),
+                Layer.mock(SecretRequests.SecretRequests)({}),
+                NodeCrypto.layer,
+                Scheduler.layer,
+              ),
+            ),
+          );
+          const service = yield* ScheduledTaskService.ScheduledTaskService.pipe(
+            Effect.provide(context),
+          );
+
+          // Open ServerActivation (simulating completion of ProviderRuntimeRecoveryService.recover).
+          yield* Deferred.succeed(activationGate, undefined);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          const duringContinuation = new Map((yield* service.list()).tasks.map((t) => [t.id, t]));
+          // Orphaned task (no continuation effect) was failed cleanly.
+          assert.equal(duringContinuation.get("task-orphaned" as never)?.lastRunStatus, "failed");
+          // Continuing task stayed 'running' and did NOT falsely fail!
+          assert.equal(
+            duringContinuation.get("task-continuing" as never)?.lastRunStatus,
+            "running",
+          );
+
+          // Simulate EffectWorker finishing `provider-runtime.continue` with a fast-completing
+          // continuation run that ALREADY reached `completed` status before our tracker poll ran!
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_runs (
+              run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, payload_json
+            ) VALUES (
+              'run-continued-2',
+              'thread-continuing-1',
+              2,
+              'codex',
+              'pt-1',
+              'completed',
+              '2026-06-01T09:01:00.000Z',
+              '2026-06-01T09:01:01.000Z',
+              ${JSON.stringify({
+                id: "run-continued-2",
+                ordinal: 2,
+                status: "completed",
+                restartContinuationOfRunId: "run-old-1",
+              })}
+            )
+          `;
+          yield* sql`
+            UPDATE orchestration_v2_effect_outbox
+            SET status = 'succeeded'
+            WHERE effect_id = 'effect:restart-continuation:run-old-1'
+          `;
+          yield* TestClock.adjust("300 millis");
+          const waitedRunId = yield* Deferred.await(waitCalled);
+          // MUST resolve and pass the exact continuation runId even when already terminal (`completed`)!
+          assert.equal(waitedRunId, "run-continued-2");
+
+          // Continued run succeeds -> task settles as 'succeeded'!
+          yield* Deferred.succeed(finishContinuedRun, "completed");
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          const afterCompletion = new Map((yield* service.list()).tasks.map((t) => [t.id, t]));
+          assert.equal(afterCompletion.get("task-continuing" as never)?.lastRunStatus, "succeeded");
+          assert.equal(afterCompletion.get("task-continuing" as never)?.runCount, 1);
+        }),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "wires timezone-aware DST scheduling and cron metadata overrides end-to-end in ScheduledTaskService",
+  () =>
+    Effect.gen(function* () {
+      // 2026-04-04T15:00:00Z is 2026-04-05 02:00 AEDT (UTC+11) right before Sydney's DST fall-back.
+      yield* TestClock.setTime(Date.parse("2026-04-04T15:00:00.000Z"));
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const context = yield* Layer.build(
+            Layer.provideMerge(
+              ScheduledTaskService.layer,
+              Layer.mergeAll(
+                Layer.succeed(
+                  ScheduledTaskService.ScheduledTaskDefaultTimeZone,
+                  "Australia/Sydney",
+                ),
+                Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+                  launch: () => Effect.succeed({} as never),
+                }),
+                Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+                Layer.mock(SecretRequests.SecretRequests)({}),
+                NodeCrypto.layer,
+                Scheduler.layer,
+              ),
+            ),
+          );
+          const service = yield* ScheduledTaskService.ScheduledTaskService.pipe(
+            Effect.provide(context),
+          );
+
+          const { task } = yield* service.upsert(
+            yield* decodeUpsertInput({
+              id: "scheduled-task:sydney-dst",
+              title: "Sydney DST Job",
+              prompt: "Run",
+              enabled: true,
+              schedule: { type: "fixed_time", timeOfDay: "02:30" },
+              projectId: "project:tz",
+              workspaceStrategy: { type: "root" },
+              modelSelection: { instanceId: "codex", model: "gpt-5" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            }),
+          );
+          // First occurrence of 02:30 on fall-back night = 02:30 AEDT = 2026-04-04T15:30:00.000Z.
+          assert.equal(task.nextRunAt, "2026-04-04T15:30:00.000Z");
+
+          // Advance past 15:30Z -> task fires once and reschedules to next day 02:30 AEST (2026-04-05T16:30:00.000Z),
+          // NOT the second 02:30 AEST pass at 2026-04-04T16:30:00.000Z!
+          yield* TestClock.adjust("31 minutes");
+          yield* Effect.yieldNow;
+          const afterFire = (yield* service.list()).tasks[0]!;
+          assert.equal(afterFire.runCount, 1);
+          assert.equal(afterFire.nextRunAt, "2026-04-05T16:30:00.000Z");
+
+          // Override task with a weekend cron schedule in America/New_York (`30 9 * * FRI-SUN`).
+          // Current clock is 2026-04-04T15:31Z (Saturday 11:31 EDT) -> next match is Sunday 2026-04-05 09:30 EDT = 13:30Z!
+          const updatedMeta = yield* ScheduledTaskService.setTaskScheduleMetadata({
+            taskId: task.id,
+            timeZone: "America/New_York",
+            cronExpression: "30 9 * * FRI-SUN",
+          });
+          assert.equal(updatedMeta.timeZone, "America/New_York");
+          assert.equal(updatedMeta.cronExpression, "30 9 * * FRI-SUN");
+          assert.equal(updatedMeta.nextRunAt, "2026-04-05T13:30:00.000Z");
+
+          const listedAfterMeta = (yield* service.list()).tasks[0]!;
+          assert.equal(listedAfterMeta.nextRunAt, "2026-04-05T13:30:00.000Z");
+        }),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("applies deterministic full-jitter backoff to transient dispatch retries", () =>
+  Effect.gen(function* () {
+    assert.equal(
+      ScheduledTaskService.computeScheduledDispatchRetryDelayMs(1, {
+        maxAttempts: 3,
+        baseDelayMs: 1_000,
+        maxDelayMs: 10_000,
+        jitterRandom: () => 0.5,
+      }),
+      500,
+    );
+    assert.equal(
+      ScheduledTaskService.computeScheduledDispatchRetryDelayMs(2, {
+        maxAttempts: 3,
+        baseDelayMs: 1_000,
+        maxDelayMs: 10_000,
+        jitterRandom: () => 0.25,
+      }),
+      500,
+    );
+    assert.equal(
+      ScheduledTaskService.computeScheduledDispatchRetryDelayMs(4, {
+        maxAttempts: 5,
+        baseDelayMs: 1_000,
+        maxDelayMs: 5_000,
+        jitterRandom: () => 1,
+      }),
+      5_000,
+    );
+  }),
 );

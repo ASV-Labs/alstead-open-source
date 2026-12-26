@@ -1,4 +1,4 @@
-import { Pressable, ScrollView } from "react-native";
+import { Pressable, View } from "react-native";
 import { SymbolView } from "../../components/AppSymbol";
 import { ListFilterMenu } from "../workspace/ListFilterMenu";
 import type { HomeHeaderProps } from "./HomeHeader.types";
@@ -27,13 +27,11 @@ export function ThreadListFilters(
     (project) => project.key === props.selectedProjectKey,
   );
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 2, paddingBottom: 10, gap: 8 }}
-    >
+    <View className="flex-row items-center gap-1.5 px-4 pb-2.5 pt-0.5">
       <ListFilterMenu
-        label={props.needsAttentionOnly ? NEEDS_ATTENTION_FILTER_TITLE : "All threads"}
+        icon
+        compact
+        label={props.needsAttentionOnly ? NEEDS_ATTENTION_FILTER_TITLE : "All"}
         accessibilityLabel="Filter threads by attention"
         active={props.needsAttentionOnly}
         actions={[
@@ -52,7 +50,8 @@ export function ThreadListFilters(
         onSelect={(id) => props.onNeedsAttentionChange(id === "needsAttention")}
       />
       <ListFilterMenu
-        label={selectedEnvironment?.label ?? "All computers"}
+        compact
+        label={selectedEnvironment?.label ?? "Systems"}
         accessibilityLabel="Filter threads by computer"
         active={selectedEnvironment !== undefined}
         actions={[
@@ -76,12 +75,16 @@ export function ThreadListFilters(
             const environment = props.environments.find(
               (candidate) => JSON.stringify(candidate.environmentId) === id,
             );
-            if (environment) props.onEnvironmentChange(environment.environmentId);
+            if (environment) {
+              props.onEnvironmentChange(environment.environmentId);
+              props.onProjectChange(null);
+            }
           }
         }}
       />
       <ListFilterMenu
-        label={selectedProject?.label ?? "All projects"}
+        compact
+        label={selectedProject?.label ?? "Projects"}
         accessibilityLabel="Filter threads by project"
         active={selectedProject !== undefined}
         actions={[
@@ -112,7 +115,7 @@ export function ThreadListFilters(
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Reset thread filters"
-          className="h-8 w-8 items-center justify-center"
+          className="h-8 w-8 shrink-0 items-center justify-center"
           onPress={() => {
             props.onEnvironmentChange(null);
             props.onProjectChange(null);
@@ -122,6 +125,6 @@ export function ThreadListFilters(
           <SymbolView name="xmark.circle.fill" size={18} tintColorClassName="accent-icon-muted" />
         </Pressable>
       ) : null}
-    </ScrollView>
+    </View>
   );
 }

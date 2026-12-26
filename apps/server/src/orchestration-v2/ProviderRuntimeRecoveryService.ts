@@ -1,5 +1,5 @@
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { runRanAfter } from "@alstead/shared/orchestrationV2ThreadError";
+import { resolveProjectSettings } from "@alstead/shared/projectSettings";
 import {
   CommandId,
   type OrchestrationV2DomainEvent,
@@ -8,7 +8,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -18,14 +18,14 @@ import * as Schema from "effect/Schema";
 
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { restartContinuationRun } from "./RestartContinuation.ts";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
-} from "@t3tools/provider-core/server/subagentProjection";
+} from "@alstead/provider-core/server/subagentProjection";
 import {
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
@@ -70,7 +70,7 @@ export class ProviderRuntimeRecoveryService extends Context.Service<
     readonly prepareForShutdown: Effect.Effect<void, ProviderRuntimeRecoveryError>;
     readonly recover: Effect.Effect<ProviderRuntimeRecoverySummary, ProviderRuntimeRecoveryError>;
   }
->()("t3/orchestration-v2/ProviderRuntimeRecoveryService") {}
+>()("@alstead/server/orchestration-v2/ProviderRuntimeRecoveryService") {}
 
 function nonterminalRuns(projection: ProjectionStore.ProjectionRuntimeRecoveryState) {
   return projection.runs.filter((run) => {
@@ -176,6 +176,70 @@ function latestStartedRun(
         ? run
         : latest,
     undefined,
+  );
+}
+
+/**
+ * Whether a queued run belongs to an autonomous server workflow (agent board,
+ * scheduled task, or server/system-owned thread) rather than a manual user queue.
+ * When `continueThreadsAfterServerUpdate` is enabled, autonomous queued runs are
+ * kept unheld across restarts so unattended pipelines do not stall permanently.
+ *
+ * Explicit human user messages (e.g. a user follow-up queued inside an Agent Chat
+ * thread) ALWAYS take strict precedence over thread provenance and remain held.
+ */
+export function isAutonomousQueuedRun(
+  projection: Pick<ProjectionStore.ProjectionRuntimeRecoveryState, "thread" | "messages">,
+  run: OrchestrationV2ThreadProjection["runs"][number],
+): boolean {
+  const message = (projection.messages ?? []).find(
+    (candidate) => candidate.id === run.userMessageId,
+  );
+  if (message !== undefined) {
+    if (message.scheduledTaskId !== undefined) return true;
+    if (message.creationSource === "server" || message.createdBy === "system") return true;
+    // Human/interactive message explicitly overrides server-created thread provenance.
+    return false;
+  }
+  if (
+    typeof run.userMessageId === "string" &&
+    (run.userMessageId.startsWith("agent-board-") ||
+      run.userMessageId.startsWith("scheduled-task-"))
+  ) {
+    return true;
+  }
+  return projection.thread.createdBy === "system" || projection.thread.creationSource === "server";
+}
+
+/**
+ * True when the thread currently has an unresolved human approval, user-input,
+ * or secret request on a prior run, so autonomous queued runs MUST NOT leapfrog
+ * over the blocked human gate.
+ */
+function hasPendingHumanApprovalGate(
+  projection: Pick<ProjectionStore.ProjectionRuntimeRecoveryState, "runtimeRequests" | "turnItems">,
+): boolean {
+  const hasWaitingRuntimeRequest = (projection.runtimeRequests ?? []).some(
+    (request) =>
+      request.kind !== "dynamic_tool_call" &&
+      request.kind !== "auth_refresh" &&
+      request.status === "pending",
+  );
+  if (hasWaitingRuntimeRequest) return true;
+  return (projection.turnItems ?? []).some(
+    (item) => item.type === "secret_request" && item.secretStatus === "pending",
+  );
+}
+
+function isThreadEligibleForAutonomousQueueResume(
+  thread: ProjectionStore.ProjectionRuntimeRecoveryState["thread"],
+  now: DateTime.Utc,
+): boolean {
+  return (
+    thread.archivedAt == null &&
+    thread.deletedAt == null &&
+    thread.settledOverride !== "settled" &&
+    (thread.snoozedUntil == null || !DateTime.isGreaterThan(thread.snoozedUntil, now))
   );
 }
 
@@ -285,9 +349,19 @@ export const make = Effect.gen(function* () {
         }
       };
       // Queued runs have not started provider work. Preserve their execution
-      // identities and order, but require explicit consent before draining them.
+      // identities and order; hold interactive user queues (and any queue behind
+      // a pending human approval/secret gate) behind explicit consent, while
+      // letting autonomous board/scheduled runs continue when enabled.
+      const blockedByHumanGate = hasPendingHumanApprovalGate(projection);
+      let autonomousQueuedResumeRun: OrchestrationV2ThreadProjection["runs"][number] | undefined;
       for (const run of projection.runs) {
         if (run.status !== "queued" || run.queueHeld === true) continue;
+        if (continueAfterRestart && !blockedByHumanGate && isAutonomousQueuedRun(projection, run)) {
+          if (autonomousQueuedResumeRun === undefined) {
+            autonomousQueuedResumeRun = run;
+          }
+          continue;
+        }
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
@@ -563,13 +637,22 @@ export const make = Effect.gen(function* () {
         continueAfterRestart && trigger === "startup"
           ? restartContinuationRun(projection, now)
           : undefined;
-      const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = continuationRun
+      const autonomousQueueContinuation =
+        continuationRun === undefined &&
+        continueAfterRestart &&
+        trigger === "startup" &&
+        autonomousQueuedResumeRun !== undefined &&
+        isThreadEligibleForAutonomousQueueResume(projection.thread, now)
+          ? autonomousQueuedResumeRun
+          : undefined;
+      const continuationSourceRun = continuationRun ?? autonomousQueueContinuation;
+      const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = continuationSourceRun
         ? [
             {
-              id: `effect:restart-continuation:${continuationRun.id}`,
+              id: `effect:restart-continuation:${continuationSourceRun.id}`,
               commandId,
               threadId: projection.thread.id,
-              request: { type: "provider-runtime.continue", sourceRunId: continuationRun.id },
+              request: { type: "provider-runtime.continue", sourceRunId: continuationSourceRun.id },
             },
           ]
         : [];
@@ -577,7 +660,7 @@ export const make = Effect.gen(function* () {
         (candidate) => candidate.status !== "stopped" && candidate.status !== "error",
       ).length;
       let retiredEffects: number;
-      if (events.length === 0) {
+      if (events.length === 0 && effects.length === 0) {
         const retiredEffectIds = yield* outbox
           .cancelUnsettled({
             threadId: projection.thread.id,

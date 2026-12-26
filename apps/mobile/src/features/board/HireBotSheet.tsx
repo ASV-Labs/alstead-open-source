@@ -6,7 +6,7 @@ import {
   FEATURED_TEMPLATE_KEYS,
   templateInstructions,
   type AgentTemplate,
-} from "@t3tools/client-runtime/agent-templates";
+} from "@alstead/client-runtime/agent-templates";
 import {
   ProviderInstanceId,
   type Agent,
@@ -15,7 +15,7 @@ import {
   type AgentPermissionMode,
   type EnvironmentId,
   type ProjectId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Haptics from "expo-haptics";
 import { useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, Switch, View } from "react-native";
@@ -27,7 +27,7 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/App
 import { cn } from "../../lib/cn";
 import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
 import { useEnvironmentServerConfig } from "../../state/entities";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentProject } from "@alstead/client-runtime/state/shell";
 import { AgentFace } from "./AgentFace";
 import { BOARD_PERMISSION_MODE_DESCRIPTIONS, BOARD_PERMISSION_MODE_LABELS } from "./boardLogic";
 
@@ -51,6 +51,7 @@ export function HireBotSheet(props: {
   readonly projects: ReadonlyArray<EnvironmentProject>;
   readonly editingAgent?: Agent | null;
   readonly initialTemplateKey?: string | null;
+  readonly initialShowAllTemplates?: boolean;
   readonly onMutate: (input: AgentBoardMutation) => Promise<boolean>;
   readonly onClose: () => void;
 }) {
@@ -62,7 +63,7 @@ export function HireBotSheet(props: {
     : (AGENT_TEMPLATES.find((t) => t.key === props.initialTemplateKey) ?? null);
 
   const [step, setStep] = useState<number>(editing || initialTemplate ? 1 : 0);
-  const [showAllTemplates, setShowAllTemplates] = useState(false);
+  const [showAllTemplates, setShowAllTemplates] = useState(Boolean(props.initialShowAllTemplates));
   const [template, setTemplate] = useState<AgentTemplate>(initialTemplate ?? BLANK_TEMPLATE);
   const [name, setName] = useState(editing?.name ?? initialTemplate?.name ?? "");
   const [job, setJob] = useState(editing?.job ?? initialTemplate?.role ?? "");
@@ -235,13 +236,14 @@ export function HireBotSheet(props: {
       onClose={props.onClose}
     >
       <ScrollView
+        nestedScrollEnabled
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{
           paddingHorizontal: 20,
           paddingTop: 12,
-          paddingBottom: Math.max(insets.bottom, 24) + 32,
+          paddingBottom: Math.max(insets.bottom, 24) + 96,
           gap: 16,
         }}
       >
@@ -309,7 +311,7 @@ export function HireBotSheet(props: {
                         <View className="flex-row items-center justify-between gap-2">
                           <Text
                             className="flex-1 text-sm font-t3-bold text-foreground"
-                            numberOfLines={1}
+                            numberOfLines={2}
                           >
                             {item.name} · {item.role}
                           </Text>

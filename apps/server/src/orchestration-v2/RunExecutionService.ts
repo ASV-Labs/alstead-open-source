@@ -1,5 +1,5 @@
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { resolveProjectSettings } from "@alstead/shared/projectSettings";
 import {
   isOrchestrationV2WorkActive,
   CommandId,
@@ -23,10 +23,11 @@ import {
   type RunAttemptId,
   type ThreadId,
   type TurnItemId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -40,14 +41,14 @@ import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import type { ProjectionStoreV2Error } from "./ProjectionStore.ts";
 import {
   makeProviderFailure,
   makeProviderFailureTurnItem,
-} from "@t3tools/provider-core/server/failure";
+} from "@alstead/provider-core/server/failure";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 
 export interface ProviderEventRoutingState {
@@ -519,6 +520,14 @@ export type RunExecutionServiceV2Error = typeof RunExecutionServiceV2Error.Type;
 /**
  * SERVICE DEFINITION
  */
+/** Default stream inactivity guard (15m): settles permanently silent provider streams without affecting slow tool turns. */
+export const DEFAULT_RUN_STREAM_INACTIVITY_TIMEOUT_MS = 15 * 60_000;
+
+export class RunStreamInactivityTimeoutMs extends Context.Reference<number | null>(
+  "@alstead/server/orchestration-v2/RunExecutionService/RunStreamInactivityTimeoutMs",
+  { defaultValue: () => DEFAULT_RUN_STREAM_INACTIVITY_TIMEOUT_MS },
+) {}
+
 export interface RunExecutionServiceV2StartRootRunInput {
   readonly commandId: CommandId;
   readonly appThread: OrchestrationV2AppThread;
@@ -541,6 +550,8 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly shouldStartProviderTurn?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
+  /** Optional per-run stream inactivity watchdog override in ms (`null` disables). */
+  readonly streamInactivityTimeoutMs?: number | null;
   readonly message: ProviderAdapter.ProviderAdapterV2TurnMessage;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
@@ -555,7 +566,7 @@ export interface RunExecutionServiceV2Shape {
 export class RunExecutionServiceV2 extends Context.Service<
   RunExecutionServiceV2,
   RunExecutionServiceV2Shape
->()("t3/orchestration-v2/RunExecutionService/RunExecutionServiceV2") {}
+>()("@alstead/server/orchestration-v2/RunExecutionService/RunExecutionServiceV2") {}
 
 /**
  * IMPLEMENTATIONS
@@ -579,6 +590,7 @@ export const layer: Layer.Layer<
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
+    const defaultStreamInactivityTimeoutMs = yield* RunStreamInactivityTimeoutMs;
 
     const writeFinalRunEvents = (input: {
       readonly run: OrchestrationV2Run;
@@ -809,6 +821,15 @@ export const layer: Layer.Layer<
             expectedStatus: input.writeIfRunCurrent.expectedStatus,
             events: finalization.events,
             effects: finalization.effects,
+            // A failed attempt can leave a steer waiting forever ahead of its checkpoint.
+            ...(finalizedRun.status === "failed"
+              ? {
+                  cancelUnsettledEffects: {
+                    effectTypes: ["provider-turn.steer"],
+                    reason: `Run ${input.run.id} failed during steer delivery.`,
+                  },
+                }
+              : {}),
           });
           if (!result.committed) {
             return;
@@ -837,6 +858,7 @@ export const layer: Layer.Layer<
           const makeFailedTerminalEvent = (
             failure: OrchestrationV2ProviderFailure,
             failureItemOrdinal: number,
+            threadDisposition: ProviderTerminalEvent["threadDisposition"] = "reusable",
           ): ProviderTerminalEvent => ({
             type: "turn.terminal",
             driver: input.providerThread.driver,
@@ -851,7 +873,7 @@ export const layer: Layer.Layer<
             failureItemOrdinal,
             status: "failed",
             failure,
-            threadDisposition: "reusable",
+            threadDisposition,
           });
           const responseStreamingMode = yield* Effect.gen(function* () {
             const responseStreamingMode = yield* serverSettings.getSettings.pipe(
@@ -1224,17 +1246,58 @@ export const layer: Layer.Layer<
             return true;
           });
           const filterAssistantEvent = makeAssistantStreamingFilter(responseStreamingMode);
-          const providerEventFiber = yield* eventSubscription.events.pipe(
+          const rawInactivityTimeoutMs =
+            input.streamInactivityTimeoutMs !== undefined
+              ? input.streamInactivityTimeoutMs
+              : defaultStreamInactivityTimeoutMs;
+          const effectiveInactivityTimeoutMs =
+            rawInactivityTimeoutMs !== null &&
+            Number.isFinite(rawInactivityTimeoutMs) &&
+            rawInactivityTimeoutMs > 0
+              ? Math.floor(rawInactivityTimeoutMs)
+              : null;
+          const lastActivityAtMs = yield* Ref.make(DateTime.toEpochMillis(yield* DateTime.now));
+          const pendingUserRequests = yield* Ref.make<ReadonlySet<string>>(new Set());
+          const streamDrain = eventSubscription.events.pipe(
             Stream.filterEffect((event) =>
               Ref.modify(eventRouting, (state) => routeProviderEvent(event, routeIdentity, state)),
             ),
             Stream.tap((event) =>
               Effect.gen(function* () {
+                const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+                yield* Ref.set(lastActivityAtMs, nowMs);
+                if (
+                  event.type === "runtime_request.updated" &&
+                  event.runtimeRequest.kind !== "dynamic_tool_call" &&
+                  event.runtimeRequest.kind !== "auth_refresh"
+                ) {
+                  yield* Ref.update(pendingUserRequests, (current) => {
+                    const next = new Set(current);
+                    if (event.runtimeRequest.status === "pending") {
+                      next.add(event.runtimeRequest.id);
+                    } else {
+                      next.delete(event.runtimeRequest.id);
+                    }
+                    return next;
+                  });
+                }
+                if (
+                  event.type === "turn_item.updated" &&
+                  event.turnItem.type === "secret_request"
+                ) {
+                  const secretKey = `secret_request:${event.turnItem.id}`;
+                  yield* Ref.update(pendingUserRequests, (current) => {
+                    const next = new Set(current);
+                    if (!isSettledTurnItemStatus(event.turnItem.status)) {
+                      next.add(secretKey);
+                    } else {
+                      next.delete(secretKey);
+                    }
+                    return next;
+                  });
+                }
                 let storedEventCount = 0;
-                const deliveredEvent = filterAssistantEvent(
-                  event,
-                  DateTime.toEpochMillis(yield* DateTime.now),
-                );
+                const deliveredEvent = filterAssistantEvent(event, nowMs);
                 if (deliveredEvent) {
                   // Root provider_thread.updated always uses an ownership gate:
                   // pre-terminal writeIfRunCurrent (attempt still running), or
@@ -1306,9 +1369,182 @@ export const layer: Layer.Layer<
             ),
             Stream.takeUntilEffect(() => shouldStopProviderEventIngestion),
             Stream.runDrain,
+            Effect.as("drained" as const),
+          );
+          const stallWatchdog =
+            effectiveInactivityTimeoutMs === null
+              ? null
+              : Effect.gen(function* () {
+                  while (true) {
+                    const lastAt = yield* Ref.get(lastActivityAtMs);
+                    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+                    const remainingMs = lastAt + effectiveInactivityTimeoutMs - nowMs;
+                    if (remainingMs > 0) {
+                      yield* Effect.sleep(Duration.millis(remainingMs));
+                      continue;
+                    }
+                    if ((yield* Ref.get(pendingUserRequests)).size > 0) {
+                      // Do not falsely stall-kill while waiting for human approval or input.
+                      yield* Ref.set(lastActivityAtMs, nowMs);
+                      yield* Effect.sleep(Duration.millis(effectiveInactivityTimeoutMs));
+                      continue;
+                    }
+                    return "stalled" as const;
+                  }
+                });
+          const providerEventFiber = yield* (
+            stallWatchdog === null ? streamDrain : Effect.raceFirst(streamDrain, stallWatchdog)
+          ).pipe(
             Effect.mapError((cause) => new RunExecutionIngestError({ runId: input.run.id, cause })),
-            Effect.flatMap(() =>
+            Effect.flatMap((outcome) =>
               Effect.gen(function* () {
+                if (outcome === "stalled") {
+                  const providerThread = yield* Ref.get(latestProviderThread);
+                  const openSubagents = yield* Ref.get(openRunOwnedSubagents);
+                  const currentRouting = yield* Ref.get(eventRouting);
+                  const turnIdToInterrupt =
+                    currentRouting.rootProviderTurnId ?? input.attempt.providerTurnId;
+                  const interruptWedgedSession =
+                    turnIdToInterrupt !== null && typeof input.session.interruptTurn === "function"
+                      ? input.session
+                          .interruptTurn({
+                            providerThread,
+                            providerTurnId: turnIdToInterrupt,
+                            requestRuntimeRestart: true,
+                          })
+                          .pipe(
+                            Effect.timeoutOption(Duration.seconds(5)),
+                            Effect.catchCause(() => Effect.void),
+                          )
+                      : Effect.void;
+
+                  if (yield* Ref.get(rootRunFinalized)) {
+                    yield* Effect.logWarning(
+                      "orchestration V2 post-terminal background stream stalled; terminalizing open background work",
+                      {
+                        runId: input.run.id,
+                        inactivityTimeoutMs: effectiveInactivityTimeoutMs,
+                      },
+                    );
+                    const completedAt = yield* DateTime.now;
+                    const allocateEventId = () =>
+                      idAllocator.allocate.event({ threadId: input.run.threadId });
+                    const hasOpenSubagentProjection =
+                      openSubagents.subagents.size > 0 ||
+                      openSubagents.turnItems.size > 0 ||
+                      openSubagents.childTurnItems.size > 0 ||
+                      openSubagents.nodes.size > 0;
+                    const cascadedEvents = hasOpenSubagentProjection
+                      ? yield* cascadeTerminalizeRunOwnedSubagents({
+                          run: input.run,
+                          open: openSubagents,
+                          status: "failed",
+                          completedAt,
+                          allocateEventId,
+                        })
+                      : [];
+                    if (cascadedEvents.length > 0) {
+                      yield* eventSink
+                        .writeWithEffects({
+                          effects: [],
+                          events: cascadedEvents,
+                        })
+                        .pipe(Effect.catchCause(() => Effect.void));
+                      yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
+                    }
+                    // Ownership-gate both `provider-thread.updated(status: "error")` AND
+                    // `session.interruptTurn(..., requestRuntimeRestart: true)` so a post-terminal
+                    // stall in Run 1 can NEVER kill or poison a live Run 2 on the same thread/session!
+                    if (!(yield* Ref.get(providerThreadOwnerLost))) {
+                      const brokenThreadEvent: OrchestrationV2DomainEvent = {
+                        id: yield* allocateEventId(),
+                        type: "provider-thread.updated",
+                        threadId: input.run.threadId,
+                        providerInstanceId: input.run.providerInstanceId,
+                        occurredAt: completedAt,
+                        payload: {
+                          ...providerThread,
+                          status: "error",
+                          pendingBackgroundTasks: [],
+                          updatedAt: completedAt,
+                        },
+                      };
+                      const ownerWrite = yield* eventSink
+                        .writeIfProviderThreadOwner({
+                          providerThreadId: input.providerThread.id,
+                          runId: input.run.id,
+                          activeAttemptId: input.attempt.id,
+                          expectedLastRunOrdinal: input.run.ordinal,
+                          events: [brokenThreadEvent],
+                        })
+                        .pipe(
+                          Effect.catchCause(() =>
+                            Effect.succeed({ committed: false, storedEvents: [] as const }),
+                          ),
+                        );
+                      if (ownerWrite.committed) {
+                        yield* interruptWedgedSession;
+                      } else {
+                        yield* Ref.set(providerThreadOwnerLost, true);
+                      }
+                    }
+                    return;
+                  }
+
+                  // Pre-terminal stall: verify this run attempt is still current before
+                  // interrupting the session or writing terminal failure events.
+                  const canFinalize =
+                    input.shouldFinalizeRun === undefined
+                      ? true
+                      : yield* input
+                          .shouldFinalizeRun()
+                          .pipe(Effect.catchCause(() => Effect.succeed(false)));
+                  if (!canFinalize) {
+                    return;
+                  }
+                  yield* interruptWedgedSession;
+                  yield* Effect.logWarning(
+                    "orchestration V2 provider event stream stalled with no activity",
+                    {
+                      runId: input.run.id,
+                      inactivityTimeoutMs: effectiveInactivityTimeoutMs,
+                    },
+                  );
+                  const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
+                  yield* writeFinalRunEvents({
+                    run: input.run,
+                    rootNode: input.rootNode,
+                    checkpointScope: input.checkpointScope,
+                    providerThread,
+                    attempt: input.attempt,
+                    ...(input.shouldFinalizeRun === undefined
+                      ? {}
+                      : { shouldFinalizeRun: input.shouldFinalizeRun }),
+                    writeIfRunCurrent: {
+                      activeAttemptId: input.attempt.id,
+                      expectedStatus: "running",
+                    },
+                    openRunOwnedSubagents: openSubagents,
+                    terminal: makeFailedTerminalEvent(
+                      makeProviderFailure({
+                        message: `Provider stream stalled after ${effectiveInactivityTimeoutMs}ms with no activity.`,
+                        class: "transport_error",
+                        code: "stream_inactivity_timeout",
+                      }),
+                      latestItemOrdinal + 1,
+                      "broken",
+                    ),
+                    failureItemPersisted: false,
+                    refreshAfterTurn,
+                  }).pipe(
+                    Effect.mapError(
+                      (cause) => new RunExecutionIngestError({ runId: input.run.id, cause }),
+                    ),
+                  );
+                  yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
+                  yield* Ref.set(rootRunFinalized, true);
+                  return;
+                }
                 const terminal = yield* Ref.get(terminalEvent);
                 if (terminal === null) {
                   return;

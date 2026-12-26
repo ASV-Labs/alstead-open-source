@@ -3,7 +3,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -210,6 +210,38 @@ describe("resolveOnboardingProviderLoginCommand", () => {
     ).toBe("& 'C:\\Program Files\\Codex & Tools\\codex.exe' login");
   });
 
+  it.each([
+    ["\u2018", "& 'C:\\a\u2018\u2018; calc.exe; \u2018\u2018b' auth login"],
+    ["\u2019", "& 'C:\\a\u2019\u2019; calc.exe; \u2019\u2019b' auth login"],
+    ["\u201A", "& 'C:\\a\u201A\u201A; calc.exe; \u201A\u201Ab' auth login"],
+    ["\u201B", "& 'C:\\a\u201B\u201B; calc.exe; \u201B\u201Bb' auth login"],
+    ["'", "& 'C:\\a''; calc.exe; ''b' auth login"],
+  ])("escapes PowerShell single-quote delimiter %j in binaryPath", (quote, expected) => {
+    const provider: ServerProvider = {
+      ...readyCodex,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      instanceId: ProviderInstanceId.make("claude"),
+    };
+
+    expect(
+      resolveOnboardingProviderLoginCommand(
+        provider,
+        {
+          ...DEFAULT_SERVER_SETTINGS,
+          providerInstances: {
+            [ProviderInstanceId.make("claude")]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              config: {
+                binaryPath: `C:\\a${quote}; calc.exe; ${quote}b`,
+              },
+            },
+          },
+        },
+        "windows",
+      ),
+    ).toBe(expected);
+  });
+
   it("quotes a Claude path with shell metacharacters on POSIX", () => {
     const provider: ServerProvider = {
       ...readyCodex,
@@ -300,6 +332,31 @@ describe("resolveOnboardingProviderLoginCommand", () => {
         "windows",
       ),
     ).toBe("C:\\Tools\\codex.exe login");
+  });
+
+  it.each([
+    ["/opt/codex\necho pwned", "linux"],
+    ["/opt/codex\recho pwned", "darwin"],
+    ["/opt/codex\0echo pwned", "linux"],
+    ["C:\\Tools\\codex.exe\r\ncalc.exe", "windows"],
+  ] as const)("rejects control characters in binaryPath %j on %s", (binaryPath, platform) => {
+    expect(
+      resolveOnboardingProviderLoginCommand(
+        readyCodex,
+        {
+          ...DEFAULT_SERVER_SETTINGS,
+          providerInstances: {
+            [ProviderInstanceId.make("codex")]: {
+              driver: ProviderDriverKind.make("codex"),
+              config: {
+                binaryPath,
+              },
+            },
+          },
+        },
+        platform,
+      ),
+    ).toBe("codex login");
   });
 
   it("uses the default command when an old server reports an unknown shell", () => {

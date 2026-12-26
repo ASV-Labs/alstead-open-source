@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -12,8 +16,8 @@ import {
   type DesktopSnapShotEvent,
   type DesktopWindowBackground,
   DEFAULT_CLIENT_SETTINGS,
-} from "@t3tools/contracts";
-import { ALSTEAD_CHROME_HEX } from "@t3tools/shared/themePalettes";
+} from "@alstead/contracts";
+import { ALSTEAD_CHROME_HEX } from "@alstead/shared/themePalettes";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -23,6 +27,7 @@ import { getDesktopUrl } from "../electron/ElectronProtocol.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import * as DesktopIpc from "../ipc/DesktopIpc.ts";
 import {
   MENU_ACTION_CHANNEL,
   QUIT_SHORTCUT_CHANNEL,
@@ -152,7 +157,7 @@ export class DesktopWindow extends Context.Service<
     readonly runMainContentsCommand: (command: MainWindowContentsCommand) => Effect.Effect<void>;
     readonly syncAppearance: Effect.Effect<void>;
   }
->()("@t3tools/desktop/window/DesktopWindow") {}
+>()("@alstead/desktop/window/DesktopWindow") {}
 
 const { logInfo: logWindowInfo, logWarning: logWindowWarning } =
   makeComponentLogger("desktop-window");
@@ -242,6 +247,63 @@ export function buildConnectingSplashDataUrl(background: string): string {
   const track = dark ? "rgba(248,250,252,0.18)" : "rgba(31,41,55,0.18)";
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>html,body{margin:0;height:100%}body{background:${background};color:${label};font-family:system-ui,-apple-system,'Segoe UI',sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;-webkit-user-select:none;user-select:none;-webkit-app-region:drag}.spinner{width:26px;height:26px;border:3px solid ${track};border-top-color:${accent};border-radius:50%;animation:spin .8s linear infinite}.label{font-size:13px}@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><div class="spinner"></div><div class="label">Connecting to WSL…</div></body></html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
+
+const ALLOWED_WEBVIEW_SRC_PROTOCOLS = new Set(["http:", "https:"]);
+
+/**
+ * Validates the initial `src` attribute on an attaching `<webview>`.
+ * Only empty, `about:blank`, `http:`, and `https:` URLs are permitted; dangerous
+ * schemes (`file:`, `haven:`, `alstead:`, `javascript:`, `data:`, etc.) are rejected.
+ */
+export function isAllowedWebviewSrc(src: unknown): boolean {
+  if (src === undefined || src === null) return true;
+  if (typeof src !== "string") return false;
+  const trimmed = src.trim();
+  if (trimmed === "" || trimmed === "about:blank") return true;
+  try {
+    const parsed = new URL(trimmed);
+    return ALLOWED_WEBVIEW_SRC_PROTOCOLS.has(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Strictly allowlists `<webview>` preload scripts: only the exact expected
+ * `preview-pick-preload.cjs` path is permitted; any other preload (including the
+ * privileged main-window preload or arbitrary paths) is stripped.
+ */
+export function resolveAllowedWebviewPreload(
+  candidate: unknown,
+  expectedPreloadPaths: ReadonlyArray<string>,
+  platform: NodeJS.Platform = "linux",
+): string | undefined {
+  if (typeof candidate !== "string") return undefined;
+  const trimmed = candidate.trim();
+  if (trimmed.length === 0 || trimmed.includes("\0")) return undefined;
+
+  let resolvedCandidate: string;
+  if (/^file:/i.test(trimmed)) {
+    try {
+      resolvedCandidate = NodePath.resolve(NodeURL.fileURLToPath(trimmed));
+    } catch {
+      return undefined;
+    }
+  } else {
+    resolvedCandidate = NodePath.resolve(trimmed);
+  }
+
+  const normalize = (value: string) =>
+    platform === "win32" ? NodePath.resolve(value).toLowerCase() : NodePath.resolve(value);
+  const comparableCandidate = normalize(resolvedCandidate);
+  for (const expected of expectedPreloadPaths) {
+    if (expected.trim().length === 0) continue;
+    if (comparableCandidate === normalize(expected)) {
+      return NodePath.resolve(expected);
+    }
+  }
+  return undefined;
 }
 
 export function isSameOriginRendererNavigation(input: {
@@ -559,19 +621,44 @@ export const make = Effect.gen(function* () {
     );
     flushMainWindowBounds = flushBoundsPersist;
 
+    const unregisterMainWebContents = DesktopIpc.registerTrustedMainWebContentsId(
+      window.webContents.id,
+    );
+    window.on("closed", unregisterMainWebContents);
+    window.webContents.once("destroyed", unregisterMainWebContents);
+
     yield* previewManager.setMainWindow(window);
+    const expectedWebviewPreloadPaths = [
+      NodePath.resolve(environment.dirname, "preview-pick-preload.cjs"),
+      ...(environment.preloadPath
+        ? [NodePath.resolve(NodePath.dirname(environment.preloadPath), "preview-pick-preload.cjs")]
+        : []),
+    ];
     window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
       if (
         typeof params.partition !== "string" ||
-        !previewManager.isBrowserPartition(params.partition)
+        !previewManager.isBrowserPartition(params.partition) ||
+        !isAllowedWebviewSrc(params.src)
       ) {
         event.preventDefault();
         return;
+      }
+      const allowedPreload = resolveAllowedWebviewPreload(
+        webPreferences.preload ?? params.preload,
+        expectedWebviewPreloadPaths,
+        environment.platform,
+      );
+      if (allowedPreload !== undefined) {
+        webPreferences.preload = allowedPreload;
+      } else {
+        delete webPreferences.preload;
       }
       webPreferences.sandbox = true;
       webPreferences.nodeIntegration = false;
       webPreferences.nodeIntegrationInSubFrames = false;
       webPreferences.contextIsolation = true;
+      webPreferences.webSecurity = true;
+      webPreferences.allowRunningInsecureContent = false;
       webPreferences.disableHtmlFullscreenWindowResize = true;
       if (previewPasskeys.bridgeEnabled) {
         webPreferences.additionalArguments = [

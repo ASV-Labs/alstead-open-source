@@ -5,7 +5,7 @@ import type {
   EnvironmentId,
   ProjectId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -243,6 +243,7 @@ export function BotDetailModalSheet(props: {
   return (
     <AppSheet title={props.agent.name} onClose={props.onClose}>
       <ScrollView
+        nestedScrollEnabled
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{

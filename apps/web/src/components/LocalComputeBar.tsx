@@ -19,9 +19,9 @@ import {
   type TaskRoutingPolicyPatch,
   type UnloadLocalModelInput,
   type UnloadLocalModelResult,
-} from "@t3tools/contracts";
-import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
-import { lexicalStakes } from "@t3tools/shared/stakesGuard";
+} from "@alstead/contracts";
+import { createEnvironmentRpcCommand } from "@alstead/client-runtime/state/runtime";
+import { lexicalStakes } from "@alstead/shared/stakesGuard";
 import { useAtomValue } from "@effect/atom-react";
 import {
   ChevronDownIcon,

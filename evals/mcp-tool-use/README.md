@@ -73,7 +73,7 @@ Only when you pass them: `--model claude-*` runs Claude Code's template against 
 - No browser or devices: a lean session holds neither capability, so Codex's text leaves the browser and device blocks out, as it does when agent access is off.
 - The orchestration text without its visuals section (`LEAN_ORCHESTRATION_INSTRUCTIONS`), since lean has no HTML render tools.
 
-The eval reads `isMcpToolInProfile` and `LEAN_ORCHESTRATION_INSTRUCTIONS` from `@t3tools/provider-core/server/mcpToolProfile` (`tool-profile.ts`). Cases whose prior turns call a tool the profile leaves out are skipped. Change the lean list, and the OpenCode template needs recapturing (see [Templates](#templates)), since OpenCode's catalog depends on the tool list.
+The eval reads `isMcpToolInProfile` and `LEAN_ORCHESTRATION_INSTRUCTIONS` from `@alstead/provider-core/server/mcpToolProfile` (`tool-profile.ts`). Cases whose prior turns call a tool the profile leaves out are skipped. Change the lean list, and the OpenCode template needs recapturing (see [Templates](#templates)), since OpenCode's catalog depends on the tool list.
 
 The first request for `review-round-uses-thread-send`, from `--dry-run` (request JSON, tokens estimated at 4 characters each; a run's `report.json` has the server's own count):
 

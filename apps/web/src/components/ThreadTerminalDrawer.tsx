@@ -2,14 +2,14 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import {
   INITIAL_TERMINAL_OUTPUT_CURSOR,
   readTerminalOutputUpdate,
   type TerminalOutputCursor,
   type TerminalOutputUpdate,
   type TerminalSessionState,
-} from "@t3tools/client-runtime/state/terminal";
+} from "@alstead/client-runtime/state/terminal";
 import {
   Plus,
   Square,
@@ -27,10 +27,11 @@ import {
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
   type ThreadId,
-} from "@t3tools/contracts";
-import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
+} from "@alstead/contracts";
+import { getTerminalLabel } from "@alstead/shared/terminalLabels";
 import * as Schema from "effect/Schema";
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type SetStateAction,
@@ -52,7 +53,7 @@ import {
   readTextFromClipboard,
   writeTextToClipboard,
 } from "~/hooks/useCopyToClipboard";
-import { isMacPlatform } from "@t3tools/shared/keybindings";
+import { isMacPlatform } from "@alstead/shared/keybindings";
 import { cn } from "~/lib/utils";
 import { type TerminalContextSelection } from "~/lib/terminalContext";
 import {
@@ -63,11 +64,11 @@ import {
 import {
   GhosttyTerminalSurface,
   type GhosttyTerminalSurfaceOptions,
+  type TerminalHoveredLink,
 } from "~/terminal/ghostty/surface";
 import { type GhosttyColor, type GhosttyTheme } from "~/terminal/ghostty/core";
 import { useOpenInPreferredEditor } from "../editorPreferences";
-import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
-import { isTerminalUrl } from "../terminal-links";
+import { resolveTerminalLinkTarget } from "../terminal-links";
 import {
   isDiffToggleShortcut,
   isTerminalClearShortcut,
@@ -104,6 +105,8 @@ import {
 
 const MIN_DRAWER_HEIGHT = 180;
 const MAX_DRAWER_HEIGHT_RATIO = 0.75;
+const KEYBOARD_RESIZE_STEP_PX = 24;
+const KEYBOARD_RESIZE_LARGE_STEP_PX = 64;
 
 function maxDrawerHeight(): number {
   if (typeof window === "undefined") return DEFAULT_THREAD_TERMINAL_HEIGHT;
@@ -441,10 +444,21 @@ export function TerminalViewport({
     readEnvironmentScope(environmentId, AuthTerminalOperateScope),
   );
   const canOpenHostEditor = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const canActivateTerminalLink = useEffectEvent(
-    (text: string) =>
-      isTerminalUrl(text) || readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
-  );
+  const canActivateTerminalLink = useEffectEvent((text: string) => {
+    const resolved = resolveTerminalLinkTarget(text, cwd);
+    if (!resolved) return false;
+    return (
+      resolved.kind === "url" || readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    );
+  });
+  const [hoveredHyperlink, setHoveredHyperlink] = useState<TerminalHoveredLink | null>(null);
+  const [surfaceError, setSurfaceError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const handleRetrySurface = useCallback(() => {
+    setSurfaceError(null);
+    setHoveredHyperlink(null);
+    setRetryNonce((value) => value + 1);
+  }, []);
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const openInPreferredEditor = useOpenInPreferredEditor(
     environmentId,
@@ -597,6 +611,7 @@ export function TerminalViewport({
     let cancelled = false;
     let teardown: (() => void) | null = null;
     let setupTerminal: GhosttyTerminalSurface | null = null;
+    let liveTerminal: GhosttyTerminalSurface | null = null;
     let setupCleanups: Array<() => void> = [];
     let selectionActions: ReturnType<typeof observeSelectionActions> | null = null;
 
@@ -614,11 +629,25 @@ export function TerminalViewport({
         beforeKey: (event) => handleBeforeKey(event),
         onLinkActivate: (text, event) => handleLinkActivate(text, event),
         canActivateLink: (text) => canActivateTerminalLink(text),
+        onHoverLinkChange: (link) => {
+          if (!cancelled) setHoveredHyperlink(link);
+        },
+        onFatalError: (error) => {
+          if (cancelled) return;
+          if (terminalRef.current === liveTerminal || terminalRef.current === setupTerminal) {
+            terminalRef.current = null;
+          }
+          outputCursorRef.current = INITIAL_TERMINAL_OUTPUT_CURSOR;
+          setHoveredHyperlink(null);
+          setSurfaceError(error.message || "Terminal renderer crashed.");
+        },
         // The surface listens from construction, so a right-click can land
         // while `create` is still awaiting WASM — before the handler below it
         // exists. The ref is only assigned once that setup has run.
         onContextMenu: (event) => {
-          if (terminalRef.current) void showTerminalContextMenu(event);
+          if (terminalRef.current && !terminalRef.current.isDisposed?.()) {
+            void showTerminalContextMenu(event);
+          }
         },
       };
       const terminal = await GhosttyTerminalSurface.create(mount, terminalOptions);
@@ -626,6 +655,8 @@ export function TerminalViewport({
         terminal.dispose();
         return null;
       }
+      liveTerminal = terminal;
+      setSurfaceError(null);
       terminal.setVisible(visibleRef.current);
       // The theme observer is not installed yet, so re-read the theme in case
       // the app toggled light/dark while the WASM surface was loading.
@@ -925,16 +956,17 @@ export function TerminalViewport({
       }
 
       function handleLinkActivate(text: string, event: MouseEvent): void {
-        if (!canActivateTerminalLink(text)) return;
+        const resolved = resolveTerminalLinkTarget(text, cwd);
+        if (!resolved || !canActivateTerminalLink(text)) return;
         const latestTerminal = terminalRef.current;
         if (!latestTerminal) return;
-        if (isTerminalUrl(text)) {
+        if (resolved.kind === "url") {
           if (!localApi) {
             writeSystemMessage(latestTerminal, "Opening links is unavailable in this browser.");
             return;
           }
           const fallbackToBrowser = () => {
-            void localApi.shell.openExternal(text).catch((error: unknown) => {
+            void localApi.shell.openExternal(resolved.url).catch((error: unknown) => {
               writeSystemMessage(
                 latestTerminal,
                 error instanceof Error ? error.message : "Unable to open link",
@@ -946,7 +978,7 @@ export function TerminalViewport({
             return;
           }
           void openTerminalLinkInPreview({
-            url: text,
+            url: resolved.url,
             threadRef,
             openPreview,
             fallbackToBrowser,
@@ -962,9 +994,8 @@ export function TerminalViewport({
           });
           return;
         }
-        const target = resolvePathLinkTarget(text, cwd);
         void (async () => {
-          const result = await openTerminalPath(target);
+          const result = await openTerminalPath(resolved.target);
           if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
             return;
           }
@@ -1013,7 +1044,7 @@ export function TerminalViewport({
 
       const themeObserver = new MutationObserver(() => {
         const activeTerminal = terminalRef.current;
-        if (!activeTerminal) return;
+        if (!activeTerminal || activeTerminal.isDisposed?.()) return;
         activeTerminal.setTheme(terminalThemeFromApp(containerRef.current));
       });
       themeObserver.observe(document.documentElement, {
@@ -1024,10 +1055,10 @@ export function TerminalViewport({
 
       const fitTimer = window.setTimeout(() => {
         const activeTerminal = terminalRef.current;
-        if (!activeTerminal) return;
+        if (!activeTerminal || activeTerminal.isDisposed?.()) return;
         const wasAtBottom = activeTerminal.isAtBottom();
         activeTerminal.fit();
-        if (wasAtBottom) {
+        if (wasAtBottom && !activeTerminal.isDisposed?.()) {
           activeTerminal.scrollToBottom();
         }
       }, 30);
@@ -1060,18 +1091,20 @@ export function TerminalViewport({
         if (cancelled) return;
         const message =
           error instanceof Error ? error.message : "Unable to initialize libghostty-vt";
-        mount.textContent = `${message} — close and reopen the terminal to retry.`;
+        setHoveredHyperlink(null);
+        setSurfaceError(message);
       });
 
     return () => {
       cancelled = true;
+      setHoveredHyperlink(null);
       const hadFocus = mount.contains(document.activeElement);
       teardown?.();
       if (hasTerminalWriteAccess() && hadFocus && mount.isConnected) {
         mount.focus({ preventScroll: true });
       }
     };
-  }, [cwd, environmentId, runtimeEnvKey, terminalId, threadId, worktreePath]);
+  }, [cwd, environmentId, retryNonce, runtimeEnvKey, terminalId, threadId, worktreePath]);
 
   useEffect(() => {
     const terminal = terminalRef.current;
@@ -1081,7 +1114,7 @@ export function TerminalViewport({
       status: terminalStatus,
       version: terminalVersion,
     };
-    if (!terminal) {
+    if (!terminal || surfaceError !== null || terminal.isDisposed?.()) {
       previousSessionRef.current = current;
       return;
     }
@@ -1092,14 +1125,17 @@ export function TerminalViewport({
       return;
     }
 
-    outputCursorRef.current = synchronizeTerminalOutput(terminal, current, outputCursorRef.current);
+    const nextCursor = synchronizeTerminalOutput(terminal, current, outputCursorRef.current);
+    if (!terminal.isDisposed?.()) {
+      outputCursorRef.current = nextCursor;
+    }
 
-    if (current.error !== null && current.error !== previous.error) {
+    if (current.error !== null && current.error !== previous.error && !terminal.isDisposed?.()) {
       writeSystemMessage(terminal, current.error);
     }
 
     previousSessionRef.current = current;
-  }, [terminalOutput, terminalError, terminalStatus, terminalVersion]);
+  }, [surfaceError, terminalOutput, terminalError, terminalStatus, terminalVersion]);
 
   useEffect(() => {
     if (!autoFocus || !canOperateTerminal || !visible) return;
@@ -1126,11 +1162,29 @@ export function TerminalViewport({
     };
   }, [drawerHeight, environmentId, resizeEpoch, terminalId, threadId]);
   return (
-    <div
-      ref={containerRef}
-      tabIndex={-1}
-      className="relative h-full w-full overflow-hidden bg-(--terminal-background)"
-    />
+    <div className="relative h-full w-full overflow-hidden bg-(--terminal-background)">
+      <div ref={containerRef} tabIndex={-1} className="relative h-full w-full overflow-hidden" />
+      {surfaceError !== null ? (
+        <div
+          role="alert"
+          className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-(--terminal-background)/95 px-4 py-6 text-center text-xs text-muted-foreground"
+        >
+          <p className="max-w-md text-foreground">{surfaceError}</p>
+          <Button type="button" size="xs" variant="outline" onClick={handleRetrySurface}>
+            Retry
+          </Button>
+        </div>
+      ) : hoveredHyperlink?.isExplicitHyperlink ? (
+        <div
+          data-terminal-hyperlink-preview=""
+          className="pointer-events-none absolute right-2 bottom-1.5 left-2 z-10 flex justify-start"
+        >
+          <span className="max-w-full truncate rounded border border-border/80 bg-popover/95 px-2 py-0.5 font-mono text-2xs text-popover-foreground shadow-xs">
+            {hoveredHyperlink.target}
+          </span>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -1540,6 +1594,55 @@ export default function ThreadTerminalDrawer({
     [setDrawerHeight, syncHeight],
   );
 
+  const handleResizeKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const step = event.shiftKey ? KEYBOARD_RESIZE_LARGE_STEP_PX : KEYBOARD_RESIZE_STEP_PX;
+      let nextHeight: number | null = null;
+      switch (event.key) {
+        case "ArrowUp":
+          nextHeight = clampDrawerHeight(drawerHeightRef.current + step, windowMaxDrawerHeight);
+          break;
+        case "ArrowDown":
+          nextHeight = clampDrawerHeight(drawerHeightRef.current - step, windowMaxDrawerHeight);
+          break;
+        case "Home":
+          nextHeight = MIN_DRAWER_HEIGHT;
+          break;
+        case "End":
+          nextHeight = windowMaxDrawerHeight;
+          break;
+        default:
+          return;
+      }
+      event.preventDefault();
+      if (nextHeight === drawerHeightRef.current) return;
+      drawerHeightRef.current = nextHeight;
+      setDrawerHeight(nextHeight);
+      syncHeight(nextHeight);
+      setResizeEpoch((value) => value + 1);
+    },
+    [setDrawerHeight, syncHeight, windowMaxDrawerHeight],
+  );
+
+  const resizeSeparator = !isPanel ? (
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize terminal drawer"
+      aria-valuemin={MIN_DRAWER_HEIGHT}
+      aria-valuemax={windowMaxDrawerHeight}
+      aria-valuenow={drawerHeight}
+      tabIndex={0}
+      className="absolute inset-x-0 top-0 z-20 h-1.5 cursor-row-resize focus-visible:bg-ring/60 focus-visible:outline-none"
+      onPointerDown={handleResizePointerDown}
+      onPointerMove={handleResizePointerMove}
+      onPointerUp={handleResizePointerEnd}
+      onPointerCancel={handleResizePointerEnd}
+      onLostPointerCapture={handleResizePointerEnd}
+      onKeyDown={handleResizeKeyDown}
+    />
+  ) : null;
+
   useEffect(() => {
     if (!visible) {
       return;
@@ -1587,16 +1690,7 @@ export default function ThreadTerminalDrawer({
         )}
         style={isPanel ? undefined : { height: `${drawerHeight}px` }}
       >
-        {!isPanel ? (
-          <div
-            className="absolute inset-x-0 top-0 z-20 h-1.5 cursor-row-resize"
-            onPointerDown={handleResizePointerDown}
-            onPointerMove={handleResizePointerMove}
-            onPointerUp={handleResizePointerEnd}
-            onPointerCancel={handleResizePointerEnd}
-            onLostPointerCapture={handleResizePointerEnd}
-          />
-        ) : null}
+        {resizeSeparator}
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-4 py-6 text-center text-sm text-muted-foreground">
           <p>No terminal sessions for this thread yet.</p>
           <Button
@@ -1624,20 +1718,11 @@ export default function ThreadTerminalDrawer({
       )}
       style={isPanel ? undefined : { height: `${drawerHeight}px` }}
     >
-      {!isPanel ? (
-        <div
-          className="absolute inset-x-0 top-0 z-20 h-1.5 cursor-row-resize"
-          onPointerDown={handleResizePointerDown}
-          onPointerMove={handleResizePointerMove}
-          onPointerUp={handleResizePointerEnd}
-          onPointerCancel={handleResizePointerEnd}
-          onLostPointerCapture={handleResizePointerEnd}
-        />
-      ) : null}
+      {resizeSeparator}
 
       {!hasTerminalSidebar && (
-        <div className="pointer-events-none absolute right-2 top-2 z-20">
-          <div className="pointer-events-auto inline-flex items-center overflow-hidden rounded-md border border-border/80 bg-background shadow-xs">
+        <div className="flex shrink-0 items-center justify-end border-b border-border/60 bg-(--terminal-background) px-2 py-1">
+          <div className="inline-flex items-center overflow-hidden rounded-md border border-border/80 bg-background shadow-xs">
             <TerminalActionButton
               disabled={!canOperateTerminal}
               className={`p-1 text-foreground/90 transition-colors ${

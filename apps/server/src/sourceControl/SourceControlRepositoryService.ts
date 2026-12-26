@@ -18,18 +18,18 @@ import {
   type SourceControlRepositoryCloneUrls,
   type SourceControlRepositoryInfo,
   type SourceControlRepositoryLookupInput,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import * as ServerConfig from "../config.ts";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { expandHomePath } from "@alstead/provider-core/server/pathExpansion";
 import {
   parseGitCloneProgressLine,
   type GitCloneProgressLine,
 } from "../project/gitCloneProgress.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as BitbucketApi from "@t3tools/source-control-bitbucket/server/BitbucketApi";
+import * as BitbucketApi from "@alstead/source-control-bitbucket/server/BitbucketApi";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
 const isBitbucketRepositoryLocatorError = Schema.is(BitbucketApi.BitbucketRepositoryLocatorError);
@@ -60,7 +60,7 @@ export class SourceControlRepositoryService extends Context.Service<
       input: SourceControlPublishRepositoryInput,
     ) => Effect.Effect<SourceControlPublishRepositoryResult, SourceControlRepositoryError>;
   }
->()("t3/sourceControl/SourceControlRepositoryService") {}
+>()("@alstead/server/sourceControl/SourceControlRepositoryService") {}
 
 export interface SourceControlPreparedClone {
   readonly destinationPath: string;
@@ -81,14 +81,62 @@ export interface SourceControlCloneOptions {
 // tells the user a clone stalled. The tracked path passes null and relies on
 // progress and Cancel instead.
 const CLONE_TIMEOUT_MS = 120_000;
+const ALLOWED_CLONE_URL_PROTOCOLS = new Set(["https:", "http:", "ssh:", "git:"]);
+const SCP_CLONE_URL_PATTERN =
+  /^[A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*:[^:\s][^\s]*$/;
 const CLONE_ENV = {
   // `--progress` forces the transfer counters through the pipe; the delay env
   // makes the checkout counter start immediately. No tty means a credential
-  // prompt would hang forever, so tell git to fail instead.
+  // prompt would hang forever, so tell git to fail instead. Restrict Git
+  // transport protocols as defense-in-depth against ext:: and file:// abuse.
+  GIT_ALLOW_PROTOCOL: "https:http:ssh:git",
   GIT_PROGRESS_DELAY: "0",
   GIT_TERMINAL_PROMPT: "0",
   LC_ALL: "C",
 } satisfies NodeJS.ProcessEnv;
+
+export function isAllowedCloneRemoteUrl(remoteUrl: string): boolean {
+  const trimmed = remoteUrl.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("-")) {
+    return false;
+  }
+  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) {
+    return false;
+  }
+  // Explicitly reject git remote helper prefixes such as `ext::` and `fd::`.
+  if (/^[a-z][a-z0-9+.-]*::/i.test(trimmed)) {
+    return false;
+  }
+  if (SCP_CLONE_URL_PATTERN.test(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!ALLOWED_CLONE_URL_PROTOCOLS.has(parsed.protocol.toLowerCase())) {
+      return false;
+    }
+    if (parsed.hostname.length === 0 || parsed.hostname.startsWith("-")) {
+      return false;
+    }
+    if (parsed.username.startsWith("-")) {
+      return false;
+    }
+    if (parsed.username.length > 0) {
+      let decodedUsername: string;
+      try {
+        decodedUsername = decodeURIComponent(parsed.username);
+      } catch {
+        return false;
+      }
+      if (decodedUsername.startsWith("-")) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function mapRepositoryError(operation: string, provider: SourceControlProviderKind) {
   return Effect.mapError((cause: unknown) =>
@@ -281,6 +329,15 @@ export const make = Effect.gen(function* () {
       });
     }
 
+    if (!isAllowedCloneRemoteUrl(remoteUrl)) {
+      return yield* new SourceControlRepositoryError({
+        operation: "cloneRepository",
+        provider,
+        detail:
+          "Unsupported clone URL. Only https://, http://, ssh://, git://, and SCP-style SSH (git@host:org/repo) URLs are allowed.",
+      });
+    }
+
     return {
       destinationPath: preparedDestination.destinationPath,
       remoteUrl: redactRemoteUrl(remoteUrl),
@@ -315,6 +372,10 @@ export const make = Effect.gen(function* () {
         operation: "SourceControlRepositoryService.cloneRepository",
         cwd: path.dirname(prepared.destinationPath),
         args: [
+          "-c",
+          "protocol.ext.allow=never",
+          "-c",
+          "protocol.file.allow=never",
           "clone",
           "--progress",
           "--",

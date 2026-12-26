@@ -56,8 +56,8 @@ import {
   type ScheduledTaskUpsertInput,
   type ServerProvider,
   ThreadId,
-} from "@t3tools/contracts";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+} from "@alstead/contracts";
+import { runRanAfter } from "@alstead/shared/orchestrationV2ThreadError";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -75,7 +75,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import {
   subagentResultForRun,
   delegatedTaskProgress,
-} from "@t3tools/provider-core/server/subagentProjection";
+} from "@alstead/provider-core/server/subagentProjection";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -191,7 +191,7 @@ export interface OrchestratorMcpServiceShape {
 export class OrchestratorMcpService extends Context.Service<
   OrchestratorMcpService,
   OrchestratorMcpServiceShape
->()("t3/mcp/OrchestratorMcpService") {}
+>()("@alstead/server/mcp/OrchestratorMcpService") {}
 
 const isThreadManagementError = Schema.is(ThreadManagementService.ThreadManagementError);
 
@@ -1028,20 +1028,27 @@ const make = Effect.gen(function* () {
       return { scope: threadScope, parent } as const;
     });
 
+  /** Confines thread-scoped callers to their own project (SEC-006). */
+  const assertProjectWithinScope = (
+    parent: Pick<OrchestrationV2ThreadProjection, "thread"> | undefined,
+    projectId: ProjectId,
+  ) =>
+    parent !== undefined && projectId !== parent.thread.projectId
+      ? Effect.fail(
+          failure(
+            "capability_denied",
+            "Cross-project MCP access is denied for thread-scoped tokens.",
+          ),
+        )
+      : Effect.void;
+
   /** A target project: the one passed, else the calling thread's. Thread callers are confined to their own project (SEC-006). */
   const resolveProjectTarget = (
     parent: Pick<OrchestrationV2ThreadProjection, "thread"> | undefined,
     projectId: ProjectId | undefined,
   ) =>
     projectId !== undefined
-      ? parent !== undefined && projectId !== parent.thread.projectId
-        ? Effect.fail(
-            failure(
-              "capability_denied",
-              "Cross-project MCP access is denied for thread-scoped tokens.",
-            ),
-          )
-        : Effect.succeed(projectId)
+      ? assertProjectWithinScope(parent, projectId).pipe(Effect.as(projectId))
       : parent !== undefined
         ? Effect.succeed(parent.thread.projectId)
         : Effect.fail(
@@ -1697,6 +1704,9 @@ const make = Effect.gen(function* () {
     listScheduledTasks: (scope, input) =>
       Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope);
+        if (input.projectId !== undefined) {
+          yield* assertProjectWithinScope(parent, input.projectId);
+        }
         const projectId = input.projectId ?? parent?.thread.projectId;
         const { tasks } = yield* scheduledTasks
           .list()
@@ -1716,6 +1726,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
+        yield* assertProjectWithinScope(parent, existing.projectId);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
         if (
           input.bindToCurrentThread === true &&
@@ -1769,6 +1780,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
+        yield* assertProjectWithinScope(parent, existing.projectId);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
         yield* scheduledTasks
           .delete({ id: existing.id })

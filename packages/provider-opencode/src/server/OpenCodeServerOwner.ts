@@ -43,7 +43,7 @@ export class OpenCodeServerOwner extends Context.Service<
       use: (server: OpenCodeRuntime.OpenCodeServerProcess) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | OpenCodeRuntime.OpenCodeRuntimeError, R>;
   }
->()("@t3tools/provider-opencode/server/OpenCodeServerOwner") {}
+>()("@alstead/provider-opencode/server/OpenCodeServerOwner") {}
 
 /**
  * Adjusts `environment` for each server process it starts. It runs in that process's scope, so

@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - Native OAuth loopback owns its abort timer and compares signed JWT epoch seconds at the encrypted credential boundary.
-import { CONNECT_AUDIENCE } from "@t3tools/contracts/alsteadContract";
+import { CONNECT_AUDIENCE } from "@alstead/contracts/alsteadContract";
 import * as NodeHttp from "node:http";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";

@@ -1,6 +1,45 @@
+import {
+  formatFilePathPosition,
+  parseFileUrlHref,
+  resolvePathLinkTarget,
+  splitFilePathPosition,
+} from "@alstead/shared/fileLinks";
 import { isMacPlatform } from "./lib/utils";
 
 export type TerminalLinkKind = "url" | "path";
+
+export type SanitizedTerminalHyperlink =
+  | { readonly kind: "url"; readonly href: string }
+  | { readonly kind: "path"; readonly target: string; readonly href: string };
+
+export type ResolvedTerminalLinkTarget =
+  | { readonly kind: "url"; readonly url: string }
+  | { readonly kind: "path"; readonly target: string };
+
+const URI_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const WINDOWS_DRIVE_PATH_PATTERN = /^[A-Za-z]:[\\/]/;
+
+function hasUnsafeControlOrBidiChars(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (
+      code <= 0x1f || // C0 controls
+      (code >= 0x7f && code <= 0x9f) || // DEL + C1 controls
+      code === 0x061c || // Arabic Letter Mark
+      (code >= 0x200b && code <= 0x200f) || // Zero-width space/joiners + LRM/RLM
+      (code >= 0x202a && code <= 0x202e) || // Bidi embedding/override
+      (code >= 0x2066 && code <= 0x2069) || // Bidi isolates
+      code === 0xfeff // BOM / zero-width no-break space
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isUncOrProtocolRelativePath(value: string): boolean {
+  return value.startsWith("//") || value.startsWith("\\\\");
+}
 
 export interface TerminalLinkMatch {
   kind: TerminalLinkKind;
@@ -101,6 +140,113 @@ export function extractTerminalLinks(line: string): TerminalLinkMatch[] {
 
 export function isTerminalUrl(value: string): boolean {
   return /^https?:\/\//iu.test(value);
+}
+
+/**
+ * Strictly validates an OSC 8 hyperlink URI against an explicit allowlist:
+ * - `http://` and `https://` with a non-empty hostname and no embedded credentials
+ * - Local `file:///` (or `file://localhost/...`), decoded into a local path
+ *   via `parseFileUrlHref` (remote / UNC `file://evil-host/...` and 4-slash
+ *   `file:////evil-host/...` are rejected)
+ *
+ * Rejects C0/C1 control chars, Unicode bidi overrides/isolates, zero-width
+ * characters, leading `-`, malformed percent-encoding, and all other URI
+ * schemes (`javascript:`, `data:`, `vscode:`, `mailto:`, etc.).
+ */
+export function sanitizeTerminalHyperlinkUri(rawUri: string): SanitizedTerminalHyperlink | null {
+  if (typeof rawUri !== "string" || rawUri.length === 0) return null;
+  if (hasUnsafeControlOrBidiChars(rawUri)) return null;
+  const trimmed = rawUri.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("-")) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol === "http:" || protocol === "https:") {
+    if (parsed.hostname.length === 0) return null;
+    // Block userinfo credential-phishing URLs such as `https://github.com@evil.test/login`.
+    if (parsed.username.length > 0 || parsed.password.length > 0) return null;
+    if (hasUnsafeControlOrBidiChars(parsed.href)) return null;
+    return { kind: "url", href: parsed.href };
+  }
+
+  if (protocol === "file:") {
+    const hostname = parsed.hostname.toLowerCase();
+    // Reject remote / UNC authorities (`file://evil-host/share`) and 4-slash UNC paths (`file:////evil-host/share`).
+    if (hostname.length > 0 && hostname !== "localhost") return null;
+    if (isUncOrProtocolRelativePath(parsed.pathname)) return null;
+    const fileRef = parseFileUrlHref(trimmed);
+    if (!fileRef) return null;
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(fileRef.path);
+    } catch {
+      return null;
+    }
+    if (
+      decodedPath.length === 0 ||
+      decodedPath.startsWith("-") ||
+      isUncOrProtocolRelativePath(decodedPath) ||
+      hasUnsafeControlOrBidiChars(decodedPath)
+    ) {
+      return null;
+    }
+    const position = splitFilePathPosition(decodedPath, fileRef.hash);
+    const target = formatFilePathPosition(position);
+    if (
+      target.length === 0 ||
+      target.startsWith("-") ||
+      isUncOrProtocolRelativePath(target) ||
+      hasUnsafeControlOrBidiChars(target)
+    ) {
+      return null;
+    }
+    return { kind: "path", target, href: trimmed };
+  }
+
+  return null;
+}
+
+/**
+ * Classifies and validates a terminal link target prior to activation.
+ * Any input with a URI scheme (other than a Windows drive letter) must pass
+ * `sanitizeTerminalHyperlinkUri` and never falls through into editor path
+ * resolution. Plain paths reject control/bidi chars, UNC/protocol-relative
+ * prefixes (`\\host\share`, `//host/path`), and leading `-`.
+ */
+export function resolveTerminalLinkTarget(
+  rawTarget: string,
+  cwd: string,
+): ResolvedTerminalLinkTarget | null {
+  if (typeof rawTarget !== "string" || rawTarget.length === 0) return null;
+  if (hasUnsafeControlOrBidiChars(rawTarget)) return null;
+  const trimmed = rawTarget.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("-")) return null;
+  if (isUncOrProtocolRelativePath(trimmed)) return null;
+
+  if (URI_SCHEME_PATTERN.test(trimmed) && !WINDOWS_DRIVE_PATH_PATTERN.test(trimmed)) {
+    const sanitized = sanitizeTerminalHyperlinkUri(trimmed);
+    if (!sanitized) return null;
+    return sanitized.kind === "url"
+      ? { kind: "url", url: sanitized.href }
+      : { kind: "path", target: sanitized.target };
+  }
+
+  const resolved = resolvePathLinkTarget(trimmed, cwd);
+  if (
+    resolved.length === 0 ||
+    resolved.startsWith("-") ||
+    isUncOrProtocolRelativePath(resolved) ||
+    hasUnsafeControlOrBidiChars(resolved)
+  ) {
+    return null;
+  }
+  return { kind: "path", target: resolved };
 }
 
 export function collectWrappedTerminalLinkLine(

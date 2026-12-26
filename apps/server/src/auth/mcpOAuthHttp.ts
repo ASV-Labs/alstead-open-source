@@ -3,7 +3,7 @@ import {
   type AuthMcpAuthorizationRequest,
   AuthMcpClientAccess,
   EnvironmentHttpApi,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -72,8 +72,8 @@ export const layer = HttpApiBuilder.group(
         .handle("authorizationServer", () =>
           requestUrls.pipe(Effect.map(McpOAuth.authorizationServerMetadata)),
         )
-        .handle("register", ({ payload }) =>
-          oauth.register(payload).pipe(
+        .handle("register", ({ payload, request }) =>
+          oauth.register(payload, request).pipe(
             Effect.map((client) => ({
               client_id: client.clientId,
               client_name: client.name,

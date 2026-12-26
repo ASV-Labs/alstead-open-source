@@ -3,7 +3,7 @@ import {
   InferenceServerId,
   ThreadId,
   type InferenceThreadLastRequest,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "@effect/vitest";

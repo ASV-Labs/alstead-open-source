@@ -1,28 +1,28 @@
-import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
+import { tokenizeCliArgs } from "@alstead/shared/cliArgs";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import type { ManagedInferenceServer } from "@t3tools/provider-core/server/inferenceGateway";
+import type { ManagedInferenceServer } from "@alstead/provider-core/server/inferenceGateway";
 import type {
   InferenceGatewayCredential,
   McpProviderSessionConfig,
-} from "@t3tools/provider-core/server/mcpSession";
+} from "@alstead/provider-core/server/mcpSession";
 import {
   PI_T3_GATEWAY_EXTENSION_FILENAME,
   PI_T3_GATEWAY_EXTENSION_SOURCE,
-  T3_GATEWAY_MODELS_ENV,
-  T3_GATEWAY_PROVIDER_ENV,
-  T3_GATEWAY_TOKEN_ENV,
-  T3_GATEWAY_URL_ENV,
+  ALSTEAD_GATEWAY_MODELS_ENV,
+  ALSTEAD_GATEWAY_PROVIDER_ENV,
+  ALSTEAD_GATEWAY_TOKEN_ENV,
+  ALSTEAD_GATEWAY_URL_ENV,
 } from "./gatewayExtensionSource.ts";
 import {
   PI_T3_MCP_EXTENSION_FILENAME,
   PI_T3_MCP_EXTENSION_SOURCE,
   T3_MCP_BEARER_ENV,
-  T3_MCP_URL_ENV,
+  ALSTEAD_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
-  T3_PI_MCP_EXTENSION_PATH_ENV,
-  T3_PI_TOOL_PROFILE_ENV,
+  ALSTEAD_PI_MCP_EXTENSION_PATH_ENV,
+  ALSTEAD_PI_TOOL_PROFILE_ENV,
 } from "./mcpExtensionSource.ts";
 
 const RESERVED_PI_LAUNCH_ARGUMENTS = new Set([
@@ -378,26 +378,26 @@ export function buildPiRpcLaunch(input: {
   }
   const environment = { ...input.environment };
   for (const name of [
-    T3_GATEWAY_URL_ENV,
-    T3_GATEWAY_TOKEN_ENV,
-    T3_GATEWAY_PROVIDER_ENV,
-    T3_GATEWAY_MODELS_ENV,
+    ALSTEAD_GATEWAY_URL_ENV,
+    ALSTEAD_GATEWAY_TOKEN_ENV,
+    ALSTEAD_GATEWAY_PROVIDER_ENV,
+    ALSTEAD_GATEWAY_MODELS_ENV,
   ]) {
     delete environment[name];
   }
   // These values belong to the current Haven session. Never let a Pi child reuse
   // credentials inherited from the server or a parent provider process.
-  delete environment[T3_MCP_URL_ENV];
+  delete environment[ALSTEAD_MCP_URL_ENV];
   delete environment[T3_MCP_BEARER_ENV];
-  delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
-  delete environment[T3_PI_TOOL_PROFILE_ENV];
+  delete environment[ALSTEAD_PI_MCP_EXTENSION_PATH_ENV];
+  delete environment[ALSTEAD_PI_TOOL_PROFILE_ENV];
 
   return {
     args,
     env: {
       ...environment,
       ...(hasT3Extension && input.extensionPath !== undefined
-        ? { [T3_PI_MCP_EXTENSION_PATH_ENV]: input.extensionPath }
+        ? { [ALSTEAD_PI_MCP_EXTENSION_PATH_ENV]: input.extensionPath }
         : {}),
       ...(hasT3Extension && input.runtimeMode !== undefined
         ? {
@@ -407,23 +407,23 @@ export function buildPiRpcLaunch(input: {
         : {}),
       ...(hasT3Mcp && input.mcpSession !== undefined
         ? {
-            [T3_MCP_URL_ENV]: input.mcpSession.endpoint,
+            [ALSTEAD_MCP_URL_ENV]: input.mcpSession.endpoint,
             [T3_MCP_BEARER_ENV]: bearerTokenFromAuthorizationHeader(
               input.mcpSession.authorizationHeader,
             ),
             // `/mcp` already lists a lean session only its tools; the bridge picks the text.
             ...(input.mcpSession.toolProfile === undefined
               ? {}
-              : { [T3_PI_TOOL_PROFILE_ENV]: input.mcpSession.toolProfile }),
+              : { [ALSTEAD_PI_TOOL_PROFILE_ENV]: input.mcpSession.toolProfile }),
           }
         : {}),
       // The gateway token reaches Pi only through its environment, never argv.
       ...(gatewayCarrier !== undefined && input.gateway !== undefined
         ? {
-            [T3_GATEWAY_URL_ENV]: input.gateway.credential.baseUrl,
-            [T3_GATEWAY_TOKEN_ENV]: input.gateway.credential.token,
-            [T3_GATEWAY_PROVIDER_ENV]: piGatewayProviderName(input.gateway.server.serverId),
-            [T3_GATEWAY_MODELS_ENV]: JSON.stringify(piGatewayModels(input.gateway.server)),
+            [ALSTEAD_GATEWAY_URL_ENV]: input.gateway.credential.baseUrl,
+            [ALSTEAD_GATEWAY_TOKEN_ENV]: input.gateway.credential.token,
+            [ALSTEAD_GATEWAY_PROVIDER_ENV]: piGatewayProviderName(input.gateway.server.serverId),
+            [ALSTEAD_GATEWAY_MODELS_ENV]: JSON.stringify(piGatewayModels(input.gateway.server)),
           }
         : {}),
     },

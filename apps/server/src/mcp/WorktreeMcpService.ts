@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
 import {
   CommandId,
   MessageId,
@@ -8,21 +10,26 @@ import {
   type WorktreeMcpHandoffResult,
   type WorktreeMcpSetupScriptStatus,
   type WorktreeMcpStatusResult,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
+import * as ServerConfig from "../config.ts";
+import { resolveDefaultBaseDirFor } from "../os-jank.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
+import { isFilesystemRoot, resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 
 export class WorktreeMcpService extends Context.Service<
@@ -36,7 +43,7 @@ export class WorktreeMcpService extends Context.Service<
       scope: McpInvocationScope,
     ) => Effect.Effect<WorktreeMcpStatusResult, WorktreeMcpFailure>;
   }
->()("t3/mcp/WorktreeMcpService") {}
+>()("@alstead/server/mcp/WorktreeMcpService") {}
 
 function failure(code: WorktreeMcpFailure["code"], message: string): WorktreeMcpFailure {
   return new WorktreeMcpFailure({ code, message });
@@ -58,12 +65,118 @@ const asOperationFailed = (prefix: string) =>
 const make = Effect.gen(function* () {
   const crypto = yield* Crypto.Crypto;
   const path = yield* Path.Path;
+  const fileSystem = yield* FileSystem.FileSystem;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const setupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+
+  const isStrictlyInsideRoot = (root: string, target: string): boolean => {
+    const relative = path.relative(root, target);
+    return (
+      relative.length > 0 &&
+      relative !== "." &&
+      relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative)
+    );
+  };
+
+  const assertWorktreePathConfined = Effect.fn("WorktreeMcpService.assertWorktreePathConfined")(
+    function* (requestedPath: string) {
+      if (requestedPath.includes("\0")) {
+        return yield* failure("invalid_request", "Worktree path must not contain NUL bytes.");
+      }
+      if (!path.isAbsolute(requestedPath)) {
+        return yield* failure(
+          "invalid_request",
+          `path must be an absolute filesystem path, got '${requestedPath}'. A relative path would be created relative to the project workspace but stored verbatim as the thread's worktree binding.`,
+        );
+      }
+
+      const settings = yield* serverSettings.getSettings.pipe(
+        asOperationFailed("Unable to read server settings"),
+      );
+      const home = yield* HostProcess.HomeDirectory;
+      const defaultWorktreesDir = Option.isSome(serverConfigOption)
+        ? serverConfigOption.value.worktreesDir
+        : path.join(
+            yield* resolveDefaultBaseDirFor(home).pipe(
+              Effect.provideService(Path.Path, path),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              asOperationFailed("Unable to resolve default worktrees directory"),
+            ),
+            "worktrees",
+          );
+      const allowedRoot = resolveWorktreesDirectory(
+        settings.worktreesDirectory,
+        defaultWorktreesDir,
+        path,
+        home,
+      );
+      if (allowedRoot === null) {
+        return yield* failure(
+          "invalid_request",
+          "Cannot validate explicit worktree path because the configured worktrees directory is invalid.",
+        );
+      }
+
+      const normalizedRoot = path.resolve(allowedRoot);
+      const normalizedTarget = path.resolve(requestedPath);
+      if (!isStrictlyInsideRoot(normalizedRoot, normalizedTarget)) {
+        return yield* failure(
+          "invalid_request",
+          `Explicit worktree path '${requestedPath}' must reside inside the configured worktrees directory '${normalizedRoot}'.`,
+        );
+      }
+
+      // If the worktrees root exists on disk, also reject symlinks and canonical escapes.
+      const realRoot = yield* Effect.promise(() =>
+        NodeFSP.realpath(normalizedRoot).catch(() => null),
+      );
+      if (realRoot !== null) {
+        if (isFilesystemRoot(realRoot, path)) {
+          return yield* failure(
+            "invalid_request",
+            "Refusing to create worktree under a filesystem root.",
+          );
+        }
+        const relSegments = path
+          .relative(normalizedRoot, normalizedTarget)
+          .split(path.sep)
+          .filter((segment) => segment.length > 0);
+        let current = realRoot;
+        let deepestExisting = realRoot;
+        for (const segment of relSegments) {
+          current = path.join(current, segment);
+          const stat = yield* Effect.promise(() => NodeFSP.lstat(current).catch(() => null));
+          if (stat === null) break;
+          if (stat.isSymbolicLink()) {
+            return yield* failure(
+              "invalid_request",
+              `Explicit worktree path '${requestedPath}' traverses a symbolic link inside '${normalizedRoot}'.`,
+            );
+          }
+          deepestExisting = current;
+        }
+        const realDeepest = yield* Effect.promise(() =>
+          NodeFSP.realpath(deepestExisting).catch(() => null),
+        );
+        if (
+          realDeepest === null ||
+          (realDeepest !== realRoot && !isStrictlyInsideRoot(realRoot, realDeepest))
+        ) {
+          return yield* failure(
+            "invalid_request",
+            `Explicit worktree path '${requestedPath}' resolves outside '${normalizedRoot}'.`,
+          );
+        }
+      }
+    },
+  );
 
   // Serializes handoffs per thread: two concurrent calls could otherwise both
   // pass the worktreePath === null check and each create a worktree, leaving
@@ -168,11 +281,8 @@ const make = Effect.gen(function* () {
     const project = yield* loadProject(scope, projection.thread.projectId);
     const projectCwd = project.workspaceRoot;
 
-    if (input.path !== undefined && !path.isAbsolute(input.path)) {
-      return yield* failure(
-        "invalid_request",
-        `path must be an absolute filesystem path, got '${input.path}'. A relative path would be created relative to the project workspace but stored verbatim as the thread's worktree binding.`,
-      );
+    if (input.path !== undefined) {
+      yield* assertWorktreePathConfined(input.path);
     }
 
     // The repo check runs regardless of whether baseRef was supplied, so a
@@ -499,6 +609,7 @@ export const layer: Layer.Layer<
   WorktreeMcpService,
   never,
   | Crypto.Crypto
+  | FileSystem.FileSystem
   | Path.Path
   | ThreadManagementService.ThreadManagementService
   | ProjectService.ProjectService

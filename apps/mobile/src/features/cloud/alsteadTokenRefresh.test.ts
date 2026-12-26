@@ -5,8 +5,10 @@ import {
   AlsteadTokenRejectedError,
   AlsteadTokenUnavailableError,
   isAuthoritativeTokenRejection,
+  parseTokenEndpointResponse,
   planRefreshFailure,
   refreshRetryDelayMs,
+  selectRevocationRefreshToken,
   tokenEndpointError,
 } from "./alsteadTokenRefresh";
 
@@ -57,5 +59,57 @@ describe("Alstead token refresh failures", () => {
     expect(accessTokenWhileUnrefreshed({ access: "token", expiresAt: 10_000 }, 10_000)).toBeNull();
     // A session restored on a cold start has no access token until Alstead answers.
     expect(accessTokenWhileUnrefreshed({ access: "", expiresAt: 0 }, 0)).toBeNull();
+  });
+
+  it("rejects NaN, infinite, zero, negative, and excessive expires_in values", () => {
+    for (const expires_in of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      0,
+      -5,
+      1e308,
+      365 * 24 * 60 * 60 + 1,
+    ]) {
+      expect(() =>
+        parseTokenEndpointResponse({
+          access_token: "a",
+          refresh_token: "r",
+          expires_in,
+        }),
+      ).toThrow("Invalid Alstead response");
+    }
+    expect(
+      parseTokenEndpointResponse({
+        access_token: "a",
+        refresh_token: "r",
+        expires_in: 300,
+      }),
+    ).toEqual({ access_token: "a", refresh_token: "r", expires_in: 300 });
+  });
+
+  it("rejects empty or whitespace-only access_token and refresh_token strings", () => {
+    for (const bad of ["", "   ", "\t\n"]) {
+      expect(() =>
+        parseTokenEndpointResponse({
+          access_token: bad,
+          refresh_token: "r",
+          expires_in: 300,
+        }),
+      ).toThrow("Invalid Alstead response");
+      expect(() =>
+        parseTokenEndpointResponse({
+          access_token: "a",
+          refresh_token: bad,
+          expires_in: 300,
+        }),
+      ).toThrow("Invalid Alstead response");
+    }
+  });
+
+  it("revokes the newly rotated refresh token before falling back to the pre-rotation token", () => {
+    expect(selectRevocationRefreshToken("R2", "R1")).toBe("R2");
+    expect(selectRevocationRefreshToken(null, "R1")).toBe("R1");
+    expect(selectRevocationRefreshToken(null, undefined)).toBeNull();
   });
 });

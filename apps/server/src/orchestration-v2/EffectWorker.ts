@@ -1,17 +1,20 @@
-import { CommandId } from "@t3tools/contracts";
+import { CommandId } from "@alstead/contracts";
 import {
   extractProviderFailureDetail,
   isNonRetryableSessionOpenError,
-} from "@t3tools/provider-core/server/failure";
+} from "@alstead/provider-core/server/failure";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import {
@@ -96,7 +99,7 @@ export interface OrchestrationEffectExecutorV2Shape {
 export class OrchestrationEffectExecutorV2 extends Context.Service<
   OrchestrationEffectExecutorV2,
   OrchestrationEffectExecutorV2Shape
->()("t3/orchestration-v2/EffectWorker/OrchestrationEffectExecutorV2") {}
+>()("@alstead/server/orchestration-v2/EffectWorker/OrchestrationEffectExecutorV2") {}
 
 export const layerExecutor: Layer.Layer<
   OrchestrationEffectExecutorV2,
@@ -571,12 +574,43 @@ export interface OrchestrationEffectWorkerV2Shape {
 export class OrchestrationEffectWorkerV2 extends Context.Service<
   OrchestrationEffectWorkerV2,
   OrchestrationEffectWorkerV2Shape
->()("t3/orchestration-v2/EffectWorker/OrchestrationEffectWorkerV2") {}
+>()("@alstead/server/orchestration-v2/EffectWorker/OrchestrationEffectWorkerV2") {}
+
+export const DEFAULT_EFFECT_LEASE_DURATION_MS = 30_000;
+export const DEFAULT_EFFECT_TIMEOUT_MS = 5 * 60_000;
+export const DEFAULT_EFFECT_RETRY_BASE_DELAY_MS = 500;
+export const DEFAULT_EFFECT_RETRY_MAX_DELAY_MS = 30_000;
+
+/**
+ * Full-jitter exponential backoff (`random() * min(maxDelayMs, baseDelayMs * 2^(attempt-1))`).
+ * Spreads retries across a realistic transient-outage window while preventing
+ * thundering herds across concurrent threads.
+ */
+export function computeEffectRetryDelayMs(input: {
+  readonly attemptCount: number;
+  readonly baseDelayMs?: number;
+  readonly maxDelayMs?: number;
+  readonly random?: () => number;
+}): number {
+  const base = Math.max(1, Math.floor(input.baseDelayMs ?? DEFAULT_EFFECT_RETRY_BASE_DELAY_MS));
+  const max = Math.max(base, Math.floor(input.maxDelayMs ?? DEFAULT_EFFECT_RETRY_MAX_DELAY_MS));
+  const exponent = Math.max(0, Math.floor(input.attemptCount) - 1);
+  const ceiling = Math.min(max, base * 2 ** exponent);
+  const raw = (input.random ?? Math.random)();
+  const factor = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 1;
+  return Math.floor(factor * ceiling);
+}
 
 export interface OrchestrationEffectWorkerOptions {
   readonly workerId?: string;
   readonly leaseDurationMs?: number;
+  readonly leaseHeartbeatIntervalMs?: number;
+  readonly effectTimeoutMs?: number;
   readonly maxAttempts?: number;
+  readonly retryBaseDelayMs?: number;
+  readonly retryMaxDelayMs?: number;
+  /** Deterministic jitter source in `[0, 1]` for tests; defaults to `Math.random`. */
+  readonly jitterRandom?: () => number;
 }
 
 export const layerWithOptions = (
@@ -592,19 +626,49 @@ export const layerWithOptions = (
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const executor = yield* OrchestrationEffectExecutorV2;
       const workerId = options.workerId ?? `orchestration-v2:${process.pid}`;
-      const leaseDurationMs = Math.max(1, options.leaseDurationMs ?? 30_000);
+      const leaseDurationMs = Math.max(
+        1,
+        Math.floor(options.leaseDurationMs ?? DEFAULT_EFFECT_LEASE_DURATION_MS),
+      );
+      const leaseHeartbeatIntervalMs = Math.max(
+        1,
+        Math.floor(
+          options.leaseHeartbeatIntervalMs ?? Math.max(1, Math.floor(leaseDurationMs / 3)),
+        ),
+      );
+      const effectTimeoutMs = Math.max(
+        1,
+        Math.floor(options.effectTimeoutMs ?? DEFAULT_EFFECT_TIMEOUT_MS),
+      );
       const maxAttempts = Math.max(1, options.maxAttempts ?? 5);
-      const wasCancelled = (effectId: string) =>
-        outbox.get(effectId).pipe(
+      const retryBaseDelayMs = options.retryBaseDelayMs ?? DEFAULT_EFFECT_RETRY_BASE_DELAY_MS;
+      const retryMaxDelayMs = options.retryMaxDelayMs ?? DEFAULT_EFFECT_RETRY_MAX_DELAY_MS;
+      const jitterRandom = options.jitterRandom;
+      // Monotonic per-claim fencing sequence so concurrent daemon slots sharing
+      // one process/workerId never collide on `lease_owner` during reclamation.
+      const claimSeq = yield* Ref.make(0);
+      const nextClaimOwner = Ref.updateAndGet(claimSeq, (n) => n + 1).pipe(
+        Effect.map((seq) => `${workerId}:${seq}`),
+      );
+      const wasCancelledOrReclaimed = (
+        effect: EffectOutbox.OrchestrationEffectV2,
+        claimOwner: string,
+      ) => {
+        const expectedOwner = effect.leaseOwner ?? claimOwner;
+        return outbox.get(effect.id).pipe(
           Effect.map(
             Option.match({
               onNone: () => false,
-              onSome: (effect) => effect.status === "cancelled",
+              onSome: (current) =>
+                current.status !== "running" ||
+                (current.leaseOwner !== null && current.leaseOwner !== expectedOwner),
             }),
           ),
         );
+      };
       const requeueClaim = (
         effect: EffectOutbox.OrchestrationEffectV2,
+        claimOwner: string,
         cause: Cause.Cause<unknown>,
       ) =>
         Cause.hasInterruptsOnly(cause)
@@ -612,7 +676,7 @@ export const layerWithOptions = (
           : outbox
               .retry({
                 effectId: effect.id,
-                workerId,
+                workerId: claimOwner,
                 error: `Worker failed before settling the claimed effect: ${Cause.pretty(cause)}`,
                 delayMs: 0,
               })
@@ -638,13 +702,14 @@ export const layerWithOptions = (
               );
       const terminalizeClaim = (
         effect: EffectOutbox.OrchestrationEffectV2,
+        claimOwner: string,
         cause: Cause.Cause<unknown>,
       ) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.void;
         return outbox
           .fail({
             effectId: effect.id,
-            workerId,
+            workerId: claimOwner,
             error: `Worker failed to settle a process-bound effect after execution started: ${Cause.pretty(cause)}`,
           })
           .pipe(
@@ -676,18 +741,24 @@ export const layerWithOptions = (
       };
       const recoverPostSuccessSettlement = (
         effect: EffectOutbox.OrchestrationEffectV2,
+        claimOwner: string,
         cause: Cause.Cause<unknown>,
       ) =>
         EffectOutbox.REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS.some(
           (effectType) => effectType === effect.request.type,
         )
-          ? requeueClaim(effect, cause)
-          : terminalizeClaim(effect, cause);
+          ? requeueClaim(effect, claimOwner, cause)
+          : terminalizeClaim(effect, claimOwner, cause);
 
       const runOnce = (excludeRestartContinuations = false) =>
         Effect.gen(function* () {
+          const claimOwner = yield* nextClaimOwner;
           const claimExit = yield* Effect.exit(
-            outbox.claimNext({ workerId, leaseDurationMs, excludeRestartContinuations }),
+            outbox.claimNext({
+              workerId: claimOwner,
+              leaseDurationMs,
+              excludeRestartContinuations,
+            }),
           );
           yield* increment(orchestrationEffectClaimsTotal, {
             result: Exit.isFailure(claimExit)
@@ -707,7 +778,7 @@ export const layerWithOptions = (
           // then still win the execution race instead of falling into the gap
           // between the read and signal registration.
           const cancellation = outbox
-            .awaitCancellation(effect.id)
+            .awaitCancellation(effect.id, claimOwner)
             .pipe(Effect.as("cancelled" as const));
           const cancelledBeforeExecution = yield* Effect.gen(function* () {
             const claimedAt = DateTime.toEpochMillis(yield* DateTime.now);
@@ -722,32 +793,101 @@ export const layerWithOptions = (
               ),
               Duration.millis(Math.max(0, claimedAt - eligibleAt)),
             );
-            // Cancellation can commit after the durable claim but before the
-            // process-local Deferred is registered. Re-read the authoritative row
-            // once before starting external work; later cancellations use the
-            // Deferred raced below.
-            if (yield* wasCancelled(effect.id)) {
-              yield* outbox.clearCancellation(effect.id);
+            // Cancellation or lease reclamation can commit after the durable claim
+            // but before the process-local Deferred is registered. Re-read the
+            // authoritative row once before starting external work; later
+            // cancellations use the Deferred raced below.
+            if (yield* wasCancelledOrReclaimed(effect, claimOwner)) {
+              yield* outbox.clearCancellation(effect.id, claimOwner);
               return true;
             }
             return false;
-          }).pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
+          }).pipe(Effect.onError((cause) => requeueClaim(effect, claimOwner, cause)));
           if (cancelledBeforeExecution) return true;
 
+          const leaseLost = yield* Deferred.make<void>();
+          // Supervised child fiber: automatically interrupted if `runOnce` exits or is interrupted.
+          const heartbeatFiber = yield* Effect.gen(function* () {
+            while (true) {
+              yield* Effect.sleep(Duration.millis(leaseHeartbeatIntervalMs));
+              const renewed = yield* outbox
+                .renewLease({
+                  effectId: effect.id,
+                  workerId: claimOwner,
+                  leaseDurationMs,
+                })
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Cause.hasInterruptsOnly(cause)
+                      ? Effect.failCause(cause)
+                      : Effect.logWarning("Orchestration effect lease renewal failed", {
+                          effectId: effect.id,
+                          effectType: effect.request.type,
+                          error: Cause.pretty(cause),
+                        }).pipe(Effect.as(true)),
+                  ),
+                );
+              if (!renewed) {
+                yield* Effect.logWarning(
+                  "Orchestration effect lease renewal lost ownership; aborting execution",
+                  {
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    workerId: claimOwner,
+                  },
+                );
+                yield* Deferred.succeed(leaseLost, undefined);
+                return;
+              }
+            }
+          }).pipe(Effect.forkChild);
+          const leaseLostAbort = Deferred.await(leaseLost).pipe(Effect.as("lease_lost" as const));
           const execution = executor
             .execute(effect, { willRetry: effect.attemptCount < maxAttempts })
-            .pipe(Effect.as("executed" as const));
-          const exit = yield* Effect.exit(Effect.raceFirst(execution, cancellation)).pipe(
-            Effect.ensuring(outbox.clearCancellation(effect.id)),
+            .pipe(
+              Effect.timeoutOption(Duration.millis(effectTimeoutMs)),
+              Effect.flatMap(
+                Option.match({
+                  onNone: () =>
+                    Effect.fail(
+                      new OrchestrationEffectExecutionError({
+                        effectId: effect.id,
+                        effectType: effect.request.type,
+                        cause: `Orchestration effect timed out after ${effectTimeoutMs}ms.`,
+                      }),
+                    ),
+                  onSome: () => Effect.succeed("executed" as const),
+                }),
+              ),
+            );
+          const exit = yield* Effect.exit(
+            Effect.raceFirst(execution, Effect.raceFirst(cancellation, leaseLostAbort)),
+          ).pipe(
+            Effect.ensuring(
+              Fiber.interrupt(heartbeatFiber).pipe(
+                Effect.andThen(outbox.clearCancellation(effect.id, claimOwner)),
+              ),
+            ),
           );
           if (Exit.isSuccess(exit) && exit.value === "cancelled") {
             return true;
           }
+          if (Exit.isSuccess(exit) && exit.value === "lease_lost") {
+            if (yield* wasCancelledOrReclaimed(effect, claimOwner)) return true;
+            return yield* new OrchestrationEffectWorkerError({
+              operation: "heartbeat",
+              effectId: effect.id,
+              cause: "The worker lost its effect lease during execution.",
+            });
+          }
           if (Exit.isSuccess(exit)) {
             return yield* Effect.gen(function* () {
-              const completed = yield* outbox.succeed({ effectId: effect.id, workerId });
+              const completed = yield* outbox.succeed({
+                effectId: effect.id,
+                workerId: claimOwner,
+              });
               if (!completed) {
-                if (yield* wasCancelled(effect.id)) return true;
+                if (yield* wasCancelledOrReclaimed(effect, claimOwner)) return true;
                 return yield* new OrchestrationEffectWorkerError({
                   operation: "complete",
                   effectId: effect.id,
@@ -755,7 +895,9 @@ export const layerWithOptions = (
                 });
               }
               return true;
-            }).pipe(Effect.onError((cause) => recoverPostSuccessSettlement(effect, cause)));
+            }).pipe(
+              Effect.onError((cause) => recoverPostSuccessSettlement(effect, claimOwner, cause)),
+            );
           }
 
           const prettyError = Cause.pretty(exit.cause);
@@ -784,22 +926,27 @@ export const layerWithOptions = (
           // session-open failures or once attempts are exhausted.
           const updated = nonRetryableInterrupt
             ? yield* outbox
-                .succeed({ effectId: effect.id, workerId })
-                .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
+                .succeed({ effectId: effect.id, workerId: claimOwner })
+                .pipe(Effect.onError((cause) => terminalizeClaim(effect, claimOwner, cause)))
             : nonRetryableTurnStart || effect.attemptCount >= maxAttempts
               ? yield* outbox
-                  .fail({ effectId: effect.id, workerId, error })
-                  .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
+                  .fail({ effectId: effect.id, workerId: claimOwner, error })
+                  .pipe(Effect.onError((cause) => terminalizeClaim(effect, claimOwner, cause)))
               : yield* outbox
                   .retry({
                     effectId: effect.id,
-                    workerId,
+                    workerId: claimOwner,
                     error,
-                    delayMs: Math.min(30_000, 100 * 2 ** Math.max(0, effect.attemptCount - 1)),
+                    delayMs: computeEffectRetryDelayMs({
+                      attemptCount: effect.attemptCount,
+                      baseDelayMs: retryBaseDelayMs,
+                      maxDelayMs: retryMaxDelayMs,
+                      ...(jitterRandom === undefined ? {} : { random: jitterRandom }),
+                    }),
                   })
-                  .pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
+                  .pipe(Effect.onError((cause) => requeueClaim(effect, claimOwner, cause)));
           if (!updated) {
-            if (yield* wasCancelled(effect.id)) return true;
+            if (yield* wasCancelledOrReclaimed(effect, claimOwner)) return true;
             return yield* new OrchestrationEffectWorkerError({
               operation: "reschedule",
               effectId: effect.id,

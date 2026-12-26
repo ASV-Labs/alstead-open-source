@@ -37,6 +37,7 @@ export const SPLIT_LAYOUT_MIN_HEIGHT = 600;
 
 export const SPLIT_SIDEBAR_MIN_WIDTH = 280;
 const SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH = 380;
+const FOLDABLE_CREASE_THREADS_MAX_WIDTH = 420;
 const FOLDABLE_SPLIT_DETAIL_MIN_WIDTH = 280;
 
 export const AUXILIARY_PANE_MIN_CONTENT_WIDTH = 960;
@@ -70,14 +71,24 @@ export const AUXILIARY_PANE_MAX_WIDTH = 480;
 const AUXILIARY_PANE_DEFAULT_MAX_WIDTH = 320;
 const FILE_INSPECTOR_MIN_VIEWPORT_WIDTH = 820;
 const FILE_INSPECTOR_MIN_MAIN_WIDTH = 560;
+export const FOLDABLE_DUAL_CANVAS_MIN_WIDTH = 600;
+const FOLDABLE_DUAL_CANVAS_MIN_MAIN_WIDTH = 280;
 
 export type LayoutVariant = "compact" | "split";
+
+export interface VerticalHingeDivision {
+  readonly x: number;
+  readonly width: number;
+}
 
 export interface Layout {
   readonly variant: LayoutVariant;
   readonly usesSplitView: boolean;
   readonly listPaneWidth: number | null;
   readonly listPaneGap?: number;
+  readonly hasHinge?: boolean;
+  readonly verticalDivision?: VerticalHingeDivision;
+  readonly verticalCrease?: VerticalHingeDivision;
   readonly shellPadding: number;
 }
 
@@ -88,6 +99,8 @@ export interface WorkspacePaneLayout {
   readonly supportsAuxiliaryPane: boolean;
   readonly auxiliaryPaneVisible: boolean;
   readonly auxiliaryPaneWidth: number | null;
+  readonly auxiliaryPaneGap?: number;
+  readonly hingeAligned?: boolean;
 }
 
 export interface FileInspectorPaneLayout {
@@ -113,9 +126,21 @@ export function deriveLayout(input: {
   readonly width: number;
   readonly height: number;
   readonly nativeMetrics?: NativeLayoutMetrics | null;
+  /** Width of chrome placed before the list pane (e.g. Android 80dp navigation rail). */
+  readonly leadingChromeWidth?: number;
+  /** Alias for leadingChromeWidth (Cycle 1 foldable rail compatibility). */
+  readonly reservedLeadingWidth?: number;
+  /** Always snap to a flat vertical crease even when the sidebar would exceed 420dp (e.g. Board). */
+  readonly snapCreaseToPane?: boolean;
 }): Layout {
   const { width, height } = input;
   const metrics = input.nativeMetrics;
+  const leadingChromeWidth =
+    input.leadingChromeWidth !== undefined && Number.isFinite(input.leadingChromeWidth)
+      ? Math.max(0, input.leadingChromeWidth)
+      : input.reservedLeadingWidth !== undefined && Number.isFinite(input.reservedLeadingWidth)
+        ? Math.max(0, input.reservedLeadingWidth)
+        : 0;
   const usableWidth = width - (metrics?.safeArea.left ?? 0) - (metrics?.safeArea.right ?? 0);
   // UIKit's size class (iPhone Duo) and Android's Jetpack WindowManager
   // FoldingFeature (Galaxy Z Fold 8 / Fold 8 Ultra) both report foldable
@@ -124,9 +149,12 @@ export function deriveLayout(input: {
   // foldable enters two-pane list-detail cleanly.
   const hasFoldableGeometry =
     metrics &&
-    (metrics.hasHinge === true ||
+    (metrics.foldInWindow === true ||
       metrics.verticalBarEdge !== "none" ||
-      metrics.reservedRegions.some((region) => region.kind === "division"));
+      metrics.reservedRegions.some(
+        (region) => region.kind === "division" || region.kind === "crease",
+      ) ||
+      (metrics.foldInWindow === undefined && metrics.hasHinge === true));
   const wideEnoughForSplit = hasFoldableGeometry
     ? metrics.horizontalSizeClass === "regular" &&
       usableWidth >= MEDIUM_WINDOW_MIN_WIDTH &&
@@ -147,17 +175,69 @@ export function deriveLayout(input: {
       region.kind === "division" &&
       region.height >= height / 2 &&
       region.x - metrics.safeArea.left >= SPLIT_SIDEBAR_MIN_WIDTH &&
+      (leadingChromeWidth === 0 || region.x - leadingChromeWidth - metrics.safeArea.left >= 120) &&
       width - region.x - region.width - metrics.safeArea.right >= FOLDABLE_SPLIT_DETAIL_MIN_WIDTH,
   );
+  const crease = !division
+    ? metrics?.reservedRegions.find(
+        (region) =>
+          region.kind === "crease" &&
+          region.height >= height / 2 &&
+          region.x - metrics.safeArea.left >= SPLIT_SIDEBAR_MIN_WIDTH &&
+          width - region.x - region.width - metrics.safeArea.right >=
+            FOLDABLE_SPLIT_DETAIL_MIN_WIDTH,
+      )
+    : undefined;
+
+  const creaseSidebarWidth =
+    crease !== undefined ? Math.round(crease.x - leadingChromeWidth) : null;
+  const shouldSnapToCrease =
+    creaseSidebarWidth !== null &&
+    creaseSidebarWidth >= SPLIT_SIDEBAR_MIN_WIDTH &&
+    (input.snapCreaseToPane === true || creaseSidebarWidth <= FOLDABLE_CREASE_THREADS_MAX_WIDTH);
+
+  const listPaneWidth =
+    division !== undefined
+      ? Math.round(division.x - leadingChromeWidth)
+      : shouldSnapToCrease && creaseSidebarWidth !== null
+        ? creaseSidebarWidth
+        : clamp(Math.round(width * 0.32), SPLIT_SIDEBAR_MIN_WIDTH, SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH);
+
   return {
     variant: "split",
     usesSplitView: true,
-    listPaneWidth:
-      division?.x ??
-      clamp(Math.round(width * 0.32), SPLIT_SIDEBAR_MIN_WIDTH, SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH),
-    ...(division ? { listPaneGap: division.width } : {}),
+    listPaneWidth,
+    ...(division
+      ? {
+          listPaneGap: division.width,
+          verticalDivision: { x: division.x, width: division.width },
+        }
+      : {}),
+    ...(crease
+      ? {
+          verticalCrease: { x: crease.x, width: crease.width },
+        }
+      : {}),
+    ...(metrics?.hasHinge === true ? { hasHinge: true } : {}),
     shellPadding: 0,
   };
+}
+
+function isFoldableDualCanvasViewport(
+  layout: Layout,
+  viewportWidth: number,
+  allowDualCanvas?: boolean,
+): boolean {
+  if (!layout.usesSplitView || viewportWidth < FOLDABLE_DUAL_CANVAS_MIN_WIDTH) {
+    return false;
+  }
+  if (layout.verticalDivision !== undefined || layout.verticalCrease !== undefined) {
+    return true;
+  }
+  return (
+    (allowDualCanvas === true || layout.hasHinge === true) &&
+    viewportWidth < FILE_INSPECTOR_MIN_VIEWPORT_WIDTH
+  );
 }
 
 export function deriveWorkspacePaneLayout(input: {
@@ -167,6 +247,7 @@ export function deriveWorkspacePaneLayout(input: {
   readonly auxiliaryPanePreferredVisible: boolean;
   readonly auxiliaryPaneRole?: WorkspaceAuxiliaryPaneRole;
   readonly auxiliaryPanePreferredWidth?: number;
+  readonly allowDualCanvas?: boolean;
 }): WorkspacePaneLayout {
   const viewportWidth = Math.max(0, input.viewportWidth);
   const auxiliaryPaneRole = input.auxiliaryPaneRole ?? "supplementary";
@@ -177,34 +258,73 @@ export function deriveWorkspacePaneLayout(input: {
     : 0;
 
   if (auxiliaryPaneRole === "inspector") {
-    const fileInspector = deriveFileInspectorPaneLayout({
+    const foldableDualCanvas = isFoldableDualCanvasViewport(
+      input.layout,
+      viewportWidth,
+      input.allowDualCanvas,
+    );
+    const verticalHinge = input.layout.verticalDivision ?? input.layout.verticalCrease;
+    const minMainWidth = foldableDualCanvas
+      ? FOLDABLE_DUAL_CANVAS_MIN_MAIN_WIDTH
+      : FILE_INSPECTOR_MIN_MAIN_WIDTH;
+    const initialFileInspector = deriveFileInspectorPaneLayout({
       layout: input.layout,
       viewportWidth,
       preferredWidth: input.auxiliaryPanePreferredWidth,
       reservedLeadingWidth: preferredPrimarySidebarWidth,
+      allowDualCanvas: input.allowDualCanvas,
     });
-    const auxiliaryPaneVisible = fileInspector.supported && input.auxiliaryPanePreferredVisible;
+    const auxiliaryPaneVisible =
+      initialFileInspector.supported && input.auxiliaryPanePreferredVisible;
     const primarySidebarSuppressedByAuxiliary =
       preferredPrimarySidebarVisible &&
       auxiliaryPaneVisible &&
-      fileInspector.width !== null &&
+      initialFileInspector.width !== null &&
       input.layout.listPaneWidth !== null &&
-      viewportWidth -
-        input.layout.listPaneWidth -
-        (input.layout.listPaneGap ?? 0) -
-        fileInspector.width <
-        FILE_INSPECTOR_MIN_MAIN_WIDTH;
+      (foldableDualCanvas ||
+        viewportWidth -
+          input.layout.listPaneWidth -
+          (input.layout.listPaneGap ?? 0) -
+          initialFileInspector.width <
+          minMainWidth);
     const primarySidebarVisible =
       preferredPrimarySidebarVisible && !primarySidebarSuppressedByAuxiliary;
     const primarySidebarWidth = primarySidebarVisible ? preferredPrimarySidebarWidth : 0;
+    const contentPaneWidth = Math.max(0, viewportWidth - primarySidebarWidth);
+    // Recompute inspector width after sidebar suppression so tablets (820-1199dp)
+    // aren't pinned at the 260dp floor by a sidebar that has already been hidden.
+    const fileInspector = primarySidebarSuppressedByAuxiliary
+      ? deriveFileInspectorPaneLayout({
+          layout: input.layout,
+          viewportWidth,
+          preferredWidth: input.auxiliaryPanePreferredWidth,
+          reservedLeadingWidth: 0,
+          allowDualCanvas: input.allowDualCanvas,
+        })
+      : initialFileInspector;
+    const hingeAlignedSplit =
+      auxiliaryPaneVisible &&
+      !primarySidebarVisible &&
+      verticalHinge !== undefined &&
+      verticalHinge.x >= FOLDABLE_DUAL_CANVAS_MIN_MAIN_WIDTH &&
+      viewportWidth - verticalHinge.x - verticalHinge.width >= AUXILIARY_PANE_MIN_WIDTH;
+    const auxiliaryPaneGap =
+      hingeAlignedSplit && input.layout.verticalDivision && input.layout.verticalDivision.width > 0
+        ? input.layout.verticalDivision.width
+        : undefined;
+    const auxiliaryPaneWidth = hingeAlignedSplit
+      ? Math.round(viewportWidth - verticalHinge!.x - verticalHinge!.width)
+      : fileInspector.width;
 
     return {
       primarySidebarVisible,
       primarySidebarSuppressedByAuxiliary,
-      contentPaneWidth: Math.max(0, viewportWidth - primarySidebarWidth),
+      contentPaneWidth,
       supportsAuxiliaryPane: fileInspector.supported,
       auxiliaryPaneVisible,
-      auxiliaryPaneWidth: fileInspector.width,
+      auxiliaryPaneWidth,
+      ...(auxiliaryPaneGap !== undefined ? { auxiliaryPaneGap } : {}),
+      ...(hingeAlignedSplit ? { hingeAligned: true } : {}),
     };
   }
 
@@ -238,29 +358,61 @@ export function deriveFileInspectorPaneLayout(input: {
   readonly viewportWidth: number;
   readonly preferredWidth?: number;
   readonly reservedLeadingWidth?: number;
+  readonly allowDualCanvas?: boolean;
 }): FileInspectorPaneLayout {
   const viewportWidth = Math.max(0, input.viewportWidth);
   const reservedLeadingWidth = Number.isFinite(input.reservedLeadingWidth)
     ? Math.max(0, input.reservedLeadingWidth ?? 0)
     : 0;
-  const availableContentWidth = Math.max(0, viewportWidth - reservedLeadingWidth);
+  const foldableDualCanvas = isFoldableDualCanvasViewport(
+    input.layout,
+    viewportWidth,
+    input.allowDualCanvas,
+  );
   const supported =
-    input.layout.usesSplitView && viewportWidth >= FILE_INSPECTOR_MIN_VIEWPORT_WIDTH;
+    input.layout.usesSplitView &&
+    (viewportWidth >= FILE_INSPECTOR_MIN_VIEWPORT_WIDTH || foldableDualCanvas);
 
+  if (!supported) {
+    return { supported: false, width: null };
+  }
+
+  if (foldableDualCanvas) {
+    const hinge = input.layout.verticalDivision ?? input.layout.verticalCrease;
+    if (
+      hinge !== undefined &&
+      hinge.x >= FOLDABLE_DUAL_CANVAS_MIN_MAIN_WIDTH &&
+      viewportWidth - hinge.x - hinge.width >= AUXILIARY_PANE_MIN_WIDTH
+    ) {
+      return {
+        supported: true,
+        width: Math.round(viewportWidth - hinge.x - hinge.width),
+      };
+    }
+    const halfWidth = Math.round(viewportWidth * 0.48);
+    return {
+      supported: true,
+      width: constrainAuxiliaryPaneWidth({
+        preferredWidth: input.preferredWidth ?? halfWidth,
+        availableWidth: viewportWidth,
+        minMainWidth: FOLDABLE_DUAL_CANVAS_MIN_MAIN_WIDTH,
+      }),
+    };
+  }
+
+  const availableContentWidth = Math.max(0, viewportWidth - reservedLeadingWidth);
   return {
-    supported,
-    width: supported
-      ? constrainAuxiliaryPaneWidth({
-          preferredWidth:
-            input.preferredWidth ??
-            clamp(
-              Math.round(availableContentWidth * 0.28),
-              AUXILIARY_PANE_MIN_WIDTH,
-              AUXILIARY_PANE_DEFAULT_MAX_WIDTH,
-            ),
-          availableWidth: availableContentWidth,
-        })
-      : null,
+    supported: true,
+    width: constrainAuxiliaryPaneWidth({
+      preferredWidth:
+        input.preferredWidth ??
+        clamp(
+          Math.round(availableContentWidth * 0.28),
+          AUXILIARY_PANE_MIN_WIDTH,
+          AUXILIARY_PANE_DEFAULT_MAX_WIDTH,
+        ),
+      availableWidth: availableContentWidth,
+    }),
   };
 }
 
@@ -271,6 +423,7 @@ export function deriveFileInspectorPaneLayout(input: {
 export function constrainAuxiliaryPaneWidth(input: {
   readonly preferredWidth: number;
   readonly availableWidth: number;
+  readonly minMainWidth?: number;
 }): number {
   const safePreferredWidth = Number.isFinite(input.preferredWidth)
     ? input.preferredWidth
@@ -278,9 +431,10 @@ export function constrainAuxiliaryPaneWidth(input: {
   const availableWidth = Number.isFinite(input.availableWidth)
     ? Math.max(0, input.availableWidth)
     : 0;
+  const minMainWidth = input.minMainWidth ?? FILE_INSPECTOR_MIN_MAIN_WIDTH;
   const maxWidth = Math.max(
     AUXILIARY_PANE_MIN_WIDTH,
-    Math.min(AUXILIARY_PANE_MAX_WIDTH, availableWidth - FILE_INSPECTOR_MIN_MAIN_WIDTH),
+    Math.min(AUXILIARY_PANE_MAX_WIDTH, availableWidth - minMainWidth),
   );
   return clamp(Math.round(safePreferredWidth), AUXILIARY_PANE_MIN_WIDTH, maxWidth);
 }

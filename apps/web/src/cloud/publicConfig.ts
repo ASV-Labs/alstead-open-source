@@ -1,4 +1,4 @@
-import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+import { normalizeSecureRelayUrl } from "@alstead/shared/relayUrl";
 
 export interface CloudPublicConfig {
   readonly relayUrl: string | null;
@@ -16,7 +16,7 @@ function normalizeSecureUrl(value: string): string | null {
 export function resolveCloudPublicConfig(): CloudPublicConfig {
   return {
     relayUrl: normalizeSecureRelayUrl(
-      (import.meta.env.VITE_T3CODE_RELAY_URL as string | undefined) ?? "",
+      (import.meta.env.VITE_ALSTEAD_RELAY_URL as string | undefined) ?? "",
     ),
   };
 }
@@ -36,11 +36,11 @@ export function hasCloudPublicConfig(): boolean {
 
 /**
  * Where Use from your phone points people to get the phone app, baked at build time from
- * `T3CODE_PHONE_APP_URL`. Null when unset or not https: the settings then give text-only
+ * `ALSTEAD_PHONE_APP_URL`. Null when unset or not https: the settings then give text-only
  * instructions instead of a QR code.
  */
 export function resolvePhoneAppUrl(): string | null {
   return normalizeSecureUrl(
-    (import.meta.env.VITE_T3CODE_PHONE_APP_URL as string | undefined)?.trim() ?? "",
+    (import.meta.env.VITE_ALSTEAD_PHONE_APP_URL as string | undefined)?.trim() ?? "",
   );
 }

@@ -3,7 +3,7 @@ import {
   type BackgroundScene,
   MAX_BACKGROUND_PANEL_OPACITY,
   MIN_BACKGROUND_PANEL_OPACITY,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 /**
  * The photographs behind the window. They are the same owned collection as

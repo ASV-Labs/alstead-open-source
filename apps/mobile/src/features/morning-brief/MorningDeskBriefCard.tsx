@@ -3,8 +3,8 @@ import {
   formatMorningBriefRunHourLabel,
   resolveMorningBriefFallbackReason,
   TASK_LANE_LABELS,
-} from "@t3tools/client-runtime/task-routing";
-import type { MorningBriefAction } from "@t3tools/contracts";
+} from "@alstead/client-runtime/task-routing";
+import type { MorningBriefAction } from "@alstead/contracts";
 import { useState } from "react";
 import { Pressable, Switch, View, useWindowDimensions } from "react-native";
 

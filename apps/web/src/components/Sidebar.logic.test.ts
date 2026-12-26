@@ -1,4 +1,4 @@
-import { presentThreadShell } from "@t3tools/client-runtime/state/models";
+import { presentThreadShell } from "@alstead/client-runtime/state/models";
 import * as DateTime from "effect/DateTime";
 import { deriveActiveWorkStartedAt } from "../session-logic.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -26,6 +26,8 @@ import {
   pinOrderKeyBetween,
   reduceSidebarProjectScopeMenuState,
   resolveAdjacentThreadId,
+  resolveSidebarRovingFocusIndex,
+  resolveSidebarRovingTabStopKey,
   resolveSidebarSweepKeys,
   resolveSidebarStageBadgeLabel,
   resolveSidebarThreadSection,
@@ -56,8 +58,8 @@ import {
   resolveSidebarDropVerb,
   sidebarRowsNeedProviderIcons,
 } from "./Sidebar.logic";
-import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
-import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
+import { threadSearchMatchKey } from "@alstead/client-runtime/state/thread-search";
+import { sortSettledThreads } from "@alstead/client-runtime/state/thread-sort";
 import {
   EnvironmentId,
   InferenceServerId,
@@ -65,7 +67,7 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import {
   DEFAULT_INTERACTION_MODE,
@@ -2188,5 +2190,76 @@ describe("sidebarRowsNeedProviderIcons", () => {
 
   it("shows icons when one thread switched provider partway", () => {
     expect(sidebarRowsNeedProviderIcons([thread(claude, [codex, claude])])).toBe(true);
+  });
+});
+
+describe("resolveSidebarRovingFocusIndex", () => {
+  it("moves across thread rows with ArrowDown, ArrowUp, Home, and End and clamps at boundaries", () => {
+    expect(resolveSidebarRovingFocusIndex(0, 4, "ArrowDown")).toBe(1);
+    expect(resolveSidebarRovingFocusIndex(3, 4, "ArrowDown")).toBe(3);
+    expect(resolveSidebarRovingFocusIndex(2, 4, "ArrowUp")).toBe(1);
+    expect(resolveSidebarRovingFocusIndex(0, 4, "ArrowUp")).toBe(0);
+    expect(resolveSidebarRovingFocusIndex(2, 4, "Home")).toBe(0);
+    expect(resolveSidebarRovingFocusIndex(1, 4, "End")).toBe(3);
+  });
+
+  it("ignores non-navigation keys and invalid indices", () => {
+    expect(resolveSidebarRovingFocusIndex(1, 4, "Enter")).toBeNull();
+    expect(resolveSidebarRovingFocusIndex(1, 4, "ArrowLeft")).toBeNull();
+    expect(resolveSidebarRovingFocusIndex(-1, 4, "ArrowDown")).toBeNull();
+    expect(resolveSidebarRovingFocusIndex(0, 0, "ArrowDown")).toBeNull();
+  });
+});
+
+describe("resolveSidebarRovingTabStopKey", () => {
+  it("prefers focused row, falls back to active row, then first visible row", () => {
+    const orderedRowKeys = ["env:t1", "env:t2", "env:t3"];
+    expect(
+      resolveSidebarRovingTabStopKey({
+        orderedRowKeys,
+        focusedRowKey: "env:t3",
+        activeRowKey: "env:t2",
+      }),
+    ).toBe("env:t3");
+    expect(
+      resolveSidebarRovingTabStopKey({
+        orderedRowKeys,
+        focusedRowKey: "env:removed",
+        activeRowKey: "env:t2",
+      }),
+    ).toBe("env:t2");
+    expect(
+      resolveSidebarRovingTabStopKey({
+        orderedRowKeys,
+        focusedRowKey: null,
+        activeRowKey: null,
+      }),
+    ).toBe("env:t1");
+    expect(
+      resolveSidebarRovingTabStopKey({
+        orderedRowKeys: [],
+        focusedRowKey: null,
+        activeRowKey: null,
+      }),
+    ).toBeNull();
+  });
+
+  it("supports focused or active draft rows when drafts are visible", () => {
+    expect(
+      resolveSidebarRovingTabStopKey({
+        orderedRowKeys: ["env:t1"],
+        focusedRowKey: "draft:d1",
+        activeRowKey: "env:t1",
+        allowUnlistedFocusedDraft: true,
+      }),
+    ).toBe("draft:d1");
+    expect(
+      resolveSidebarRovingTabStopKey({
+        orderedRowKeys: ["env:t1"],
+        focusedRowKey: "draft:d1",
+        activeRowKey: "env:t1",
+        allowUnlistedFocusedDraft: false,
+      }),
+    ).toBe("env:t1");
   });
 });

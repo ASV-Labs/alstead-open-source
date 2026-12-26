@@ -2,8 +2,10 @@ import type {
   InferenceGatewayQueue,
   InferenceRequestPurpose,
   InferenceServerId,
+  InferenceServerModel,
   ThreadId,
-} from "@t3tools/contracts";
+  UnifiedMemoryTelemetry,
+} from "@alstead/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -39,6 +41,158 @@ export interface AdmissionTicket {
   readonly threadId?: ThreadId | undefined;
 }
 
+export interface AdmissionQueueStats {
+  readonly activeCount: number;
+  readonly waitingCount: number;
+  readonly interactiveCount: number;
+}
+
+export type MemoryFitAction = "allow" | "warn" | "downgrade";
+
+export interface MemoryFitCheckInput {
+  readonly model: Pick<
+    InferenceServerModel,
+    "id" | "sizeBytes" | "servedContextWindow" | "kvCacheBytesPerToken" | "kvCacheWindowBytes"
+  >;
+  readonly memory: Pick<
+    UnifiedMemoryTelemetry,
+    "availableGb" | "totalGb" | "pressure" | "vramTotalGb" | "vramUsedGb" | "unifiedMemory"
+  >;
+  /** Effective context tokens for KV cache headroom estimation (defaults to servedContextWindow or 8192). */
+  readonly contextTokens?: number;
+  /** Resident models already occupy memory, so only KV headroom and critical pressure apply. */
+  readonly alreadyResident?: boolean;
+}
+
+export interface MemoryFitVerdict {
+  readonly action: MemoryFitAction;
+  readonly fit: boolean;
+  readonly estimatedRequiredGb: number;
+  readonly availableHeadroomGb: number;
+  readonly kvCacheGb: number;
+  readonly reason: string | null;
+}
+
+const GIB = 1024 ** 3;
+const DEFAULT_KV_CONTEXT_TOKENS = 8_192;
+const UNIFIED_RAM_RESERVE_GB = 2.0;
+const DISCRETE_VRAM_RESERVE_GB = 1.0;
+
+function estimateWeightsGb(model: MemoryFitCheckInput["model"]): number {
+  if (model.sizeBytes !== undefined && Number.isFinite(model.sizeBytes) && model.sizeBytes > 0) {
+    return model.sizeBytes / GIB;
+  }
+  const match = /(?:^|[:\-_/@])(\d+(?:\.\d+)?)\s*b(?:$|[:\-_/@a-z])/i.exec(model.id);
+  if (match !== null) {
+    const billions = Number(match[1]);
+    if (Number.isFinite(billions) && billions > 0) {
+      return billions * 0.65;
+    }
+  }
+  return 0;
+}
+
+function estimateKvCacheGb(
+  model: MemoryFitCheckInput["model"],
+  weightsGb: number,
+  contextTokens: number,
+): number {
+  if (
+    model.kvCacheBytesPerToken !== undefined &&
+    Number.isFinite(model.kvCacheBytesPerToken) &&
+    model.kvCacheBytesPerToken >= 0
+  ) {
+    const bytes =
+      model.kvCacheBytesPerToken * contextTokens + Math.max(0, model.kvCacheWindowBytes ?? 0);
+    return bytes / GIB;
+  }
+  // Conservative fallback when GGUF KV attention metadata is absent.
+  const baseWeights = weightsGb > 0 ? weightsGb : 4;
+  return Math.max(0.25, baseWeights * 0.03 * (contextTokens / DEFAULT_KV_CONTEXT_TOKENS));
+}
+
+/**
+ * Pre-flight VRAM / Unified-Memory pressure and KV headroom guardrail.
+ * Checks available VRAM (discrete NVIDIA) or Unified/System RAM minus an OS reserve against
+ * model weights + KV cache footprint, returning `"allow"`, `"warn"`, or `"downgrade"`.
+ */
+export function evaluateMemoryFitGuardrail(input: MemoryFitCheckInput): MemoryFitVerdict {
+  const round2 = (value: number) => Math.max(0, Number(value.toFixed(2)));
+  const hasDiscreteVram =
+    input.memory.vramTotalGb !== undefined &&
+    input.memory.vramUsedGb !== undefined &&
+    Number.isFinite(input.memory.vramTotalGb) &&
+    input.memory.vramTotalGb > 0;
+  const rawAvailableGb = hasDiscreteVram
+    ? Math.max(0, input.memory.vramTotalGb! - input.memory.vramUsedGb!)
+    : Math.max(0, input.memory.availableGb);
+  const reserveGb = hasDiscreteVram ? DISCRETE_VRAM_RESERVE_GB : UNIFIED_RAM_RESERVE_GB;
+  const availableHeadroomGb = round2(Math.max(0, rawAvailableGb - reserveGb));
+
+  const fullWeightsGb = estimateWeightsGb(input.model);
+  const weightsGb = input.alreadyResident === true ? 0 : fullWeightsGb;
+  const hasExactKvMetadata =
+    input.model.kvCacheBytesPerToken !== undefined &&
+    Number.isFinite(input.model.kvCacheBytesPerToken) &&
+    input.model.kvCacheBytesPerToken >= 0;
+  const defaultCtxTokens = hasExactKvMetadata
+    ? (input.model.servedContextWindow ?? DEFAULT_KV_CONTEXT_TOKENS)
+    : Math.min(input.model.servedContextWindow ?? DEFAULT_KV_CONTEXT_TOKENS, 32_768);
+  const ctxTokens = Math.max(1_024, Math.floor(input.contextTokens ?? defaultCtxTokens));
+  const kvCacheGb = round2(estimateKvCacheGb(input.model, fullWeightsGb, ctxTokens));
+  const estimatedRequiredGb = round2(weightsGb + kvCacheGb);
+
+  if (input.alreadyResident !== true && estimatedRequiredGb > availableHeadroomGb) {
+    return {
+      action: "downgrade",
+      fit: false,
+      estimatedRequiredGb,
+      availableHeadroomGb,
+      kvCacheGb,
+      reason: `Estimated model + KV cache (${estimatedRequiredGb} GB) exceeds available memory headroom (${availableHeadroomGb} GB).`,
+    };
+  }
+  if (
+    input.memory.pressure === "critical" &&
+    input.alreadyResident !== true &&
+    estimatedRequiredGb > availableHeadroomGb * 0.7
+  ) {
+    return {
+      action: "downgrade",
+      fit: false,
+      estimatedRequiredGb,
+      availableHeadroomGb,
+      kvCacheGb,
+      reason: `Critical host memory pressure (${input.memory.availableGb.toFixed(1)} GB free); downgrading oversized model (${estimatedRequiredGb} GB required).`,
+    };
+  }
+  if (
+    input.memory.pressure === "critical" ||
+    estimatedRequiredGb > availableHeadroomGb * 0.85 ||
+    (input.memory.pressure === "warn" &&
+      input.alreadyResident !== true &&
+      estimatedRequiredGb > availableHeadroomGb * 0.7)
+  ) {
+    return {
+      action: "warn",
+      fit: true,
+      estimatedRequiredGb,
+      availableHeadroomGb,
+      kvCacheGb,
+      reason: `Tight memory headroom (${estimatedRequiredGb} GB needed vs ${availableHeadroomGb} GB headroom; pressure=${input.memory.pressure}).`,
+    };
+  }
+
+  return {
+    action: "allow",
+    fit: true,
+    estimatedRequiredGb,
+    availableHeadroomGb,
+    kvCacheGb,
+    reason: null,
+  };
+}
+
 export class InferenceAdmission extends Context.Service<
   InferenceAdmission,
   {
@@ -46,8 +200,10 @@ export class InferenceAdmission extends Context.Service<
     readonly admit: (
       ticket: AdmissionTicket,
     ) => Effect.Effect<void, InferenceAdmissionError, Scope.Scope>;
+    /** Returns live active/waiting/interactive request counts (for safe background auto-unload). */
+    readonly getQueueStats?: (serverId?: InferenceServerId) => Effect.Effect<AdmissionQueueStats>;
   }
->()("t3/inference/InferenceAdmission") {}
+>()("@alstead/server/inference/InferenceAdmission") {}
 
 interface Entry {
   readonly seq: number;
@@ -64,7 +220,8 @@ interface ServerQueue {
 const RANK: Record<InferenceRequestPurpose, number> = {
   interactive: 0,
   scheduled: 1,
-  background: 2,
+  persistent: 2,
+  background: 3,
 };
 
 const orderWaiting = (waiting: ReadonlyArray<Entry>, now: number): ReadonlyArray<Entry> => {
@@ -201,7 +358,33 @@ const makeWithOptions = Effect.fn("InferenceAdmission.make")(function* (
     );
   });
 
-  return InferenceAdmission.of({ admit });
+  const getQueueStats = (serverId?: InferenceServerId): Effect.Effect<AdmissionQueueStats> =>
+    Ref.get(queues).pipe(
+      Effect.map((all) => {
+        let activeCount = 0;
+        let waitingCount = 0;
+        let interactiveCount = 0;
+        const inspect = (queue: ServerQueue) => {
+          activeCount += queue.active.length;
+          waitingCount += queue.waiting.length;
+          for (const entry of queue.active) {
+            if (entry.ticket.purpose === "interactive") interactiveCount += 1;
+          }
+          for (const entry of queue.waiting) {
+            if (entry.ticket.purpose === "interactive") interactiveCount += 1;
+          }
+        };
+        if (serverId !== undefined) {
+          const queue = all.get(serverId);
+          if (queue !== undefined) inspect(queue);
+        } else {
+          for (const queue of all.values()) inspect(queue);
+        }
+        return { activeCount, waitingCount, interactiveCount };
+      }),
+    );
+
+  return InferenceAdmission.of({ admit, getQueueStats });
 });
 
 /**

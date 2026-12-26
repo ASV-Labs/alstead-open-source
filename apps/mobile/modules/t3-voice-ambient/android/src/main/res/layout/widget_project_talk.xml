@@ -67,12 +67,15 @@
       android:layout_height="40dp"
       android:layout_weight="1"
       android:background="@drawable/widget_talk_speak_btn"
+      android:clickable="true"
+      android:focusable="true"
       android:gravity="center"
       android:orientation="horizontal"
       android:paddingLeft="14dp"
       android:paddingRight="14dp">
 
       <ImageView
+        android:id="@+id/widget_speak_icon"
         android:layout_width="18dp"
         android:layout_height="18dp"
         android:contentDescription="Speak"
@@ -83,6 +86,8 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginLeft="6dp"
+        android:ellipsize="end"
+        android:maxLines="1"
         android:text="Speak"
         android:textColor="#0D0F14"
         android:textSize="13sp"
@@ -95,6 +100,8 @@
       android:layout_height="40dp"
       android:layout_marginLeft="8dp"
       android:background="@drawable/widget_talk_chip_bg"
+      android:clickable="true"
+      android:focusable="true"
       android:gravity="center"
       android:paddingLeft="12dp"
       android:paddingRight="12dp"

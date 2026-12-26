@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { PullRequestReviewGuideStop } from "@t3tools/contracts";
-import type { ReviewGuideGenerationResult } from "@t3tools/provider-core/server/textGeneration";
+import type { PullRequestReviewGuideStop } from "@alstead/contracts";
+import type { ReviewGuideGenerationResult } from "@alstead/provider-core/server/textGeneration";
 
 import { normalizeReviewGuide, parseReviewGuideChange } from "./pullRequestReviewGuideNormalize.ts";
 
@@ -92,6 +92,32 @@ describe("parseReviewGuideChange", () => {
     });
     expect(change.hunks.get("src/gone.ts")).toEqual({ new: [], old: [{ start: 1, end: 20 }] });
     expect(change.hunks.get("docs/readme.md")).toEqual({ new: [{ start: 3, end: 3 }], old: [] });
+  });
+
+  it("parses diff headers for filenames with spaces, tabs, and quotes", () => {
+    const specialPatch = [
+      "diff --git a/a b.ts b/a b.ts",
+      "--- a/a b.ts\t",
+      "+++ b/a b.ts\t",
+      "@@ -0,0 +1,2 @@",
+      "+x",
+      'diff --git "a/c\\td.ts" "b/c\\td.ts"',
+      '--- "a/c\\td.ts"',
+      '+++ "b/c\\td.ts"',
+      "@@ -0,0 +1,1 @@",
+      "+y",
+      'diff --git "a/e\\"f.ts" "b/e\\"f.ts"',
+      '--- "a/e\\"f.ts"',
+      '+++ "b/e\\"f.ts"',
+      "@@ -0,0 +1,3 @@",
+      "+z",
+      "",
+    ].join("\n");
+    const parsed = parseReviewGuideChange('a b.ts\0c\td.ts\0e"f.ts\0', specialPatch);
+    expect([...parsed.hunks.keys()]).toEqual(["a b.ts", "c\td.ts", 'e"f.ts']);
+    expect(parsed.hunks.get("a b.ts")?.new).toEqual([{ start: 1, end: 2 }]);
+    expect(parsed.hunks.get("c\td.ts")?.new).toEqual([{ start: 1, end: 1 }]);
+    expect(parsed.hunks.get('e"f.ts')?.new).toEqual([{ start: 1, end: 3 }]);
   });
 });
 
@@ -208,5 +234,23 @@ describe("normalizeReviewGuide", () => {
       ["Shape", [10], [{ path: "docs/readme.md" }]],
       ["Implementation", [40], [{ path: "src/gone.ts" }]],
     ]);
+  });
+
+  it("coalesces out-of-order adjacent excerpts", () => {
+    const outOfOrder = parseReviewGuideChange(
+      "a.ts\0",
+      "--- a/a.ts\n+++ b/a.ts\n@@ -0,0 +1,10 @@\n",
+    );
+    const result = normalizeReviewGuide(
+      guide({
+        stops: [
+          stop({
+            excerpts: [excerpt("a.ts", 1, 2), excerpt("a.ts", 5, 6), excerpt("a.ts", 3, 4)],
+          }),
+        ],
+      }),
+      outOfOrder,
+    );
+    expect(result.stops[0]?.excerpts).toEqual([excerpt("a.ts", 1, 6)]);
   });
 });

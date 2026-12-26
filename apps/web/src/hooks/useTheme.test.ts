@@ -51,7 +51,7 @@ describe("theme failure handling", () => {
       expect(error).toBeInstanceOf(ThemeStorageError);
       expect(error).toMatchObject({
         operation: "read",
-        storageKey: "t3code:theme",
+        storageKey: "alstead:theme",
         cause: readCause,
       });
     }
@@ -63,7 +63,7 @@ describe("theme failure handling", () => {
       expect(error).toBeInstanceOf(ThemeStorageError);
       expect(error).toMatchObject({
         operation: "write",
-        storageKey: "t3code:theme",
+        storageKey: "alstead:theme",
         theme: "dark",
         cause: writeCause,
       });
@@ -73,13 +73,13 @@ describe("theme failure handling", () => {
   it("reads the persisted Orchid theme preference", async () => {
     vi.stubGlobal("window", {
       localStorage: createStorage({
-        getItem: () => "t3-chat",
+        getItem: () => "orchid",
       }),
     });
 
     const { readThemePreference } = await import("./useTheme");
 
-    expect(readThemePreference()).toBe("t3-chat");
+    expect(readThemePreference()).toBe("orchid");
   });
 
   it("falls back during initial theme application and logs only safe attributes", async () => {
@@ -102,10 +102,10 @@ describe("theme failure handling", () => {
     await expect(import("./useTheme")).resolves.toBeDefined();
 
     expect(errorLog).toHaveBeenCalledWith(
-      "Failed to read theme preference for t3code:theme.",
+      "Failed to read theme preference for alstead:theme.",
       expect.objectContaining({
         operation: "read",
-        storageKey: "t3code:theme",
+        storageKey: "alstead:theme",
         errorTag: "ThemeStorageError",
       }),
     );
@@ -119,7 +119,7 @@ describe("theme failure handling", () => {
     const themeGetItem = vi.fn((): string | null => {
       throw cause;
     });
-    const getItem = vi.fn((key: string) => (key === "t3code:theme" ? themeGetItem() : null));
+    const getItem = vi.fn((key: string) => (key === "alstead:theme" ? themeGetItem() : null));
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     let readSnapshot: (() => unknown) | undefined;
     let subscribeToTheme: ((listener: () => void) => () => void) | undefined;
@@ -158,7 +158,7 @@ describe("theme failure handling", () => {
     expect(errorLog).toHaveBeenCalledTimes(1);
 
     const unsubscribe = subscribeToTheme?.(() => undefined);
-    storageHandler?.({ key: "t3code:theme" } as StorageEvent);
+    storageHandler?.({ key: "alstead:theme" } as StorageEvent);
     readSnapshot?.();
 
     expect(themeGetItem).toHaveBeenCalledTimes(2);
@@ -275,7 +275,7 @@ describe("default theme", () => {
     for (const prefersDark of [true, false]) {
       vi.resetModules();
       const page = stubThemePage({
-        storage: { "t3code:theme-follow-system": "false" },
+        storage: { "alstead:theme-follow-system": "false" },
         prefersDark,
       });
       const { readAppearanceModePreference, readThemePreference } = await import("./useTheme");
@@ -289,7 +289,7 @@ describe("default theme", () => {
     // A theme picked since then still wins over the flag.
     vi.resetModules();
     stubThemePage({
-      storage: { "t3code:theme-follow-system": "false", "t3code:theme": "alstead" },
+      storage: { "alstead:theme-follow-system": "false", "alstead:theme": "alstead" },
       prefersDark: true,
     });
     const { readThemePreference } = await import("./useTheme");
@@ -299,9 +299,9 @@ describe("default theme", () => {
   it('keeps a saved "alstead" choice on the built-in when an old custom Alstead is stored', async () => {
     const page = stubThemePage({
       storage: {
-        "t3code:theme": "alstead",
-        "t3code:theme-appearance-mode": "dark",
-        "t3code:themes:v1": JSON.stringify([
+        "alstead:theme": "alstead",
+        "alstead:theme-appearance-mode": "dark",
+        "alstead:themes:v1": JSON.stringify([
           { id: "alstead", label: "Alstead", appearance: "dark", colors: { canvas: "#ff0000" } },
         ]),
       },
@@ -317,7 +317,7 @@ describe("default theme", () => {
   });
 
   it("wears Alstead when the saved theme no longer exists", async () => {
-    const page = stubThemePage({ storage: { "t3code:theme": "gone-theme" }, prefersDark: true });
+    const page = stubThemePage({ storage: { "alstead:theme": "gone-theme" }, prefersDark: true });
     const { readThemePreference } = await import("./useTheme");
 
     expect(readThemePreference()).toBe("alstead");
@@ -325,7 +325,7 @@ describe("default theme", () => {
   });
 
   it("keeps a saved choice, including the stock Workshop Classic look", async () => {
-    const stock = stubThemePage({ storage: { "t3code:theme": "system" }, prefersDark: true });
+    const stock = stubThemePage({ storage: { "alstead:theme": "system" }, prefersDark: true });
     await import("./useTheme");
     expect(stock.themeId()).toBeUndefined();
     expect(stock.canvas()).toBeUndefined();
@@ -334,7 +334,7 @@ describe("default theme", () => {
     vi.resetModules();
     const { OCEAN_THEME } = await import("../themePalette");
     const ocean = stubThemePage({
-      storage: { "t3code:theme": "ocean", "t3code:theme-appearance-mode": "light" },
+      storage: { "alstead:theme": "ocean", "alstead:theme-appearance-mode": "light" },
       prefersDark: true,
     });
     await import("./useTheme");
@@ -344,7 +344,7 @@ describe("default theme", () => {
 
     vi.resetModules();
     const alsteadLight = stubThemePage({
-      storage: { "t3code:theme": "alstead", "t3code:theme-appearance-mode": "light" },
+      storage: { "alstead:theme": "alstead", "alstead:theme-appearance-mode": "light" },
       prefersDark: true,
     });
     await import("./useTheme");
@@ -355,7 +355,7 @@ describe("default theme", () => {
   it("lets Alstead's frame override a saved theme, in the host's appearance", async () => {
     const { ALSTEAD_THEME } = await import("../themePalette");
     const page = stubThemePage({
-      storage: { "t3code:theme": "ocean", "t3code:theme-appearance-mode": "light" },
+      storage: { "alstead:theme": "ocean", "alstead:theme-appearance-mode": "light" },
       prefersDark: false,
       host: "alstead",
     });
@@ -377,7 +377,7 @@ describe("desktop window background", () => {
   it("reports the chrome it paints once, and again only when it changes", async () => {
     const setWindowBackground = vi.fn().mockResolvedValue(undefined);
     stubThemePage({
-      storage: { "t3code:theme": "system" },
+      storage: { "alstead:theme": "system" },
       prefersDark: true,
       desktopBridge: { setTheme: vi.fn().mockResolvedValue(undefined), setWindowBackground },
     });
@@ -405,7 +405,7 @@ describe("desktop window background", () => {
     }));
     const setWindowBackground = vi.fn().mockResolvedValue(undefined);
     stubThemePage({
-      storage: { "t3code:theme": "nightfall", "t3code:theme-appearance-mode": "dark" },
+      storage: { "alstead:theme": "nightfall", "alstead:theme-appearance-mode": "dark" },
       prefersDark: false,
       desktopBridge: { setTheme: vi.fn().mockResolvedValue(undefined), setWindowBackground },
     });

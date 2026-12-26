@@ -4,7 +4,7 @@ import type {
   InferenceThreadStop,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -54,7 +54,7 @@ export class InferenceStops extends Context.Service<
       readonly receivedAtMs: number;
     }) => Effect.Effect<void>;
   }
->()("t3/inference/InferenceStops") {}
+>()("@alstead/server/inference/InferenceStops") {}
 
 interface ThreadStop {
   readonly stop: InferenceThreadStop;

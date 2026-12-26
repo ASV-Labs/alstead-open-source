@@ -3,6 +3,7 @@ package expo.modules.t3nativecontrols
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.window.layout.FoldingFeature
@@ -12,6 +13,7 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,13 +78,16 @@ class T3LayoutMetricsView(
   }
 
   private fun findActivity(): Activity? {
-    appContext.currentActivity?.let { return it }
+    var activity = appContext.currentActivity
     var current: Context? = context
-    while (current is ContextWrapper) {
-      if (current is Activity) return current
-      current = current.baseContext
+    while (activity == null && current is ContextWrapper) {
+      if (current is Activity) {
+        activity = current
+      } else {
+        current = current.baseContext
+      }
     }
-    return null
+    return activity
   }
 
   private fun startObservingWindowInfo() {
@@ -157,8 +162,33 @@ class T3LayoutMetricsView(
       latchedHasHinge = latchedHasHinge
     )
 
+    updateActivityOrientation(metrics)
+
     if (metrics == lastEmitted) return
     lastEmitted = metrics
     onMetricsChange(metrics)
+  }
+
+  private fun updateActivityOrientation(metrics: Map<String, Any>) {
+    val activity = findActivity()
+    val decorView = activity?.window?.decorView
+    val isRootWindowObserver =
+      decorView != null &&
+        abs(width - decorView.width) <= 4 &&
+        height >= (decorView.height * 0.75).toInt()
+    if (activity != null && isRootWindowObserver) {
+      val hasHinge = metrics["hasHinge"] as? Boolean == true
+      val foldInWindow = metrics["foldInWindow"] as? Boolean == true
+      val isRegular = metrics["horizontalSizeClass"] == "regular"
+      val desiredOrientation =
+        if (foldInWindow || (hasHinge && isRegular)) {
+          ActivityInfo.SCREEN_ORIENTATION_USER
+        } else {
+          ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+      if (activity.requestedOrientation != desiredOrientation) {
+        activity.requestedOrientation = desiredOrientation
+      }
+    }
   }
 }

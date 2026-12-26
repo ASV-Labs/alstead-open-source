@@ -1,5 +1,5 @@
 /**
- * Single source of truth for agent templates lives in `@t3tools/client-runtime/agent-templates`
+ * Single source of truth for agent templates lives in `@alstead/client-runtime/agent-templates`
  * so desktop/web and mobile Board screens never drift.
  */
 export {
@@ -13,4 +13,4 @@ export {
   templateInstructions,
   type AgentTemplate,
   type AgentTemplateCategory,
-} from "@t3tools/client-runtime/agent-templates";
+} from "@alstead/client-runtime/agent-templates";

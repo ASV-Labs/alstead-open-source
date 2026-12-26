@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 
 import * as AgentBoardService from "../../../agentBoard/AgentBoardService.ts";

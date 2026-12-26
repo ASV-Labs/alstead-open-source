@@ -9,8 +9,8 @@ import {
 } from "./offlineGuides.ts";
 
 describe("offlineGuides catalog", () => {
-  it("contains 11 unique, well-formed offline guides covering core Workshop workflows", () => {
-    expect(OFFLINE_GUIDES).toHaveLength(11);
+  it("contains 14 unique, well-formed offline guides covering core Workshop workflows", () => {
+    expect(OFFLINE_GUIDES).toHaveLength(14);
 
     const ids = new Set(OFFLINE_GUIDES.map((guide) => guide.id));
     expect(ids.size).toBe(OFFLINE_GUIDES.length);
@@ -43,7 +43,10 @@ describe("searchOfflineGuides", () => {
     expect(localGuides.every((guide) => guide.category === "local-models")).toBe(true);
 
     const securityGuides = searchOfflineGuides("", "security");
-    expect(securityGuides.map((guide) => guide.id)).toEqual(["security-scan-precommit-patchline"]);
+    expect(securityGuides.map((guide) => guide.id)).toEqual([
+      "security-scan-precommit-patchline",
+      "cowork-team-agents",
+    ]);
   });
 
   it("scores title and keyword matches case-insensitively across topics", () => {
@@ -56,6 +59,9 @@ describe("searchOfflineGuides", () => {
     expect(searchOfflineGuides("self-healing")[0]?.id).toBe("live-preview-self-healing");
     expect(searchOfflineGuides("frosted glass")[0]?.id).toBe("appearance-themes-glass-backgrounds");
     expect(searchOfflineGuides("cmd+k")[0]?.id).toBe("quick-runs-effort-shortcuts");
+    expect(searchOfflineGuides("persistent mode")[0]?.id).toBe("persistent-mode-alpha");
+    expect(searchOfflineGuides("kokoro")[0]?.id).toBe("halo-desktop-control-voice");
+    expect(searchOfflineGuides("guest worktree")[0]?.id).toBe("cowork-team-agents");
   });
 
   it("matches terms that appear inside steps and tips", () => {
@@ -110,5 +116,16 @@ describe("searchOfflineGuides", () => {
     expect(precommitStep).toContain("Workshop UI commits");
     expect(precommitStep).toContain('scope: "changes"');
     expect(precommitStep).toContain("CLI `git commit`");
+
+    // Ensure v1.6.7+ UI accuracy: no obsolete effort pill bar or misnamed settings route.
+    const allBlob = OFFLINE_GUIDES.flatMap((g) => [
+      g.title,
+      g.summary,
+      ...g.steps,
+      ...(g.tips ?? []),
+    ]).join(" ");
+    expect(allBlob).not.toContain("Quick / Think / Deep effort presets");
+    expect(allBlob).not.toContain("Settings > Local Compute");
+    expect(allBlob).toContain("Settings > Local models");
   });
 });

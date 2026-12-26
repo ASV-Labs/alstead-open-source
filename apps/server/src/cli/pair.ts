@@ -9,22 +9,22 @@
  * shared Haven home. `--tailscale` publishes the server over Tailscale Serve
  * HTTPS and pairs through the tailnet URL instead.
  */
-import { LEGACY_DESCRIPTOR_PATH } from "@t3tools/contracts/alsteadContract";
+import { LEGACY_DESCRIPTOR_PATH } from "@alstead/contracts/alsteadContract";
 import {
   type AuthEnvironmentScope,
   AuthStandardClientScopes,
   ExecutionEnvironmentDescriptor,
   PortSchema,
-} from "@t3tools/contracts";
-import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
-import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
-import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
+} from "@alstead/contracts";
+import { resolveWorktreeT3Home } from "@alstead/shared/devHome";
+import { DEFAULT_SIGNAL_EXPORT } from "@alstead/shared/observability";
+import * as OtelEnvironment from "@alstead/shared/otelEnvironment";
 import {
   buildTailscaleHttpsBaseUrl,
   DEFAULT_TAILSCALE_SERVE_PORT,
   ensureTailscaleServe,
   readTailscaleStatus,
-} from "@t3tools/tailscale";
+} from "@alstead/tailscale";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";

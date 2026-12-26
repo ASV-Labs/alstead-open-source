@@ -1,8 +1,8 @@
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/shell";
+import type { EnvironmentId, MessageId, ProjectId, ThreadId } from "@alstead/contracts";
 
 import type { ConnectedEnvironmentSummary } from "../../state/remote-runtime-types";
 import type { WatchPromptAckCode, WatchPromptAckPayload } from "./ambientBridge";
@@ -273,6 +273,7 @@ export async function handleIncomingWatchVoicePrompt(input: {
   readonly rawJson: string;
   readonly projects: ReadonlyArray<AmbientProjectSnapshot>;
   readonly environments: ReadonlyArray<ConnectedEnvironmentSummary>;
+  readonly shapeTranscript?: (environmentId: EnvironmentId, transcript: string) => Promise<string>;
   readonly dispatchPrompt: (
     request: WatchPromptDispatchInput,
   ) => Promise<WatchPromptDispatchResult>;
@@ -303,11 +304,20 @@ export async function handleIncomingWatchVoicePrompt(input: {
 
   const { target } = resolution;
   const preDispatchThreadId = prompt.threadId ?? target.activeThreadId;
+  let promptText = prompt.transcript;
+  if (input.shapeTranscript) {
+    try {
+      const shaped = (await input.shapeTranscript(target.environmentId, prompt.transcript)).trim();
+      if (shaped.length > 0) promptText = shaped;
+    } catch {
+      // Fail open to the raw watch transcript if post-processing is unavailable or times out.
+    }
+  }
   const result = await input.dispatchPrompt({
     environmentId: target.environmentId,
     projectId: target.projectId,
     threadId: preDispatchThreadId,
-    text: prompt.transcript,
+    text: promptText,
   });
 
   input.sendAck({

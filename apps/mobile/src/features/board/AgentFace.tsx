@@ -1,5 +1,5 @@
-import { AGENT_FACE_PATHS } from "@t3tools/client-runtime/agent-templates";
-import type { AgentFace as AgentFaceValue } from "@t3tools/contracts";
+import { AGENT_FACE_PATHS } from "@alstead/client-runtime/agent-templates";
+import type { AgentFace as AgentFaceValue } from "@alstead/contracts";
 import { Image, View } from "react-native";
 import Svg, { Path, Rect } from "react-native-svg";
 

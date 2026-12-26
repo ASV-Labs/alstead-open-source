@@ -12,9 +12,9 @@ import type {
   UsageCostSource,
   UsageModelPriceOverride,
   UsageTokenTotals,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
-import type { UsageRecord, UsageSpeed } from "@t3tools/provider-core/server/usage";
+import type { UsageRecord, UsageSpeed } from "@alstead/provider-core/server/usage";
 
 /** Token rates for one billing speed. All values are USD per token. */
 export interface TokenRates {
@@ -44,6 +44,18 @@ export interface ModelRate extends TokenRates {
 
 export type RateTable = ReadonlyMap<string, ModelRate>;
 
+function nonNegativeFinite(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function sanitizeTokenCount(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function finiteNonNegativeOrZero(value: number): number {
+  return Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
 /**
  * Custom IDs keep their case, provider prefix, and variant suffix. Custom rates
  * apply as entered, at every speed.
@@ -51,29 +63,41 @@ export type RateTable = ReadonlyMap<string, ModelRate>;
 export function createOverrideRateTable(
   overrides: Readonly<Record<string, UsageModelPriceOverride>>,
 ): RateTable {
-  return new Map(
-    Object.entries(overrides).map(([model, prices]) => [
-      model.trim(),
-      {
-        inputCostPerToken: prices.inputCostPerMillionTokens / 1_000_000,
-        outputCostPerToken: prices.outputCostPerMillionTokens / 1_000_000,
-        cacheReadCostPerToken:
-          (prices.cacheReadCostPerMillionTokens ?? prices.inputCostPerMillionTokens) / 1_000_000,
-        cacheCreationCostPerToken:
-          (prices.cacheWriteCostPerMillionTokens ?? prices.inputCostPerMillionTokens) / 1_000_000,
-        fast: null,
-        ultrafast: null,
-      },
-    ]),
-  );
+  const table = new Map<string, ModelRate>();
+  for (const [model, prices] of Object.entries(overrides)) {
+    const inputPerMillion = nonNegativeFinite(prices.inputCostPerMillionTokens);
+    const outputPerMillion = nonNegativeFinite(prices.outputCostPerMillionTokens);
+    if (inputPerMillion === null || outputPerMillion === null) continue;
+    const cacheReadPerMillion =
+      nonNegativeFinite(prices.cacheReadCostPerMillionTokens) ?? inputPerMillion;
+    const cacheWritePerMillion =
+      nonNegativeFinite(prices.cacheWriteCostPerMillionTokens) ?? inputPerMillion;
+    const inputCostPerToken = inputPerMillion / 1_000_000;
+    const outputCostPerToken = outputPerMillion / 1_000_000;
+    const cacheReadCostPerToken = cacheReadPerMillion / 1_000_000;
+    const cacheCreationCostPerToken = cacheWritePerMillion / 1_000_000;
+    if (
+      !Number.isFinite(inputCostPerToken) ||
+      !Number.isFinite(outputCostPerToken) ||
+      !Number.isFinite(cacheReadCostPerToken) ||
+      !Number.isFinite(cacheCreationCostPerToken)
+    ) {
+      continue;
+    }
+    table.set(model.trim(), {
+      inputCostPerToken,
+      outputCostPerToken,
+      cacheReadCostPerToken,
+      cacheCreationCostPerToken,
+      fast: null,
+      ultrafast: null,
+    });
+  }
+  return table;
 }
 
 /** One raw LiteLLM entry. Field names carry a tier suffix, e.g. `_priority`. */
 type LiteLlmEntry = Readonly<Record<string, unknown>>;
-
-function finiteNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
 
 /**
  * Reads one rate set, `suffix` selecting a tier such as `_priority`. Returns
@@ -89,13 +113,13 @@ function readTokenRates(
   suffix: string,
   standard?: TokenRates,
 ): TokenRates | null {
-  const input = finiteNumber(entry[`input_cost_per_token${suffix}`]);
-  const output = finiteNumber(entry[`output_cost_per_token${suffix}`]);
+  const input = nonNegativeFinite(entry[`input_cost_per_token${suffix}`]);
+  const output = nonNegativeFinite(entry[`output_cost_per_token${suffix}`]);
   if (input === null || output === null) return null;
   const cacheRate = (name: string, field: "cacheReadCostPerToken" | "cacheCreationCostPerToken") =>
-    finiteNumber(entry[`${name}${suffix}`]) ??
+    nonNegativeFinite(entry[`${name}${suffix}`]) ??
     (standard !== undefined && standard.inputCostPerToken > 0
-      ? (standard[field] / standard.inputCostPerToken) * input
+      ? finiteNonNegativeOrZero((standard[field] / standard.inputCostPerToken) * input)
       : input);
   return {
     inputCostPerToken: input,
@@ -108,20 +132,26 @@ function readTokenRates(
   };
 }
 
-function scaleTokenRates(rates: TokenRates, multiple: number): TokenRates {
-  return {
+function scaleTokenRates(rates: TokenRates, multiple: number): TokenRates | null {
+  const scaled = {
     inputCostPerToken: rates.inputCostPerToken * multiple,
     outputCostPerToken: rates.outputCostPerToken * multiple,
     cacheReadCostPerToken: rates.cacheReadCostPerToken * multiple,
     cacheCreationCostPerToken: rates.cacheCreationCostPerToken * multiple,
   };
+  return Number.isFinite(scaled.inputCostPerToken) &&
+    Number.isFinite(scaled.outputCostPerToken) &&
+    Number.isFinite(scaled.cacheReadCostPerToken) &&
+    Number.isFinite(scaled.cacheCreationCostPerToken)
+    ? scaled
+    : null;
 }
 
 /** Reads `provider_specific_entry.fast`, e.g. `2` for Claude Opus 5.5. */
 function fastMultiplier(entry: LiteLlmEntry): number | null {
   const specific = entry["provider_specific_entry"];
   if (typeof specific !== "object" || specific === null) return null;
-  const fast = finiteNumber((specific as Record<string, unknown>)["fast"]);
+  const fast = nonNegativeFinite((specific as Record<string, unknown>)["fast"]);
   return fast !== null && fast > 0 ? fast : null;
 }
 
@@ -281,15 +311,23 @@ export interface PricedUsage {
 
 function costByCategory(totals: UsageTokenTotals, rates: TokenRates): UsageCategoryCost {
   return {
-    input: totals.uncachedInputTokens * rates.inputCostPerToken,
-    cacheRead: totals.cachedInputTokens * rates.cacheReadCostPerToken,
-    cacheWrite: totals.cacheCreationTokens * rates.cacheCreationCostPerToken,
-    output: totals.outputTokens * rates.outputCostPerToken,
+    input: finiteNonNegativeOrZero(
+      sanitizeTokenCount(totals.uncachedInputTokens) * rates.inputCostPerToken,
+    ),
+    cacheRead: finiteNonNegativeOrZero(
+      sanitizeTokenCount(totals.cachedInputTokens) * rates.cacheReadCostPerToken,
+    ),
+    cacheWrite: finiteNonNegativeOrZero(
+      sanitizeTokenCount(totals.cacheCreationTokens) * rates.cacheCreationCostPerToken,
+    ),
+    output: finiteNonNegativeOrZero(
+      sanitizeTokenCount(totals.outputTokens) * rates.outputCostPerToken,
+    ),
   };
 }
 
 function sumCategories(cost: UsageCategoryCost): number {
-  return cost.input + cost.cacheRead + cost.cacheWrite + cost.output;
+  return finiteNonNegativeOrZero(cost.input + cost.cacheRead + cost.cacheWrite + cost.output);
 }
 
 /**
@@ -326,7 +364,10 @@ export function priceUsage(
   const overrideName = overrideKey(overrides, record);
   const override = overrideName === undefined ? undefined : overrides?.get(overrideName);
   const reported =
-    override === undefined && reportedCostUsd !== null && Number.isFinite(reportedCostUsd)
+    override === undefined &&
+    reportedCostUsd !== null &&
+    Number.isFinite(reportedCostUsd) &&
+    reportedCostUsd >= 0
       ? reportedCostUsd
       : null;
   const unsplit = (costUsd: number, costSource: UsageCostSource): PricedUsage => ({
@@ -345,17 +386,19 @@ export function priceUsage(
   if (reported !== null && listCostUsd <= 0) return unsplit(reported, "providerReported");
   const premiumUsd =
     record.speed === "standard" ? 0 : listCostUsd - sumCategories(costByCategory(totals, rate));
-  const scale = reported === null ? 1 : reported / listCostUsd;
+  const rawScale = reported === null ? 1 : reported / listCostUsd;
+  const scale = Number.isFinite(rawScale) && rawScale >= 0 ? rawScale : 0;
+  const scaledPremium = premiumUsd * scale;
   return {
     costUsd: reported ?? listCostUsd,
     costSource: reported === null ? "modelPriced" : "providerReported",
     categoryCostUsd: {
-      input: listCost.input * scale,
-      cacheRead: listCost.cacheRead * scale,
-      cacheWrite: listCost.cacheWrite * scale,
-      output: listCost.output * scale,
+      input: finiteNonNegativeOrZero(listCost.input * scale),
+      cacheRead: finiteNonNegativeOrZero(listCost.cacheRead * scale),
+      cacheWrite: finiteNonNegativeOrZero(listCost.cacheWrite * scale),
+      output: finiteNonNegativeOrZero(listCost.output * scale),
     },
-    speedPremiumUsd: premiumUsd * scale,
+    speedPremiumUsd: Number.isFinite(scaledPremium) ? scaledPremium : 0,
   };
 }
 
@@ -398,5 +441,7 @@ export function cacheSavingsUsd(
     lookupRate(table, record.rateModel ?? record.model);
   if (rate === null) return 0;
   const rates = ratesAt(rate, record.speed);
-  return record.totals.cachedInputTokens * (rates.inputCostPerToken - rates.cacheReadCostPerToken);
+  const diff = rates.inputCostPerToken - rates.cacheReadCostPerToken;
+  if (diff <= 0) return 0;
+  return finiteNonNegativeOrZero(sanitizeTokenCount(record.totals.cachedInputTokens) * diff);
 }

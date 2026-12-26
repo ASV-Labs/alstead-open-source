@@ -99,7 +99,11 @@ export function WorkspaceNativeTabs(props: {
       <Tabs.Host
         navStateRequest={request}
         tabBarHidden={props.hidden || !systemTabBar}
-        ios={{ tabBarControllerMode: "tabBar", tabBarMinimizeBehavior: "never" }}
+        ios={{
+          tabBarControllerMode: "tabBar",
+          tabBarMinimizeBehavior: "never",
+          tabBarHiddenAnimationEnabled: true,
+        }}
         onTabSelectionPrevented={({
           nativeEvent,
         }: NativeSyntheticEvent<TabSelectionPreventedEvent>) => {
@@ -124,7 +128,15 @@ export function WorkspaceNativeTabs(props: {
           <Tabs.Screen
             key={tab}
             screenKey={tab}
-            title={WORKSPACE_TAB_TITLES[tab]}
+            title={
+              tab === "threads" && phoneBar
+                ? "Chat"
+                : tab === "board"
+                  ? "Bots"
+                  : tab === "pullRequests"
+                    ? "PRs"
+                    : WORKSPACE_TAB_TITLES[tab]
+            }
             tabBarItemAccessibilityLabel={
               tab === "inbox" && inboxCount > 0
                 ? `Inbox, ${inboxCount} waiting`

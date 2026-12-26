@@ -15,7 +15,7 @@ import {
   MIN_CODE_FONT_SIZE,
   MIN_INTERFACE_FONT_SIZE,
   MIN_PROMPT_FONT_SIZE,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 // IBM Plex leads both stacks; its faces ship with the client (@font-face in
 // `index.css`), so it never depends on an installed copy or a network fetch.
@@ -27,7 +27,7 @@ export const DEFAULT_SANS_FONT_STACK =
 export const DEFAULT_CODE_FONT_STACK =
   '"IBM Plex Mono", "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace';
 
-export const TYPOGRAPHY_ADVANCED_STORAGE_KEY = "t3code:typography-advanced";
+export const TYPOGRAPHY_ADVANCED_STORAGE_KEY = "alstead:typography-advanced";
 
 /**
  * Simple typography treats the terminal as another monospace surface. In

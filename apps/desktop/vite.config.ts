@@ -16,14 +16,14 @@ const runtimeRelease = resolveRuntimeReleaseBuildConfig(repoEnv);
 // bundle that already carries its own copy of the same libraries.
 const isMainProcessExternal = (id: string) =>
   id === "electron" || id.startsWith("electron/") || isDesktopRuntimeExternalDependency(id);
-const shouldLaunchElectronAfterPack = process.env.T3CODE_DESKTOP_DEV === "1";
+const shouldLaunchElectronAfterPack = process.env.ALSTEAD_DESKTOP_DEV === "1";
 const publicConfigDefine = {
-  __T3CODE_BUILD_ALSTEAD_AUTH_URL__: JSON.stringify(repoEnv.T3CODE_ALSTEAD_AUTH_URL?.trim() ?? ""),
-  __T3CODE_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__: JSON.stringify(
-    repoEnv.T3CODE_ALSTEAD_DESKTOP_CLIENT_ID?.trim() ?? "",
+  __ALSTEAD_BUILD_ALSTEAD_AUTH_URL__: JSON.stringify(repoEnv.ALSTEAD_AUTH_URL?.trim() ?? ""),
+  __ALSTEAD_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__: JSON.stringify(
+    repoEnv.ALSTEAD_DESKTOP_CLIENT_ID?.trim() ?? "",
   ),
-  __T3CODE_BUILD_RELEASE_BASE_URL__: JSON.stringify(runtimeRelease.baseUrl),
-  __T3CODE_BUILD_RELEASE_SHA256SUMS__: JSON.stringify(runtimeRelease.sha256sums),
+  __ALSTEAD_BUILD_RELEASE_BASE_URL__: JSON.stringify(runtimeRelease.baseUrl),
+  __ALSTEAD_BUILD_RELEASE_SHA256SUMS__: JSON.stringify(runtimeRelease.sha256sums),
 };
 
 export default defineConfig({
@@ -32,13 +32,13 @@ export default defineConfig({
       build: {
         command:
           "node scripts/build-browser-secret.mjs && node scripts/build-preview-annotation-css.mjs && vp pack",
-        dependsOn: ["t3#build"],
+        dependsOn: ["@alstead/server#build"],
         cache: false,
       },
       dev: {
         command:
-          "node scripts/build-browser-secret.mjs && node scripts/build-preview-annotation-css.mjs && cross-env T3CODE_DESKTOP_DEV=1 vp pack --watch",
-        dependsOn: ["t3#build"],
+          "node scripts/build-browser-secret.mjs && node scripts/build-preview-annotation-css.mjs && cross-env ALSTEAD_DESKTOP_DEV=1 vp pack --watch",
+        dependsOn: ["@alstead/server#build"],
         cache: false,
       },
       "dev:bundle": {
@@ -48,7 +48,7 @@ export default defineConfig({
       },
       "dev:electron": {
         command: "node scripts/dev-electron.mjs",
-        dependsOn: ["t3#build"],
+        dependsOn: ["@alstead/server#build"],
         cache: false,
       },
     },
@@ -80,6 +80,7 @@ export default defineConfig({
       define: publicConfigDefine,
       entry: [
         "src/electron/WindowsForegroundFocusWorker.ts",
+        "src/halo/HaloVoiceWorker.ts",
         "src/snapShot/GlobalShiftShortcutWorker.ts",
         "src/snapShot/RegionSnapShotWorker.ts",
         "src/snapShot/SnapShotAccessibilityWorker.ts",
@@ -124,7 +125,7 @@ export default defineConfig({
         alwaysBundle: (id) =>
           id === "react-grab" ||
           id.startsWith("react-grab/") ||
-          id === "@t3tools/shared/keybindingMatching",
+          id === "@alstead/shared/keybindingMatching",
       },
     },
     {
@@ -143,6 +144,15 @@ export default defineConfig({
       sourcemap: true,
       outExtensions: () => ({ js: ".cjs" }),
       entry: ["src/mac-permission-preload.ts"],
+    },
+    {
+      // Sandboxed click-through HALO overlay preload.
+      format: "cjs",
+      outDir: "dist-electron",
+      dts: false,
+      sourcemap: true,
+      outExtensions: () => ({ js: ".cjs" }),
+      entry: { "halo-overlay-preload": "src/halo/halo-overlay-preload.ts" },
     },
   ],
   test: {

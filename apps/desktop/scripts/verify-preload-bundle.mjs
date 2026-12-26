@@ -133,11 +133,11 @@ const executeBundle = (source, sandboxModules) => {
 
 /**
  * The preload exposes the Sign in with Alstead bridge (`alsteadAuthBridge`) only when the app is
- * built with T3CODE_ALSTEAD_AUTH_URL; other builds have no cloud auth and expose no auth bridge.
+ * built with ALSTEAD_AUTH_URL; other builds have no cloud auth and expose no auth bridge.
  * The verifier must be told which build it is looking at.
  */
 export const resolveAuthBranch = (env) =>
-  typeof env.T3CODE_ALSTEAD_AUTH_URL === "string" && env.T3CODE_ALSTEAD_AUTH_URL.trim().length > 0
+  typeof env.ALSTEAD_AUTH_URL === "string" && env.ALSTEAD_AUTH_URL.trim().length > 0
     ? "alstead"
     : "none";
 
@@ -181,7 +181,7 @@ export const verifyPreloadBundle = (
     }
   } else if (exposedGlobals.has(alsteadAuthBridgeGlobal)) {
     throw new Error(
-      `Desktop preload bundle exposes ${alsteadAuthBridgeGlobal} but a build without cloud auth was expected: set T3CODE_ALSTEAD_AUTH_URL or pass --auth=alstead`,
+      `Desktop preload bundle exposes ${alsteadAuthBridgeGlobal} but a build without cloud auth was expected: set ALSTEAD_AUTH_URL or pass --auth=alstead`,
     );
   }
   // Anything else on window (a third-party SDK bridge, say) is unreviewed surface for the renderer.

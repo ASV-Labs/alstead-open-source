@@ -4,11 +4,17 @@ import {
   isRecoveryAvailable,
   presentThreadRecovery,
   threadRecoveryProviderLabel,
-} from "@t3tools/client-runtime/state/threadRecovery";
-import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
-import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
+} from "@alstead/client-runtime/state/threadRecovery";
+import { threadPullRequestLinkMode } from "@alstead/client-runtime/thread-pull-request-compatibility";
+import { visibleThreadPullRequests } from "@alstead/shared/threadPullRequests";
 
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopeProjectRef,
+  scopeThreadRef,
+  scopedThreadKey,
+} from "@alstead/client-runtime/environment";
+import { threadRuntimeCanArchive } from "@alstead/client-runtime/state/models";
+import { canSnooze, effectiveSnoozed } from "@alstead/client-runtime/state/thread-settled";
 import {
   canCreateProjectInEnvironment,
   getCloneDestinationBrowsePath,
@@ -28,26 +34,28 @@ import {
   sortAddProjectProviderSources,
   type AddProjectRemoteSource,
   type AddProjectRemoteSourceReadiness,
-} from "@t3tools/client-runtime/operations/projects";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { connectionStatusText } from "@t3tools/client-runtime/connection";
-import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
-import { resolveThreadReferenceCopyTarget } from "@t3tools/shared/threadReference";
+} from "@alstead/client-runtime/operations/projects";
+import { sourceControlClients } from "@alstead/client-runtime/source-control-clients";
+import { connectionStatusText } from "@alstead/client-runtime/connection";
+import { threadSearchMatchKey } from "@alstead/client-runtime/state/thread-search";
+import { resolveThreadReferenceCopyTarget } from "@alstead/shared/threadReference";
 import {
   canPreloadBrowsePath,
   createBrowseNavigationCoordinator,
   filterFilesystemBrowseEntries,
   getFilesystemBrowsePath,
-} from "@t3tools/client-runtime/state/filesystem";
+} from "@alstead/client-runtime/state/filesystem";
 import {
   isAtomCommandInterrupted,
   settlePromise,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   AuthFilesystemReadScope,
+  AuthTerminalOperateScope,
+  AuthTerminalReadScope,
   type DesktopWslState,
   type EnvironmentId,
   type EnvironmentMachineKind,
@@ -58,31 +66,47 @@ import {
   type SourceControlRepositoryInfo,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   resolveEnvironmentMachineKind,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { useLocation, useNavigate, useParams } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import {
+  AlarmClockIcon,
+  AlarmClockOffIcon,
+  ArchiveIcon,
   ArrowLeftIcon,
   ChartNoAxesColumnIcon,
+  CheckCircle2Icon,
   CheckIcon,
   ChevronRightIcon,
+  ChevronsDownUpIcon,
+  Columns2Icon,
+  Columns3Icon,
   CornerLeftUpIcon,
   CpuIcon,
   FileSearchIcon,
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  GitCompareArrowsIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
   MonitorIcon,
   MoonIcon,
   PaletteIcon,
+  PanelLeftIcon,
+  PencilIcon,
+  PinIcon,
+  PinOffIcon,
+  PlusIcon,
   RotateCcwIcon,
   SettingsIcon,
+  SplitSquareHorizontalIcon,
   SquarePenIcon,
   SunIcon,
+  TerminalSquareIcon,
   TextSearchIcon,
+  Undo2Icon,
 } from "lucide-react";
 import { requestThreadFindOpen } from "./chat/threadFindActionBus";
 import { requestThreadRecovery } from "./chat/threadRecoveryActionBus";
@@ -111,11 +135,23 @@ import {
   copyPromptLink,
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
-import { useClientSettings } from "../hooks/useSettings";
+import type { ClientSettings } from "@alstead/contracts/settings";
+import { getClientSettings, updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import { useThreadActions } from "../hooks/useThreadActions";
+import { SIDEBAR_TOGGLE_EVENT } from "./AppSidebarLayout";
+import {
+  CHAT_WORKBENCH_COMMAND_EVENT,
+  type ChatWorkbenchCommand,
+  type ChatWorkbenchCommandDetail,
+} from "./ChatView";
+import { recallCheckoutIsRepo } from "./ChatView.logic";
+import { DIFF_TOGGLE_COLLAPSE_ALL_EVENT } from "./DiffPanel";
+import { SIDEBAR_RENAME_THREAD_EVENT, type SidebarRenameThreadDetail } from "./Sidebar";
+import { resolveSnoozePresets } from "./Sidebar.snooze";
 import { useTheme } from "../hooks/useTheme";
 import { useCustomThemes } from "../hooks/useCustomThemes";
 import { useEnvironmentThemeDefinitions } from "../hooks/useEnvironmentTheme";
-import { BUILT_IN_THEMES } from "@t3tools/shared/themePalettes";
+import { BUILT_IN_THEMES } from "@alstead/shared/themePalettes";
 import { getThemeDefinition } from "../themePalette";
 import {
   STANDARD_THEME_CARDS,
@@ -137,7 +173,7 @@ import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { useNewProject } from "../hooks/useNewProject";
 import { type AddProjectAtPathInput, useAddProjectAtPath } from "../hooks/useAddProjectAtPath";
-import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { isScratchProject } from "@alstead/client-runtime/state/projects";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import {
   useProjects,
@@ -194,6 +230,7 @@ import {
   buildLinkedThreadActionItems,
   buildCommandPaletteRows,
   enumerateCommandPaletteItems,
+  buildWorkbenchCommandSpecs,
   findHighlightedCommandPaletteItem,
   type CommandPaletteActionItem,
   type CommandPaletteOpenIntent,
@@ -263,6 +300,11 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
+const selectSidebarProjectSortOrder = (settings: ClientSettings) =>
+  settings.sidebarProjectSortOrder;
+const selectSidebarThreadSortOrder = (settings: ClientSettings) => settings.sidebarThreadSortOrder;
+const selectDiffLayout = (settings: ClientSettings) => settings.diffLayout;
+const selectTimestampFormat = (settings: ClientSettings) => settings.timestampFormat;
 
 interface AddProjectEnvironmentOption {
   readonly environmentId: EnvironmentId;
@@ -411,7 +453,16 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!state.open || state.mode === "command") return;
     const onEscapeKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.isComposing || event.key !== "Escape") return;
+      if (event.isComposing || event.defaultPrevented || event.key !== "Escape") return;
+      const target = event.target instanceof Element ? event.target : document.activeElement;
+      // Let nested dialogs, menus, selects, popovers, and comboboxes handle Escape first.
+      if (
+        target?.closest(
+          '[data-slot="menu-popup"], [data-slot="select-popup"], [data-slot="popover-popup"], [data-slot="combobox-popup"], [data-slot="autocomplete-popup"], [role="listbox"], [role="menu"]',
+        )
+      ) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       toggleMode("command");
@@ -619,7 +670,20 @@ function OpenCommandPaletteDialog(props: {
     highlightClearedRef.current = true;
     setHighlightedItemValue(null);
   }
-  const clientSettings = useClientSettings();
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const sidebarProjectSortOrder = useClientSettings(selectSidebarProjectSortOrder);
+  const sidebarThreadSortOrder = useClientSettings(selectSidebarThreadSortOrder);
+  const {
+    pinThread,
+    unpinThread,
+    archiveThread,
+    settleThread,
+    unsettleThread,
+    snoozeThread,
+    unsnoozeThread,
+  } = useThreadActions();
+  const diffLayout = useClientSettings(selectDiffLayout);
+  const timestampFormat = useClientSettings(selectTimestampFormat);
   const addProjectAtPath = useAddProjectAtPath();
   const { scratchEnvironmentId, scratchWorkspaceRootFor, startScratchThread } = useScratchProject();
   const lookupRepository = useAtomQueryRunner(sourceControlEnvironment.repository, {
@@ -811,10 +875,6 @@ function OpenCommandPaletteDialog(props: {
   const cloneLookupGeneration = useRef(0);
   const [isRemoteProjectLookingUp, setIsRemoteProjectLookingUp] = useState(false);
   const [isRemoteProjectCloning, setIsRemoteProjectCloning] = useState(false);
-  const projectGroupingSettings = useMemo(
-    () => selectProjectGroupingSettings(clientSettings),
-    [clientSettings],
-  );
 
   const environmentLabelById = useMemo(
     () =>
@@ -861,13 +921,13 @@ function OpenCommandPaletteDialog(props: {
   const unsortedProjectGroups = useMemo(
     () =>
       buildSidebarProjectSnapshots({
-        projects: clientSettings.sidebarProjectSortOrder === "manual" ? orderedProjects : projects,
+        projects: sidebarProjectSortOrder === "manual" ? orderedProjects : projects,
         settings: projectGroupingSettings,
         primaryEnvironmentId,
         resolveEnvironmentLabel: (environmentId) => environmentLabelById.get(environmentId) ?? null,
       }),
     [
-      clientSettings.sidebarProjectSortOrder,
+      sidebarProjectSortOrder,
       environmentLabelById,
       orderedProjects,
       primaryEnvironmentId,
@@ -876,13 +936,8 @@ function OpenCommandPaletteDialog(props: {
     ],
   );
   const projectGroups = useMemo(
-    () =>
-      sortLogicalProjectsForSidebar(
-        unsortedProjectGroups,
-        threads,
-        clientSettings.sidebarProjectSortOrder,
-      ),
-    [clientSettings.sidebarProjectSortOrder, threads, unsortedProjectGroups],
+    () => sortLogicalProjectsForSidebar(unsortedProjectGroups, threads, sidebarProjectSortOrder),
+    [sidebarProjectSortOrder, threads, unsortedProjectGroups],
   );
   const contextualProjectRef = useMemo(
     () =>
@@ -1179,12 +1234,12 @@ function OpenCommandPaletteDialog(props: {
                 thread.archivedAt === null &&
                 groupedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`),
             ),
-            clientSettings.sidebarThreadSortOrder,
+            sidebarThreadSortOrder,
           )[0] ?? null)
         : getLatestThreadForProject(
             threads.filter((thread) => thread.environmentId === project.environmentId),
             project.id,
-            clientSettings.sidebarThreadSortOrder,
+            sidebarThreadSortOrder,
           );
       if (latestThread) {
         await navigate({
@@ -1198,13 +1253,7 @@ function OpenCommandPaletteDialog(props: {
 
       await handleNewThread(scopeProjectRef(project.environmentId, project.id));
     },
-    [
-      clientSettings.sidebarThreadSortOrder,
-      handleNewThread,
-      navigate,
-      projectGroupByTargetKey,
-      threads,
-    ],
+    [sidebarThreadSortOrder, handleNewThread, navigate, projectGroupByTargetKey, threads],
   );
 
   const projectSearchItems = useMemo(
@@ -1347,7 +1396,7 @@ function OpenCommandPaletteDialog(props: {
         threads,
         ...(activeThreadId ? { activeThreadId } : {}),
         projectTitleById,
-        sortOrder: clientSettings.sidebarThreadSortOrder,
+        sortOrder: sidebarThreadSortOrder,
         icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
         renderLeadingContent: (thread) => <ThreadRowLeadingStatus thread={thread} />,
         renderTrailingContent: (thread) => (
@@ -1410,7 +1459,7 @@ function OpenCommandPaletteDialog(props: {
       }),
     [
       activeThreadId,
-      clientSettings.sidebarThreadSortOrder,
+      sidebarThreadSortOrder,
       navigate,
       projectCwdById,
       projectByKey,
@@ -1814,411 +1863,114 @@ function OpenCommandPaletteDialog(props: {
     });
   }, [clearOpenIntent, browseNavigation, openIntent, projectThreadItems, pushPaletteView]);
 
-  const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
+  const activeThreadEnvId = activeThread?.environmentId ?? null;
+  const canReadActiveTerminal = useEnvironmentScope(activeThreadEnvId, AuthTerminalReadScope);
+  const canOperateActiveTerminal = useEnvironmentScope(activeThreadEnvId, AuthTerminalOperateScope);
+  const canOperateActiveThread = useEnvironmentScope(
+    activeThreadEnvId,
+    AuthOrchestrationOperateScope,
+  );
+  const activeThreadRef = useMemo(
+    () => (activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null),
+    [activeThread],
+  );
+  const activeThreadKey = useMemo(
+    () => (activeThreadRef ? scopedThreadKey(activeThreadRef) : null),
+    [activeThreadRef],
+  );
+  const activeThreadProject = activeThread
+    ? (projectByKey.get(`${activeThread.environmentId}:${activeThread.projectId}`) ?? null)
+    : null;
+  const activeThreadCwd = activeThread?.worktreePath ?? activeThreadProject?.workspaceRoot ?? null;
+  const isActiveThreadGitRepo =
+    activeThread !== null
+      ? (recallCheckoutIsRepo(activeThread.environmentId, activeThreadCwd) ?? true)
+      : false;
+  const paletteOpenedAtIso = useMemo(() => new Date().toISOString(), []);
 
-  if (projects.length > 0) {
-    const activeProjectTitle =
-      projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
-      (currentProjectId ? (projectTitleById.get(currentProjectId) ?? null) : null);
-
-    if (activeProjectTitle) {
-      actionItems.push({
-        kind: "action",
-        value: "action:new-thread",
-        searchTerms: ["new thread", "chat", "create", "draft"],
-        title: (
-          <>
-            New thread in <span className="font-semibold">{activeProjectTitle}</span>
-          </>
-        ),
-        icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
-        shortcutCommand: "chat.newLocal",
-        run: async () => {
-          await startNewThreadFromContext({
-            activeDraftThread,
-            activeThread: activeThread ?? undefined,
-            defaultProjectRef,
-            handleNewThread,
-          });
-        },
-      });
-    }
-
-    actionItems.push({
+  const changeThemeItem = useMemo<CommandPaletteSubmenuItem>(
+    () => ({
       kind: "submenu",
-      value: "action:new-thread-in",
-      searchTerms: ["new thread", "project", "pick", "choose", "select"],
-      title: "New thread in...",
-      icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
-      addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
-      groups: [{ value: "projects", label: "Projects", items: projectThreadItems }],
-    });
-  }
-
-  if (scratchTargetEnvironmentId !== null) {
-    actionItems.push({
-      kind: "action",
-      value: "action:new-thread-without-project",
-      searchTerms: ["new thread", "no project", "without project", "none", "chat"],
-      title: "New thread without a project",
-      icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: "chat.newWithoutProject",
-      run: () => startScratchThread(scratchTargetEnvironmentId),
-    });
-  }
-
-  if (activeThreadId && supportsThreadFind) {
-    actionItems.push({
-      kind: "action",
-      value: "find-current-thread",
-      title: "Find in current thread",
-      searchTerms: ["find", "search", "messages", "plans"],
-      icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: "chat.find",
-      run: async () => {
-        requestThreadFindOpen();
-      },
-    });
-  }
-
-  // Read once per open: the palette is a snapshot of the composer, not a live view of it.
-  const promptLinkTarget = paletteRouteTarget
-    ? paletteRouteTarget.kind === "server"
-      ? paletteRouteTarget.threadRef
-      : paletteRouteTarget.draftId
-    : null;
-  const promptLinkProjectRef = activeThread ?? activeDraftThread;
-  const promptLinkInput =
-    promptLinkTarget === null
-      ? null
-      : {
-          target: promptLinkTarget,
-          project: projects.find(
-            (project) =>
-              project.environmentId === promptLinkProjectRef?.environmentId &&
-              project.id === promptLinkProjectRef.projectId,
-          ),
-          providers:
-            environments.find(
-              (environment) => environment.environmentId === promptLinkProjectRef?.environmentId,
-            )?.serverConfig?.providers ?? [],
-          threadModelSelection: activeThread?.modelSelection ?? null,
-        };
-  const plainPromptLink = promptLinkInput
-    ? composerPromptLink({ ...promptLinkInput, withContext: false })
-    : null;
-  if (promptLinkInput !== null && plainPromptLink !== null) {
-    actionItems.push({
-      kind: "action",
-      value: "action:copy-prompt-link",
-      searchTerms: ["copy", "share", "prompt", "link"],
-      title: "Copy prompt link",
-      icon: <LinkIcon className={ITEM_ICON_CLASS} />,
-      run: () => copyPromptLink(plainPromptLink),
-    });
-    if (promptLinkRepositoryOf(promptLinkInput.project) !== null) {
-      const contextLink = composerPromptLink({ ...promptLinkInput, withContext: true });
-      if (contextLink !== null) {
-        actionItems.push({
-          kind: "action",
-          value: "action:copy-prompt-link-with-context",
-          searchTerms: ["copy", "share", "prompt", "link", "repository", "model"],
-          title: "Copy prompt link with repo and model",
-          icon: <LinkIcon className={ITEM_ICON_CLASS} />,
-          run: () => copyPromptLink(contextLink),
-        });
-      }
-    }
-  }
-
-  if (activeThreadReferenceCopyTarget !== null) {
-    actionItems.push({
-      kind: "action",
-      value: "action:copy-thread-reference",
-      searchTerms: ["copy", "pull request", "pr link", "thread id", "reference"],
-      title:
-        activeThreadReferenceCopyTarget.kind === "pull-request" ? "Copy PR link" : "Copy thread ID",
-      description: activeThreadReferenceCopyTarget.value,
-      icon: <LinkIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: "thread.copyReference",
-      run: copyActiveThreadReference,
-    });
-  }
-
-  if (
-    activeThread !== null &&
-    threadPullRequestLinkMode(activeThreadServerConfig?.environment.capabilities) !== "unsupported"
-  ) {
-    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
-    actionItems.push({
-      kind: "action",
-      value: "action:link-pull-request",
-      searchTerms: ["link", "pull request", "pr", "attach", "stack"],
-      title: "Link pull request to thread",
-      icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        openLinkPullRequestDialog(threadRef);
-      },
-    });
-    if (activeThreadServerConfig?.environment.capabilities.threadPullRequests === true) {
-      actionItems.push({
-        kind: "action",
-        value: "action:open-thread-pull-requests",
-        searchTerms: ["pull requests", "linked", "stack", "prs"],
-        title: "Show linked pull requests",
-        disabled: visibleThreadPullRequests(activeThread.pullRequests).length === 0,
-        icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
-        run: async () => {
-          useRightPanelStore.getState().open(threadRef, "pull-requests");
-        },
-      });
-    }
-  }
-
-  if (activeThread !== null && activeThreadRecovery !== null) {
-    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
-    const presentation = presentThreadRecovery(
-      activeThreadRecovery,
-      threadRecoveryProviderLabel(activeThreadRecovery, activeThreadServerConfig?.providers ?? []),
-    );
-    actionItems.push({
-      kind: "action",
-      value: "action:recover-thread",
-      searchTerms: ["resume", "retry", "continue", "failed", "turn", "message", "recover"],
-      title: presentation.paletteLabel,
-      icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        requestThreadRecovery(threadRef);
-      },
-    });
-  }
-
-  if (activeThread !== null) {
-    const thread = activeThread;
-    actionItems.push({
-      kind: "action",
-      value: "action:restart-agent-session",
-      searchTerms: ["restart", "reset", "reload", "agent", "session", "skills", "plugins", "mcp"],
-      title: "Restart agent session",
-      icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
-      // Stopping the provider process keeps the conversation: the next message
-      // spawns a fresh one that resumes it and reloads skills, plugins, and MCP
-      // servers. The fresh workspace scan updates the composer's slash menu.
-      // Failures throw into executeItem's error toast.
-      run: async () => {
-        const { environmentId } = thread;
-        if (thread.runtime !== null) {
-          const stopped = await stopThreadSession({
-            environmentId,
-            input: { threadId: thread.id },
-          });
-          if (stopped._tag === "Failure") throw squashAtomCommandFailure(stopped);
-        }
-        // The server stops the process after accepting the command. A failed
-        // stop shows in the thread.
-        toastManager.add({
-          type: "success",
-          title: "Agent session will restart",
-          description: "Your next message starts a fresh session.",
-        });
-        const project = projectByKey.get(`${environmentId}:${thread.projectId}`);
-        if (!project) return;
-        const refreshed = await refreshProviders({
-          environmentId,
-          input: {
-            instanceId: thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId,
-            cwd: thread.worktreePath ?? project.workspaceRoot,
-            fresh: true,
-          },
-        });
-        if (refreshed._tag === "Failure") throw squashAtomCommandFailure(refreshed);
-      },
-    });
-  }
-
-  actionItems.push({
-    kind: "action",
-    value: "action:open-file-picker",
-    searchTerms: ["go to file", "open file", "file picker", "find file", "quick open"],
-    title: "Go to file",
-    icon: <FileSearchIcon className={ITEM_ICON_CLASS} />,
-    keepOpen: true,
-    shortcutCommand: "filePicker.toggle",
-    run: async () => {
-      openOverlayMode("files");
-    },
-  });
-
-  actionItems.push({
-    kind: "action",
-    value: "action:search-project-contents",
-    searchTerms: ["search project", "find in files", "grep", "content search", "text search"],
-    title: "Search project contents",
-    icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
-    keepOpen: true,
-    shortcutCommand: "projectSearch.toggle",
-    run: async () => {
-      openOverlayMode("content");
-    },
-  });
-
-  if (newProjectEnvironmentOptions.length > 0) {
-    actionItems.push({
-      kind: "action",
-      value: "action:new-project",
-      searchTerms: ["new project", "create project", "empty", "repository", "repo", "git init"],
-      title: "New project",
-      icon: <FolderGit2Icon className={ITEM_ICON_CLASS} />,
-      keepOpen: true,
-      run: async () => {
-        openNewProjectFlow();
-      },
-    });
-  }
-
-  actionItems.push({
-    kind: "action",
-    value: "action:add-project",
-    searchTerms: [
-      "add project",
-      "open",
-      "folder",
-      "directory",
-      "browse",
-      "ssh",
-      "remote",
-      "computer",
-    ],
-    title: "Add project",
-    icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
-    run: async () => {
-      openAddProjectDialog();
-    },
-  });
-  actionItems.push({
-    kind: "action",
-    value: "action:clone-or-create-project",
-    searchTerms: [
-      "add project",
-      "new project",
-      "create",
-      "clone",
-      "remote",
-      "repository",
-      "repo",
-      "git",
-      // Every host's name, spelled as a word: "azure devops" searches as `azure` and `devops`.
-      ...sourceControlClients.definitions.flatMap((definition) =>
-        definition.pickerLabel
-          .toLowerCase()
-          .split(/[^a-z0-9]+/u)
-          .filter(Boolean),
-      ),
-      "url",
-      "environment",
-    ],
-    title: "Clone or create project",
-    icon: <FolderGit2Icon className={ITEM_ICON_CLASS} />,
-    keepOpen: true,
-    run: async () => {
-      openAddProjectFlow();
-    },
-  });
-
-  if (wslAddProjectEnvironmentOption) {
-    actionItems.push({
-      kind: "action",
-      value: "action:add-project:wsl-folder",
-      searchTerms: ["add project", "open", "wsl", "linux", "folder", "directory"],
-      title: "Open WSL folder",
-      description: wslAddProjectEnvironmentOption.label,
-      icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
-      keepOpen: true,
-      run: async () => {
-        await startAddProjectBrowse(wslAddProjectEnvironmentOption.environmentId);
-      },
-    });
-  }
-
-  const changeThemeItem: CommandPaletteSubmenuItem = {
-    kind: "submenu",
-    value: "action:change-theme",
-    searchTerms: ["change theme", "appearance", "colors", "palette"],
-    title: "Change theme",
-    icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
-    addonIcon: <PaletteIcon className={ADDON_ICON_CLASS} />,
-    shortcutCommand: "theme.select",
-    groups: [
-      {
-        value: "themes",
-        label: "Change theme",
-        items: themeCards.map(({ id, label, previews }) => ({
-          kind: "action",
-          value: id === null ? "theme:standard" : `theme:palette:${id}`,
-          title: label,
-          description: previews.length === 1 ? `For ${previews[0]!.mode} mode` : undefined,
-          searchTerms: [label, "theme", "appearance"],
-          icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
-          titleTrailingContent: (
-            <span className="flex shrink-0 items-center gap-2">
-              {(themeHalves?.[resolvedTheme] ?? getThemeDefinition(theme)?.id ?? null) === id ? (
-                <span className="text-xs text-muted-foreground/70">Current</span>
-              ) : null}
-              <span className="flex items-center gap-1" aria-hidden>
-                {previews.map((preview) => (
-                  <ThemePreviewCircle
-                    key={preview.mode}
-                    colors={preview.colors}
-                    mode={preview.mode}
-                    className="size-3 border-0"
-                  />
-                ))}
+      value: "action:change-theme",
+      searchTerms: ["change theme", "appearance", "colors", "palette"],
+      title: "Change theme",
+      icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
+      addonIcon: <PaletteIcon className={ADDON_ICON_CLASS} />,
+      shortcutCommand: "theme.select",
+      groups: [
+        {
+          value: "themes",
+          label: "Change theme",
+          items: themeCards.map(({ id, label, previews }) => ({
+            kind: "action",
+            value: id === null ? "theme:standard" : `theme:palette:${id}`,
+            title: label,
+            description: previews.length === 1 ? `For ${previews[0]!.mode} mode` : undefined,
+            searchTerms: [label, "theme", "appearance"],
+            icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
+            titleTrailingContent: (
+              <span className="flex shrink-0 items-center gap-2">
+                {(themeHalves?.[resolvedTheme] ?? getThemeDefinition(theme)?.id ?? null) === id ? (
+                  <span className="text-xs text-muted-foreground/70">Current</span>
+                ) : null}
+                <span className="flex items-center gap-1" aria-hidden>
+                  {previews.map((preview) => (
+                    <ThemePreviewCircle
+                      key={preview.mode}
+                      colors={preview.colors}
+                      mode={preview.mode}
+                      className="size-3 border-0"
+                    />
+                  ))}
+                </span>
               </span>
-            </span>
-          ),
-          run: async () => {
-            const saved =
-              previews.length === 1 && id !== null
-                ? setThemeHalf(previews[0]!.mode, id)
-                : setTheme(id ?? appearanceMode);
-            if (!saved) notifyThemeSaveFailure();
-          },
-        })),
-      },
-    ],
-  };
-  actionItems.push(changeThemeItem);
+            ),
+            run: async () => {
+              const saved =
+                previews.length === 1 && id !== null
+                  ? setThemeHalf(previews[0]!.mode, id)
+                  : setTheme(id ?? appearanceMode);
+              if (!saved) notifyThemeSaveFailure();
+            },
+          })),
+        },
+      ],
+    }),
+    [appearanceMode, resolvedTheme, setTheme, setThemeHalf, theme, themeCards, themeHalves],
+  );
 
-  const changeAppearanceItem: CommandPaletteSubmenuItem = {
-    kind: "submenu",
-    value: "action:change-appearance",
-    searchTerms: ["change appearance", "light", "dark", "system", "mode", "toggle"],
-    title: "Change appearance",
-    icon: <MonitorIcon className={ITEM_ICON_CLASS} />,
-    addonIcon: <MonitorIcon className={ADDON_ICON_CLASS} />,
-    shortcutCommand: "appearance.cycle",
-    groups: [
-      {
-        value: "appearance",
-        label: "Change appearance",
-        items: APPEARANCE_OPTIONS.map(({ mode, label, icon: Icon }) => ({
-          kind: "action",
-          value: `appearance:${mode}`,
-          title: label,
-          searchTerms: [label, "appearance", "mode"],
-          icon: <Icon className={ITEM_ICON_CLASS} />,
-          titleTrailingContent:
-            appearanceMode === mode ? (
-              <span className="text-xs text-muted-foreground/70">Current</span>
-            ) : undefined,
-          run: async () => {
-            if (!setAppearanceMode(mode)) notifyThemeSaveFailure();
-          },
-        })),
-      },
-    ],
-  };
-  actionItems.push(changeAppearanceItem);
+  const changeAppearanceItem = useMemo<CommandPaletteSubmenuItem>(
+    () => ({
+      kind: "submenu",
+      value: "action:change-appearance",
+      searchTerms: ["change appearance", "light", "dark", "system", "mode", "toggle"],
+      title: "Change appearance",
+      icon: <MonitorIcon className={ITEM_ICON_CLASS} />,
+      addonIcon: <MonitorIcon className={ADDON_ICON_CLASS} />,
+      shortcutCommand: "appearance.cycle",
+      groups: [
+        {
+          value: "appearance",
+          label: "Change appearance",
+          items: APPEARANCE_OPTIONS.map(({ mode, label, icon: Icon }) => ({
+            kind: "action",
+            value: `appearance:${mode}`,
+            title: label,
+            searchTerms: [label, "appearance", "mode"],
+            icon: <Icon className={ITEM_ICON_CLASS} />,
+            titleTrailingContent:
+              appearanceMode === mode ? (
+                <span className="text-xs text-muted-foreground/70">Current</span>
+              ) : undefined,
+            run: async () => {
+              if (!setAppearanceMode(mode)) notifyThemeSaveFailure();
+            },
+          })),
+        },
+      ],
+    }),
+    [appearanceMode, setAppearanceMode],
+  );
 
   useLayoutEffect(() => {
     if (openIntent?.kind !== "change-theme") return;
@@ -2235,129 +1987,739 @@ function OpenCommandPaletteDialog(props: {
     });
   }, [browseNavigation, clearOpenIntent, openIntent, pushPaletteView]);
 
-  actionItems.push({
-    kind: "action",
-    value: "action:theme-editor",
-    searchTerms: ["theme", "appearance", "colors", "palette", "customize"],
-    title: "Toggle theme editor",
-    icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
-    shortcutCommand: "themeEditor.toggle",
-    run: async () => {
-      toggleThemeEditorForTheme({
-        theme,
-        themeHalves,
-        initialAppearance: resolvedTheme,
+  const dispatchChatWorkbenchCommand = useCallback(
+    (command: ChatWorkbenchCommand) => {
+      if (!activeThreadKey) return;
+      window.dispatchEvent(
+        new CustomEvent<ChatWorkbenchCommandDetail>(CHAT_WORKBENCH_COMMAND_EVENT, {
+          detail: { threadKey: activeThreadKey, command },
+        }),
+      );
+    },
+    [activeThreadKey],
+  );
+
+  const actionItems = useMemo<Array<CommandPaletteActionItem | CommandPaletteSubmenuItem>>(() => {
+    const items: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
+
+    if (projects.length > 0) {
+      const activeProjectTitle =
+        projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
+        (currentProjectId ? (projectTitleById.get(currentProjectId) ?? null) : null);
+
+      if (activeProjectTitle) {
+        items.push({
+          kind: "action",
+          value: "action:new-thread",
+          searchTerms: ["new thread", "chat", "create", "draft"],
+          title: (
+            <>
+              New thread in <span className="font-semibold">{activeProjectTitle}</span>
+            </>
+          ),
+          icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
+          shortcutCommand: "chat.newLocal",
+          run: async () => {
+            await startNewThreadFromContext({
+              activeDraftThread,
+              activeThread: activeThread ?? undefined,
+              defaultProjectRef,
+              handleNewThread,
+            });
+          },
+        });
+      }
+
+      items.push({
+        kind: "submenu",
+        value: "action:new-thread-in",
+        searchTerms: ["new thread", "project", "pick", "choose", "select"],
+        title: "New thread in...",
+        icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
+        addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
+        groups: [{ value: "projects", label: "Projects", items: projectThreadItems }],
       });
-    },
-  });
+    }
 
-  if (
-    environments.some(
-      (environment) => environment.serverConfig?.environment.capabilities.pullRequests === true,
-    )
-  ) {
-    actionItems.push({
+    if (scratchTargetEnvironmentId !== null) {
+      items.push({
+        kind: "action",
+        value: "action:new-thread-without-project",
+        searchTerms: ["new thread", "no project", "without project", "none", "chat"],
+        title: "New thread without a project",
+        icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
+        shortcutCommand: "chat.newWithoutProject",
+        run: () => startScratchThread(scratchTargetEnvironmentId),
+      });
+    }
+
+    if (activeThreadId && supportsThreadFind) {
+      items.push({
+        kind: "action",
+        value: "find-current-thread",
+        title: "Find in current thread",
+        searchTerms: ["find", "search", "messages", "plans"],
+        icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
+        shortcutCommand: "chat.find",
+        run: async () => {
+          requestThreadFindOpen();
+        },
+      });
+    }
+
+    // Read once per open: the palette is a snapshot of the composer, not a live view of it.
+    const promptLinkTarget = paletteRouteTarget
+      ? paletteRouteTarget.kind === "server"
+        ? paletteRouteTarget.threadRef
+        : paletteRouteTarget.draftId
+      : null;
+    const promptLinkProjectRef = activeThread ?? activeDraftThread;
+    const promptLinkInput =
+      promptLinkTarget === null
+        ? null
+        : {
+            target: promptLinkTarget,
+            project: projects.find(
+              (project) =>
+                project.environmentId === promptLinkProjectRef?.environmentId &&
+                project.id === promptLinkProjectRef.projectId,
+            ),
+            providers:
+              environments.find(
+                (environment) => environment.environmentId === promptLinkProjectRef?.environmentId,
+              )?.serverConfig?.providers ?? [],
+            threadModelSelection: activeThread?.modelSelection ?? null,
+          };
+    const plainPromptLink = promptLinkInput
+      ? composerPromptLink({ ...promptLinkInput, withContext: false })
+      : null;
+    if (promptLinkInput !== null && plainPromptLink !== null) {
+      items.push({
+        kind: "action",
+        value: "action:copy-prompt-link",
+        searchTerms: ["copy", "share", "prompt", "link"],
+        title: "Copy prompt link",
+        icon: <LinkIcon className={ITEM_ICON_CLASS} />,
+        run: () => copyPromptLink(plainPromptLink),
+      });
+      if (promptLinkRepositoryOf(promptLinkInput.project) !== null) {
+        const contextLink = composerPromptLink({ ...promptLinkInput, withContext: true });
+        if (contextLink !== null) {
+          items.push({
+            kind: "action",
+            value: "action:copy-prompt-link-with-context",
+            searchTerms: ["copy", "share", "prompt", "link", "repository", "model"],
+            title: "Copy prompt link with repo and model",
+            icon: <LinkIcon className={ITEM_ICON_CLASS} />,
+            run: () => copyPromptLink(contextLink),
+          });
+        }
+      }
+    }
+
+    if (activeThreadReferenceCopyTarget !== null) {
+      items.push({
+        kind: "action",
+        value: "action:copy-thread-reference",
+        searchTerms: ["copy", "pull request", "pr link", "thread id", "reference"],
+        title:
+          activeThreadReferenceCopyTarget.kind === "pull-request"
+            ? "Copy PR link"
+            : "Copy thread ID",
+        description: activeThreadReferenceCopyTarget.value,
+        icon: <LinkIcon className={ITEM_ICON_CLASS} />,
+        shortcutCommand: "thread.copyReference",
+        run: copyActiveThreadReference,
+      });
+    }
+
+    if (
+      activeThread !== null &&
+      threadPullRequestLinkMode(activeThreadServerConfig?.environment.capabilities) !==
+        "unsupported"
+    ) {
+      const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+      items.push({
+        kind: "action",
+        value: "action:link-pull-request",
+        searchTerms: ["link", "pull request", "pr", "attach", "stack"],
+        title: "Link pull request to thread",
+        icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          openLinkPullRequestDialog(threadRef);
+        },
+      });
+      if (activeThreadServerConfig?.environment.capabilities.threadPullRequests === true) {
+        items.push({
+          kind: "action",
+          value: "action:open-thread-pull-requests",
+          searchTerms: ["pull requests", "linked", "stack", "prs"],
+          title: "Show linked pull requests",
+          disabled: visibleThreadPullRequests(activeThread.pullRequests).length === 0,
+          icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
+          run: async () => {
+            useRightPanelStore.getState().open(threadRef, "pull-requests");
+          },
+        });
+      }
+    }
+
+    if (activeThread !== null && activeThreadRecovery !== null) {
+      const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+      const presentation = presentThreadRecovery(
+        activeThreadRecovery,
+        threadRecoveryProviderLabel(
+          activeThreadRecovery,
+          activeThreadServerConfig?.providers ?? [],
+        ),
+      );
+      items.push({
+        kind: "action",
+        value: "action:recover-thread",
+        searchTerms: ["resume", "retry", "continue", "failed", "turn", "message", "recover"],
+        title: presentation.paletteLabel,
+        icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          requestThreadRecovery(threadRef);
+        },
+      });
+    }
+
+    if (activeThread !== null) {
+      const thread = activeThread;
+      items.push({
+        kind: "action",
+        value: "action:restart-agent-session",
+        searchTerms: ["restart", "reset", "reload", "agent", "session", "skills", "plugins", "mcp"],
+        title: "Restart agent session",
+        icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          const { environmentId } = thread;
+          if (thread.runtime !== null) {
+            const stopped = await stopThreadSession({
+              environmentId,
+              input: { threadId: thread.id },
+            });
+            if (stopped._tag === "Failure") throw squashAtomCommandFailure(stopped);
+          }
+          toastManager.add({
+            type: "success",
+            title: "Agent session will restart",
+            description: "Your next message starts a fresh session.",
+          });
+          const project = projectByKey.get(`${environmentId}:${thread.projectId}`);
+          if (!project) return;
+          const refreshed = await refreshProviders({
+            environmentId,
+            input: {
+              instanceId: thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId,
+              cwd: thread.worktreePath ?? project.workspaceRoot,
+              fresh: true,
+            },
+          });
+          if (refreshed._tag === "Failure") throw squashAtomCommandFailure(refreshed);
+        },
+      });
+    }
+
+    const capabilities = activeThreadServerConfig?.environment.capabilities;
+    const supportsPinning = capabilities?.threadPinning === true;
+    const supportsSettlement = capabilities?.threadSettlement === true;
+    const supportsSnooze = capabilities?.threadSnooze === true;
+    const activeThreadSettled = supportsSettlement && activeThread?.settledOverride === "settled";
+    const activeThreadSnoozed =
+      activeThread !== null &&
+      supportsSnooze &&
+      effectiveSnoozed(activeThread, { now: paletteOpenedAtIso });
+    const canSnoozeActiveThread =
+      activeThread !== null &&
+      supportsSnooze &&
+      canSnooze(activeThread, { now: paletteOpenedAtIso });
+
+    const workbenchCommandSpecs = buildWorkbenchCommandSpecs({
+      hasActiveThread: activeThreadRef !== null,
+      isGitRepo: isActiveThreadGitRepo,
+      diffLayout,
+      canToggleTerminal: canReadActiveTerminal || canOperateActiveTerminal,
+      canOperateTerminal: canOperateActiveTerminal,
+      canOperateActiveThread,
+      activeThreadPinned: activeThread?.pinnedAt != null,
+      canPinActiveThread: supportsPinning,
+      activeThreadSettled,
+      canSettleActiveThread: supportsSettlement,
+      activeThreadSnoozed,
+      canSnoozeActiveThread,
+      canArchiveActiveThread:
+        activeThread !== null &&
+        activeThread.archivedAt === null &&
+        threadRuntimeCanArchive(activeThread.runtime),
+    });
+
+    for (const spec of workbenchCommandSpecs) {
+      if (spec.id === "toggle-snooze-thread" && !activeThreadSnoozed && activeThreadRef) {
+        const snoozePresets = resolveSnoozePresets(new Date(), timestampFormat);
+        items.push({
+          kind: "submenu",
+          value: spec.value,
+          title: spec.title,
+          searchTerms: [...spec.searchTerms],
+          icon: <AlarmClockIcon className={ITEM_ICON_CLASS} />,
+          addonIcon: <AlarmClockIcon className={ADDON_ICON_CLASS} />,
+          groups: [
+            {
+              value: "snooze-presets",
+              label: "Snooze until",
+              items: snoozePresets.map((preset) => ({
+                kind: "action",
+                value: `snooze:${preset.id}`,
+                title: preset.label,
+                description: preset.whenLabel,
+                searchTerms: [preset.label, preset.whenLabel, "snooze"],
+                icon: <AlarmClockIcon className={ITEM_ICON_CLASS} />,
+                run: async () => {
+                  const result = await snoozeThread(activeThreadRef, preset.snoozedUntil);
+                  if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                    throw squashAtomCommandFailure(result);
+                  }
+                },
+              })),
+            },
+          ],
+        });
+        continue;
+      }
+
+      const icon =
+        spec.id === "toggle-sidebar" ? (
+          <PanelLeftIcon className={ITEM_ICON_CLASS} />
+        ) : spec.id === "toggle-terminal" ? (
+          <TerminalSquareIcon className={ITEM_ICON_CLASS} />
+        ) : spec.id === "new-terminal" ? (
+          <PlusIcon className={ITEM_ICON_CLASS} />
+        ) : spec.id === "split-terminal" ? (
+          <SplitSquareHorizontalIcon className={ITEM_ICON_CLASS} />
+        ) : spec.id === "toggle-diff-panel" ? (
+          <GitCompareArrowsIcon className={ITEM_ICON_CLASS} />
+        ) : spec.id === "toggle-diff-layout" ? (
+          <Columns2Icon className={ITEM_ICON_CLASS} />
+        ) : spec.id === "toggle-collapse-all-diff-files" ? (
+          <ChevronsDownUpIcon className={ITEM_ICON_CLASS} />
+        ) : spec.id === "rename-thread" ? (
+          <PencilIcon className={ITEM_ICON_CLASS} />
+        ) : spec.id === "toggle-pin-thread" ? (
+          activeThread?.pinnedAt != null ? (
+            <PinOffIcon className={ITEM_ICON_CLASS} />
+          ) : (
+            <PinIcon className={ITEM_ICON_CLASS} />
+          )
+        ) : spec.id === "toggle-settle-thread" ? (
+          activeThreadSettled ? (
+            <Undo2Icon className={ITEM_ICON_CLASS} />
+          ) : (
+            <CheckCircle2Icon className={ITEM_ICON_CLASS} />
+          )
+        ) : spec.id === "toggle-snooze-thread" ? (
+          <AlarmClockOffIcon className={ITEM_ICON_CLASS} />
+        ) : (
+          <ArchiveIcon className={ITEM_ICON_CLASS} />
+        );
+
+      items.push({
+        kind: "action",
+        value: spec.value,
+        title: spec.title,
+        searchTerms: [...spec.searchTerms],
+        icon,
+        ...(spec.shortcutCommand ? { shortcutCommand: spec.shortcutCommand } : {}),
+        run: async () => {
+          switch (spec.id) {
+            case "toggle-sidebar":
+              window.dispatchEvent(new Event(SIDEBAR_TOGGLE_EVENT));
+              return;
+            case "toggle-terminal":
+              dispatchChatWorkbenchCommand("terminal.toggle");
+              return;
+            case "new-terminal":
+              dispatchChatWorkbenchCommand("terminal.new");
+              return;
+            case "split-terminal":
+              dispatchChatWorkbenchCommand("terminal.split");
+              return;
+            case "toggle-diff-panel":
+              dispatchChatWorkbenchCommand("diff.toggle");
+              return;
+            case "toggle-diff-layout": {
+              const nextLayout = getClientSettings().diffLayout === "split" ? "stacked" : "split";
+              await updateClientSettings({ diffLayout: nextLayout });
+              return;
+            }
+            case "toggle-collapse-all-diff-files": {
+              if (
+                activeThreadRef &&
+                selectActiveRightPanel(
+                  useRightPanelStore.getState().byThreadKey,
+                  activeThreadRef,
+                ) === "diff"
+              ) {
+                window.dispatchEvent(new Event(DIFF_TOGGLE_COLLAPSE_ALL_EVENT));
+              } else {
+                await updateClientSettings({
+                  diffFilesCollapsed: !getClientSettings().diffFilesCollapsed,
+                });
+              }
+              return;
+            }
+            case "rename-thread": {
+              if (!activeThreadRef || !activeThread) return;
+              window.dispatchEvent(
+                new CustomEvent<SidebarRenameThreadDetail>(SIDEBAR_RENAME_THREAD_EVENT, {
+                  detail: { threadRef: activeThreadRef, title: activeThread.title },
+                }),
+              );
+              return;
+            }
+            case "toggle-pin-thread": {
+              if (!activeThreadRef || !activeThread) return;
+              const result =
+                activeThread.pinnedAt != null
+                  ? await unpinThread(activeThreadRef)
+                  : await pinThread(activeThreadRef);
+              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                throw squashAtomCommandFailure(result);
+              }
+              return;
+            }
+            case "toggle-settle-thread": {
+              if (!activeThreadRef) return;
+              const result = activeThreadSettled
+                ? await unsettleThread(activeThreadRef)
+                : await settleThread(activeThreadRef);
+              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                throw squashAtomCommandFailure(result);
+              }
+              return;
+            }
+            case "toggle-snooze-thread": {
+              if (!activeThreadRef) return;
+              const result = await unsnoozeThread(activeThreadRef);
+              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                throw squashAtomCommandFailure(result);
+              }
+              return;
+            }
+            case "archive-thread": {
+              if (!activeThreadRef) return;
+              const result = await archiveThread(activeThreadRef);
+              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                throw squashAtomCommandFailure(result);
+              }
+              return;
+            }
+          }
+        },
+      });
+    }
+
+    items.push({
       kind: "action",
-      value: "action:pull-requests",
-      searchTerms: ["pull requests", "prs", "pr", "github", "review", "merge", "branch"],
-      title: "Open pull requests",
-      icon: <PullRequestGlyph.pullRequest className={ITEM_ICON_CLASS} />,
+      value: "action:open-file-picker",
+      searchTerms: ["go to file", "open file", "file picker", "find file", "quick open"],
+      title: "Go to file",
+      icon: <FileSearchIcon className={ITEM_ICON_CLASS} />,
+      keepOpen: true,
+      shortcutCommand: "filePicker.toggle",
       run: async () => {
-        await navigate({ to: "/pull-requests", search: readPullRequestListPreferences() });
+        openOverlayMode("files");
       },
     });
-  }
 
-  actionItems.push({
-    kind: "action",
-    value: "action:usage",
-    searchTerms: ["usage", "use", "tokens", "cost", "spend", "limits", "stats", "analytics"],
-    title: "Open usage",
-    icon: <ChartNoAxesColumnIcon className={ITEM_ICON_CLASS} />,
-    shortcutCommand: "usage.open",
-    run: async () => {
-      await navigate({ to: "/usage" });
-    },
-  });
-
-  actionItems.push({
-    kind: "action",
-    value: "action:settings",
-    searchTerms: ["settings", "preferences", "configuration", "keybindings"],
-    title: "Open settings",
-    icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
-    run: async () => {
-      await navigate({ to: "/settings" });
-    },
-  });
-
-  for (const computer of localModelSetupComputers(localModelAccess)) {
-    actionItems.push({
+    items.push({
       kind: "action",
-      value: `action:use-local-model:${computer.environmentId}`,
-      searchTerms: [
-        computer.label,
-        "use a local model",
-        "local model",
-        "model server",
-        "ollama",
-        "lm studio",
-        "llama.cpp",
-        "vllm",
-        "sglang",
-        "offline",
-      ],
-      title: "Use a local model",
-      description: computer.label,
-      icon: <CpuIcon className={ITEM_ICON_CLASS} />,
+      value: "action:search-project-contents",
+      searchTerms: ["search project", "find in files", "grep", "content search", "text search"],
+      title: "Search project contents",
+      icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
+      keepOpen: true,
+      shortcutCommand: "projectSearch.toggle",
       run: async () => {
-        await navigate({
-          to: "/settings/local-models",
-          search: { machine: computer.environmentId, setup: "local" },
+        openOverlayMode("content");
+      },
+    });
+
+    if (newProjectEnvironmentOptions.length > 0) {
+      items.push({
+        kind: "action",
+        value: "action:new-project",
+        searchTerms: ["new project", "create project", "empty", "repository", "repo", "git init"],
+        title: "New project",
+        icon: <FolderGit2Icon className={ITEM_ICON_CLASS} />,
+        keepOpen: true,
+        run: async () => {
+          openNewProjectFlow();
+        },
+      });
+    }
+
+    items.push({
+      kind: "action",
+      value: "action:add-project",
+      searchTerms: [
+        "add project",
+        "open",
+        "folder",
+        "directory",
+        "browse",
+        "ssh",
+        "remote",
+        "computer",
+      ],
+      title: "Add project",
+      icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openAddProjectDialog();
+      },
+    });
+    items.push({
+      kind: "action",
+      value: "action:clone-or-create-project",
+      searchTerms: [
+        "add project",
+        "new project",
+        "create",
+        "clone",
+        "remote",
+        "repository",
+        "repo",
+        "git",
+        ...sourceControlClients.definitions.flatMap((definition) =>
+          definition.pickerLabel
+            .toLowerCase()
+            .split(/[^a-z0-9]+/u)
+            .filter(Boolean),
+        ),
+        "url",
+        "environment",
+      ],
+      title: "Clone or create project",
+      icon: <FolderGit2Icon className={ITEM_ICON_CLASS} />,
+      keepOpen: true,
+      run: async () => {
+        openAddProjectFlow();
+      },
+    });
+
+    if (wslAddProjectEnvironmentOption) {
+      items.push({
+        kind: "action",
+        value: "action:add-project:wsl-folder",
+        searchTerms: ["add project", "open", "wsl", "linux", "folder", "directory"],
+        title: "Open WSL folder",
+        description: wslAddProjectEnvironmentOption.label,
+        icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
+        keepOpen: true,
+        run: async () => {
+          await startAddProjectBrowse(wslAddProjectEnvironmentOption.environmentId);
+        },
+      });
+    }
+
+    items.push(changeThemeItem);
+    items.push(changeAppearanceItem);
+
+    items.push({
+      kind: "action",
+      value: "action:theme-editor",
+      searchTerms: ["theme", "appearance", "colors", "palette", "customize"],
+      title: "Toggle theme editor",
+      icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "themeEditor.toggle",
+      run: async () => {
+        toggleThemeEditorForTheme({
+          theme,
+          themeHalves,
+          initialAppearance: resolvedTheme,
         });
       },
     });
-  }
 
-  // Target the active thread or draft's project, falling back to the first sidebar group.
-  const contextualProjectGroup =
-    (contextualProjectRef
-      ? projectGroupByTargetKey.get(
-          `${contextualProjectRef.environmentId}:${contextualProjectRef.projectId}`,
-        )
-      : null) ??
-    projectGroups[0] ??
-    null;
-  if (contextualProjectGroup) {
-    actionItems.push({
+    if (
+      environments.some(
+        (environment) => environment.serverConfig?.environment.capabilities.pullRequests === true,
+      )
+    ) {
+      items.push({
+        kind: "action",
+        value: "action:pull-requests",
+        searchTerms: ["pull requests", "prs", "pr", "github", "review", "merge", "branch"],
+        title: "Open pull requests",
+        icon: <PullRequestGlyph.pullRequest className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({ to: "/pull-requests", search: readPullRequestListPreferences() });
+        },
+      });
+    }
+
+    items.push({
       kind: "action",
-      value: "action:project-settings",
-      searchTerms: [
-        "project",
-        "settings",
-        "name",
-        "icon",
-        "scripts",
-        "model",
-        "workspace",
-        "grouping",
-        "checkout",
-        "remove",
-        "t3.json",
-      ],
-      title: "Project settings",
-      description: contextualProjectGroup.displayName,
-      icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+      value: "action:board",
+      searchTerms: ["board", "agents", "kanban", "tasks", "cards", "agent board"],
+      title: "Open board",
+      icon: <Columns3Icon className={ITEM_ICON_CLASS} />,
       run: async () => {
-        await navigate({
-          to: "/projects/$projectKey",
-          params: { projectKey: contextualProjectGroup.projectKey },
-        });
+        await navigate({ to: "/board" });
       },
     });
-  }
 
-  const rootGroups = buildRootGroups({ actionItems, recentThreadItems });
+    items.push({
+      kind: "action",
+      value: "action:usage",
+      searchTerms: ["usage", "use", "tokens", "cost", "spend", "limits", "stats", "analytics"],
+      title: "Open usage",
+      icon: <ChartNoAxesColumnIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "usage.open",
+      run: async () => {
+        await navigate({ to: "/usage" });
+      },
+    });
+
+    items.push({
+      kind: "action",
+      value: "action:settings",
+      searchTerms: ["settings", "preferences", "configuration", "keybindings"],
+      title: "Open settings",
+      icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/settings" });
+      },
+    });
+
+    for (const computer of localModelSetupComputers(localModelAccess)) {
+      items.push({
+        kind: "action",
+        value: `action:use-local-model:${computer.environmentId}`,
+        searchTerms: [
+          computer.label,
+          "use a local model",
+          "local model",
+          "model server",
+          "ollama",
+          "lm studio",
+          "llama.cpp",
+          "vllm",
+          "sglang",
+          "offline",
+        ],
+        title: "Use a local model",
+        description: computer.label,
+        icon: <CpuIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({
+            to: "/settings/local-models",
+            search: { machine: computer.environmentId, setup: "local" },
+          });
+        },
+      });
+    }
+
+    const contextualProjectGroup =
+      (contextualProjectRef
+        ? projectGroupByTargetKey.get(
+            `${contextualProjectRef.environmentId}:${contextualProjectRef.projectId}`,
+          )
+        : null) ??
+      projectGroups[0] ??
+      null;
+    if (contextualProjectGroup) {
+      items.push({
+        kind: "action",
+        value: "action:project-settings",
+        searchTerms: [
+          "project",
+          "settings",
+          "name",
+          "icon",
+          "scripts",
+          "model",
+          "workspace",
+          "grouping",
+          "checkout",
+          "remove",
+          "alstead.json",
+        ],
+        title: "Project settings",
+        description: contextualProjectGroup.displayName,
+        icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({
+            to: "/projects/$projectKey",
+            params: { projectKey: contextualProjectGroup.projectKey },
+          });
+        },
+      });
+    }
+
+    return items;
+  }, [
+    activeDraftThread,
+    activeThread,
+    activeThreadId,
+    activeThreadRecovery,
+    activeThreadRef,
+    activeThreadReferenceCopyTarget,
+    activeThreadServerConfig,
+    archiveThread,
+    canOperateActiveTerminal,
+    canOperateActiveThread,
+    canReadActiveTerminal,
+    changeAppearanceItem,
+    changeThemeItem,
+    contextualProjectRef,
+    copyActiveThreadReference,
+    currentProjectId,
+    defaultProjectRef,
+    diffLayout,
+    dispatchChatWorkbenchCommand,
+    environments,
+    handleNewThread,
+    isActiveThreadGitRepo,
+    localModelAccess,
+    navigate,
+    newProjectEnvironmentOptions.length,
+    openAddProjectFlow,
+    openNewProjectFlow,
+    openOverlayMode,
+    paletteOpenedAtIso,
+    paletteRouteTarget,
+    pinThread,
+    projectByKey,
+    projectGroupByTargetKey,
+    projectGroups,
+    projectPickerEntries,
+    projectThreadItems,
+    projectTitleById,
+    projects,
+    refreshProviders,
+    resolvedTheme,
+    scratchTargetEnvironmentId,
+    settleThread,
+    snoozeThread,
+    startAddProjectBrowse,
+    startScratchThread,
+    stopThreadSession,
+    supportsThreadFind,
+    theme,
+    themeHalves,
+    timestampFormat,
+    unpinThread,
+    unsettleThread,
+    unsnoozeThread,
+    wslAddProjectEnvironmentOption,
+  ]);
+
+  const rootGroups = useMemo(
+    () => buildRootGroups({ actionItems, recentThreadItems }),
+    [actionItems, recentThreadItems],
+  );
   const settingsSearchItems: CommandPaletteActionItem[] = searchSettings(
     deferredQuery,
     availableSettingsSearchItems,

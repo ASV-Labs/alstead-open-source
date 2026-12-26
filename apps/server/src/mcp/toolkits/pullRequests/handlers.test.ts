@@ -9,7 +9,7 @@ import {
   type PullRequestRef,
   type PullRequestReviewGuideResult,
   type ThreadPullRequestLink,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
@@ -141,6 +141,10 @@ interface HarnessOptions {
   readonly reject?: (command: OrchestrationCommand) => string | null;
   /** Every project in the environment; defaults to the thread's own. */
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
+  /** Additional threads reachable by id (e.g. a foreign-project thread). */
+  readonly extraThreads?: ReadonlyArray<PullRequestTestThread>;
+  /** Override the invocation scope (e.g. `thread: undefined` for an external OAuth client). */
+  readonly scope?: McpInvocationContext.McpInvocationScope;
   /** What the guide service answers for a pull request it is asked to write. */
   readonly generate?: (
     input: PullRequestRef,
@@ -195,8 +199,13 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
         ),
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
-      getThreadShell: (id) =>
-        Effect.succeed(id === THREAD_ID && thread ? v2PullRequestThread(thread) : null),
+      getThreadShell: (id) => {
+        if (id === THREAD_ID && thread) {
+          return Effect.succeed(v2PullRequestThread(thread));
+        }
+        const extra = options.extraThreads?.find((candidate) => candidate.id === id);
+        return Effect.succeed(extra ? v2PullRequestThread(extra) : null);
+      },
       dispatch,
     }),
     Layer.succeed(Crypto.Crypto, testCrypto),
@@ -221,7 +230,10 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.map(
         (chunk) => chunk.at(-1)!.result as Tool.Success<(typeof PullRequestsToolkit.tools)[Name]>,
       ),
-      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
+      Effect.provideService(
+        McpInvocationContext.McpInvocationContext,
+        options.scope ?? invocation(capabilities),
+      ),
       Effect.provide(layerDependencies),
     );
   return { commands, guideRequests, call };
@@ -582,8 +594,72 @@ describe("listThreadPullRequests", () => {
 });
 
 describe("pull request guide tools", () => {
+  it.effect("confines list_thread_pull_requests to the calling thread's project", () =>
+    Effect.gen(function* () {
+      const foreignThreadId = ThreadId.make("thread-foreign-project");
+      const foreignThread: PullRequestTestThread = {
+        ...makeThread([makeLink(99)]),
+        id: foreignThreadId,
+        projectId: ProjectId.make("project-web"),
+      };
+      const harness = yield* makeHarness({ extraThreads: [foreignThread] });
+      const error = yield* harness
+        .call("list_thread_pull_requests", { threadId: foreignThreadId })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({
+        _tag: "OrchestratorMcpFailure",
+        code: "capability_denied",
+      });
+    }),
+  );
+
+  it.effect("confines PR review guide tools to the caller's project for thread-scoped tokens", () =>
+    Effect.gen(function* () {
+      const other = {
+        ...makeProject({
+          canonicalKey: "github.com/acme/web",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "git@github.com:acme/web.git",
+          },
+          provider: "github",
+          displayName: "acme/web",
+          owner: "acme",
+          name: "web",
+        }),
+        id: ProjectId.make("project-web"),
+      };
+      const harness = yield* makeHarness({ projects: [makeProject(), other] });
+      const result = yield* harness.call("write_pull_request_guides", {
+        pullRequests: [
+          { url: "https://github.com/acme/web/pull/7" },
+          { host: "github.com", repository: "t3tools/t3code", number: 12 },
+          { url: "https://github.com/someone/else/pull/1" },
+        ],
+      });
+      expect(result.guides.map((guide) => [guide.repository, guide.number, guide.outcome])).toEqual(
+        [
+          ["acme/web", 7, "failed"],
+          ["t3tools/t3code", 12, "started"],
+          ["someone/else", 1, "failed"],
+        ],
+      );
+      expect(result.guides[0]?.detail).toContain("No project in this environment");
+      expect(result.guides[2]?.detail).toContain("No project in this environment");
+      expect(
+        (yield* Ref.get(harness.guideRequests)).map((ref) => [ref.projectId, ref.number]),
+      ).toEqual([[PROJECT_ID, 12]]);
+
+      const readError = yield* harness
+        .call("read_pull_request_guide", { url: "https://github.com/acme/web/pull/7" })
+        .pipe(Effect.flip);
+      expect(readError._tag).toBe("PullRequestProjectNotFoundError");
+    }),
+  );
+
   it.effect(
-    "writes guides through the project whose checkout is each pull request's repository",
+    "writes guides across all projects for external OAuth clients without a thread scope",
     () =>
       Effect.gen(function* () {
         const other = {
@@ -601,11 +677,21 @@ describe("pull request guide tools", () => {
           }),
           id: ProjectId.make("project-web"),
         };
-        const harness = yield* makeHarness({ projects: [makeProject(), other] });
+        const harness = yield* makeHarness({
+          projects: [makeProject(), other],
+          scope: {
+            environmentId: EnvironmentId.make("environment-1"),
+            requestNamespace: "oauth-client-1",
+            thread: undefined,
+            client: undefined,
+            capabilities: new Set(["pull-requests"]),
+            issuedAt: 1,
+          },
+        });
         const result = yield* harness.call("write_pull_request_guides", {
           pullRequests: [
             { url: "https://github.com/acme/web/pull/7" },
-            { repository: "t3tools/t3code", number: 12 },
+            { host: "github.com", repository: "t3tools/t3code", number: 12 },
             { url: "https://github.com/someone/else/pull/1" },
           ],
         });
@@ -711,7 +797,17 @@ describe("pull request guide tools", () => {
         }),
         id: ProjectId.make("project-azure"),
       };
-      const harness = yield* makeHarness({ projects: [makeProject(), azure] });
+      const harness = yield* makeHarness({
+        projects: [makeProject(), azure],
+        scope: {
+          environmentId: EnvironmentId.make("environment-1"),
+          requestNamespace: "oauth-client-azure",
+          thread: undefined,
+          client: undefined,
+          capabilities: new Set(["pull-requests"]),
+          issuedAt: 1,
+        },
+      });
       const result = yield* harness.call("write_pull_request_guides", {
         pullRequests: [{ host: "dev.azure.com", repository: "org/project/_git/web", number: 9 }],
       });

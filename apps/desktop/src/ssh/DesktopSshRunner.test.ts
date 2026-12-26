@@ -10,10 +10,10 @@ const RELEASE = {
 } as const;
 
 const SUMS = [
-  `${"a".repeat(64)}  t3-1.1.11-linux-x64.tar.gz`,
-  `${"b".repeat(64)}  t3-1.1.11-linux-arm64.tar.gz`,
-  `${"c".repeat(64)}  t3-1.1.11-darwin-arm64.tar.gz`,
-  `${"d".repeat(64)}  t3-1.1.10-linux-x64.tar.gz`,
+  `${"a".repeat(64)}  alstead-1.1.11-linux-x64.tar.gz`,
+  `${"b".repeat(64)}  alstead-1.1.11-linux-arm64.tar.gz`,
+  `${"c".repeat(64)}  alstead-1.1.11-darwin-arm64.tar.gz`,
+  `${"d".repeat(64)}  alstead-1.1.10-linux-x64.tar.gz`,
 ].join("\n");
 
 describe("resolveDesktopSshCliRunner", () => {

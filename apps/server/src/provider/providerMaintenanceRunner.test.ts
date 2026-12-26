@@ -4,8 +4,8 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   type ServerProviderUpdateState,
-} from "@t3tools/contracts";
-import { ServerProviderUpdateError } from "@t3tools/contracts";
+} from "@alstead/contracts";
+import { ServerProviderUpdateError } from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -20,17 +20,17 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { SpawnExecutableResolution } from "@alstead/shared/shell";
 
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
-import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import * as ProviderLatestVersions from "@alstead/provider-core/server/ProviderLatestVersions";
 import {
   makeProviderMaintenanceCapabilities,
   type ProviderMaintenanceCapabilities,
-} from "@t3tools/provider-core/server/maintenanceResolver";
+} from "@alstead/provider-core/server/maintenanceResolver";
 const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
 
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
@@ -133,7 +133,10 @@ function layerMockSpawner(
   handler: (
     command: string,
     args: ReadonlyArray<string>,
-    options: { readonly env?: NodeJS.ProcessEnv | undefined },
+    options: {
+      readonly env?: NodeJS.ProcessEnv | undefined;
+      readonly extendEnv?: boolean | undefined;
+    },
   ) => {
     readonly stdout?: string;
     readonly stderr?: string;
@@ -147,7 +150,10 @@ function layerMockSpawner(
       const childProcess = command as unknown as {
         readonly command: string;
         readonly args: ReadonlyArray<string>;
-        readonly options: { readonly env?: NodeJS.ProcessEnv | undefined };
+        readonly options: {
+          readonly env?: NodeJS.ProcessEnv | undefined;
+          readonly extendEnv?: boolean | undefined;
+        };
       };
       return Effect.succeed(
         mockHandle(handler(childProcess.command, childProcess.args, childProcess.options)),
@@ -339,40 +345,57 @@ describe("providerMaintenanceRunner", () => {
     },
   );
 
-  it.effect("spawns the updater with the environment its capabilities declare", () => {
-    const seen: Array<NodeJS.ProcessEnv | undefined> = [];
-    return Effect.gen(function* () {
-      const { registry } = yield* makeRegistry(baseProvider);
-      const updater = yield* makeTestRunner({
-        ...registry,
-        getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
-          Effect.succeed({
-            ...lifecycleFor(provider),
-            update: {
-              command: "codex update",
-              executable: "/work/codex-home/packages/standalone/bin/codex",
-              args: ["update"],
-              lockKey: "codex-native",
-              env: { CODEX_HOME: "/work/codex-home" },
-            },
-          }),
-      });
+  it.effect(
+    "spawns the updater with the environment its capabilities declare and scrubs host secrets",
+    () => {
+      const seen: Array<{
+        readonly env: NodeJS.ProcessEnv | undefined;
+        readonly extendEnv: boolean | undefined;
+      }> = [];
+      return Effect.gen(function* () {
+        const { registry } = yield* makeRegistry(baseProvider);
+        const updater = yield* makeTestRunner({
+          ...registry,
+          getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
+            Effect.succeed({
+              ...lifecycleFor(provider),
+              update: {
+                command: "codex update",
+                executable: "/work/codex-home/packages/standalone/bin/codex",
+                args: ["update"],
+                lockKey: "codex-native",
+                env: { CODEX_HOME: "/work/codex-home" },
+              },
+            }),
+        });
 
-      yield* updater.updateProvider(CODEX_DRIVER);
-      assert.deepStrictEqual(seen, [{ CODEX_HOME: "/work/codex-home" }]);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          layerNonWindowsPlatform,
-          layerLatestVersionHttpClient("0.0.0"),
-          layerMockSpawner((_command, _args, options) => {
-            seen.push(options.env);
-            return { stdout: "updated" };
-          }),
+        yield* updater.updateProvider(CODEX_DRIVER);
+        assert.deepStrictEqual(seen, [
+          {
+            env: { PATH: "/usr/bin", CODEX_HOME: "/work/codex-home" },
+            extendEnv: false,
+          },
+        ]);
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          PATH: "/usr/bin",
+          ANTHROPIC_API_KEY: "sk-ant-should-strip",
+          GITHUB_TOKEN: "ghp_should_strip",
+          ALSTEAD_AUTH_TOKEN: "alstead-token-should-strip",
+        }),
+        Effect.provide(
+          Layer.mergeAll(
+            layerNonWindowsPlatform,
+            layerLatestVersionHttpClient("0.0.0"),
+            layerMockSpawner((_command, _args, options) => {
+              seen.push({ env: options.env, extendEnv: options.extendEnv });
+              return { stdout: "updated" };
+            }),
+          ),
         ),
-      ),
-    );
-  });
+      );
+    },
+  );
 
   it.effect("re-resolves ownership before running and executes the fresh command", () => {
     const calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];

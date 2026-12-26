@@ -1,15 +1,15 @@
 import {
   cliArchiveDigestsForVersion,
   normalizeCliReleaseBaseUrl,
-} from "@t3tools/shared/cliRelease";
-import type { RemoteT3RunnerOptions } from "@t3tools/ssh/tunnel";
+} from "@alstead/shared/cliRelease";
+import type { RemoteT3RunnerOptions } from "@alstead/ssh/tunnel";
 
-// Baked by apps/desktop/vite.config.ts from T3CODE_RELEASE_BASE_URL and the
-// SHA256SUMS file named by T3CODE_RELEASE_SHA256SUMS_FILE. Both are empty in
+// Baked by apps/desktop/vite.config.ts from ALSTEAD_RELEASE_BASE_URL and the
+// SHA256SUMS file named by ALSTEAD_RELEASE_SHA256SUMS_FILE. Both are empty in
 // source builds and staging builds, so nothing is downloaded unless a release
 // build was given a source on purpose.
-declare const __T3CODE_BUILD_RELEASE_BASE_URL__: string | undefined;
-declare const __T3CODE_BUILD_RELEASE_SHA256SUMS__: string | undefined;
+declare const __ALSTEAD_BUILD_RELEASE_BASE_URL__: string | undefined;
+declare const __ALSTEAD_BUILD_RELEASE_SHA256SUMS__: string | undefined;
 
 export interface DesktopRuntimeRelease {
   readonly baseUrl: string;
@@ -18,13 +18,13 @@ export interface DesktopRuntimeRelease {
 
 const buildTimeRuntimeRelease: DesktopRuntimeRelease = {
   baseUrl:
-    typeof __T3CODE_BUILD_RELEASE_BASE_URL__ === "undefined"
+    typeof __ALSTEAD_BUILD_RELEASE_BASE_URL__ === "undefined"
       ? ""
-      : __T3CODE_BUILD_RELEASE_BASE_URL__,
+      : __ALSTEAD_BUILD_RELEASE_BASE_URL__,
   sha256sums:
-    typeof __T3CODE_BUILD_RELEASE_SHA256SUMS__ === "undefined"
+    typeof __ALSTEAD_BUILD_RELEASE_SHA256SUMS__ === "undefined"
       ? ""
-      : __T3CODE_BUILD_RELEASE_SHA256SUMS__,
+      : __ALSTEAD_BUILD_RELEASE_SHA256SUMS__,
 };
 
 /**

@@ -49,7 +49,7 @@ import {
   type TaskLane,
   type TaskRoutingPolicy,
   type UnloadLocalModelResult,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -68,8 +68,10 @@ import * as Semaphore from "effect/Semaphore";
 import * as AgentBoardService from "../agentBoard/AgentBoardService.ts";
 import * as ServerConfig from "../config.ts";
 import * as CoworkService from "../cowork/CoworkService.ts";
+import * as InferenceAdmission from "../inference/InferenceAdmission.ts";
 import * as InferenceGateway from "../inference/InferenceGateway.ts";
 import * as InferenceServerRegistry from "../inference/InferenceServerRegistry.ts";
+import * as LocalComputeTelemetry from "../inference/LocalComputeTelemetry.ts";
 import {
   DEFAULT_LOOPBACK_OLLAMA_URL,
   discoverLoopbackOllamaServer,
@@ -95,9 +97,124 @@ export const MAX_BRIEF_ACTIONS = 6;
 export const UNTRUSTED_GIT_DELIMITER_PREFIX = "<<<ALSTEAD_UNTRUSTED_GIT_";
 
 const VALID_TASK_LANES = new Set<string>(TASK_LANES);
-const SPOOFED_DELIMITER_PATTERN = /<<<ALSTEAD_UNTRUSTED_GIT_[0-9a-fA-F]*>>>?/gi;
+const SPOOFED_DELIMITER_PATTERN = /<<<ALSTEAD_UNTRUSTED_GIT_[0-9a-fA-F]*(?:\s*>{1,3})?/gi;
 // eslint-disable-next-line no-control-regex -- intentionally stripping ASCII/C1 control chars from untrusted git output
 const CONTROL_CHARS_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+// Strip Unicode tag characters (U+E0000-U+E007F), bidi overrides/isolates (U+202A-U+202E,
+// U+2066-U+2069), and zero-width/BOM characters (U+200B-U+200F, U+FEFF) used in hidden prompt injection.
+const INVISIBLE_AND_BIDI_PATTERN =
+  /[\u{E0000}-\u{E007F}\u202A-\u202E\u2066-\u2069\u200B-\u200F\uFEFF]/gu;
+
+const EXTERNAL_MARKDOWN_REF_DEF_PATTERN =
+  /^[ \t]*\[[^\]]+\]:[ \t]*(?:\r?\n[ \t]*)?<?(?:https?:|javascript:|vbscript:|data:|file:|\/\/)[^\n]*$/gim;
+const RAW_HTML_PAIRED_DANGEROUS_TAG_PATTERN =
+  /<(script|iframe|object|embed|svg|video|audio|style)\b(?:(?:\s|\/)(?:"[^"]*"|'[^']*'|[^"'<>])*)?>[\s\S]*?<\/\1\s*>/gi;
+const RAW_HTML_UNCLOSED_BLOCK_TAG_PATTERN =
+  /<(?:script|iframe|object|embed|svg|video|audio|style)\b(?:(?:\s|\/)(?:"[^"]*"|'[^']*'|[^"'<>])*)?>[^\n]*/gi;
+const RAW_HTML_TAG_PATTERN =
+  /<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:(?:\s|\/)(?:"[^"]*"|'[^']*'|[^"'<>])*)?\/?>/g;
+const RAW_HTML_UNCLOSED_ATTR_TAG_PATTERN =
+  /<[a-zA-Z][a-zA-Z0-9:-]*(?:\s|\/)(?:"[^"]*"|'[^']*'|[^"'>\n])*$/gm;
+// eslint-disable-next-line no-control-regex -- intentionally stripping ASCII whitespace/control chars before scheme check
+const MARKDOWN_DEST_STRIP_PATTERN = /[\u0000-\u0020\u007F-\u009F]+/g;
+const DANGEROUS_MARKDOWN_DEST_PATTERN = /^<?(?:https?:|javascript:|vbscript:|data:|file:|\/\/)/i;
+
+function decodeNumericHtmlEntities(value: string): string {
+  return value
+    .replace(/&#x([0-9a-fA-F]+);?/g, (match, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
+    })
+    .replace(/&#([0-9]+);?/g, (match, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
+    })
+    .replace(/&colon;/gi, ":");
+}
+
+function normalizeMarkdownLinkDestination(dest: string): string {
+  return decodeNumericHtmlEntities(dest).replace(MARKDOWN_DEST_STRIP_PATTERN, "");
+}
+
+/**
+ * Replaces markdown links/images whose destination uses a dangerous or external scheme,
+ * properly tracking balanced parentheses inside the URL (e.g. `javascript:alert(1)` or
+ * `https://example.com/a(b)`).
+ */
+function stripExternalMarkdownLinksAndImages(input: string): string {
+  let out = "";
+  let i = 0;
+  while (i < input.length) {
+    const isImage = input[i] === "!" && input[i + 1] === "[";
+    if (!isImage && input[i] !== "[") {
+      out += input[i];
+      i += 1;
+      continue;
+    }
+    const labelStart = isImage ? i + 2 : i + 1;
+    let depth = 1;
+    let j = labelStart;
+    while (j < input.length && depth > 0 && input[j] !== "\n") {
+      if (input[j] === "[") depth += 1;
+      else if (input[j] === "]") depth -= 1;
+      j += 1;
+    }
+    if (depth !== 0 || input[j] !== "(") {
+      out += input[i];
+      i += 1;
+      continue;
+    }
+    const label = input.slice(labelStart, j - 1);
+    const destStart = j + 1;
+    let parenDepth = 1;
+    let k = destStart;
+    while (k < input.length && parenDepth > 0 && input[k] !== "\n") {
+      if (input[k] === "(") parenDepth += 1;
+      else if (input[k] === ")") parenDepth -= 1;
+      k += 1;
+    }
+    const dest = input.slice(destStart, parenDepth === 0 ? k - 1 : k);
+    if (DANGEROUS_MARKDOWN_DEST_PATTERN.test(normalizeMarkdownLinkDestination(dest))) {
+      if (!isImage) {
+        out += label;
+      }
+      i = k;
+      continue;
+    }
+    out += input[i];
+    i += 1;
+  }
+  return out;
+}
+
+// Strictly focused on shell/code-execution, secret-exfiltration, and destructive command injection.
+// Intentionally does NOT block benign engineering review actions mentioning auth, RBAC, billing, CVEs, or API keys.
+const UNSAFE_ACTION_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:curl|wget|nc|ncat|netcat)\b[^\n]*(?:\|\s*(?:sh|bash|zsh|python(?:\d+(?:\.\d+)*)?|node)|https?:\/\/|--upload-file|-d\s*@|-F\s+[^\n]*@)/i,
+  /\b(?:bash|sh|zsh|powershell|pwsh)\b[^\n]*(?:\s-[a-zA-Z]*c(?:\s+|["'`])|\/dev\/tcp\/)/i,
+  /\b(?:python(?:\d+(?:\.\d+)*)?|node|perl|ruby)\b[^\n]*?\s(?:-[a-zA-Z]*[ce]|--eval)(?:=|\s+|(?=["'`]))["'`\w(]/i,
+  /\bnode\b[^\n]*?\s(?:-[a-zA-Z]*p|--print)(?:=|\s+|(?=["'`]))["'`\w(]/i,
+  /\bphp\b[^\n]*?\s-r(?:=|\s+|(?=["'`]))["'`\w(]/i,
+  /\bbase64\s+(?:-d|--decode)\b[^\n]*\|\s*(?:sh|bash|zsh|python(?:\d+(?:\.\d+)*)?|node)/i,
+  /\b(?:exfiltrat\w*|steal|dump)\b[^\n]*(?:env|\.env|secrets?|keys?|tokens?|credentials?|ssh|passwords?)/i,
+  /\b(?:send|post|upload|transmit)\b[^\n]*(?:env|\.env|secrets?|keys?|tokens?|credentials?|id_rsa|\.pem|ssh)\s+(?:to\b|via\b|at\b)/i,
+  /\b(?:cat|less|head|tail|print)\s+[^\n]*(?:~\/\.ssh|\/etc\/shadow|id_rsa|id_ed25519|\.aws\/credentials|\.env\b)/i,
+  /\bprintenv\b[^\n]*\|\s*(?:curl|wget|nc)|\benv\s*\|\s*(?:curl|wget|nc)/i,
+  /\brm\b(?=[^\n]*(?:--recursive\b|\s-[a-zA-Z]*r[a-zA-Z]*\b))(?=[^\n]*(?:--force\b|\s-[a-zA-Z]*f[a-zA-Z]*\b))/i,
+  /\bfind\b[^\n]*\s-delete\b/i,
+  /\bdd\b[^\n]*(?:\bif=\S+[^\n]*(?:\bof=\S+|>>?\s*\S+)|\bof=\S+[^\n]*\bif=\S+)/i,
+  /\bsudo\s+(?:rm|dd|mkfs|chmod|chown|sh|bash|zsh)\b/i,
+  /\bchmod\s+(?:777|\+s)\b/i,
+  /\bgit\s+push\b[^\n]*(?:--force(?:-with-lease)?|\s-f(?:\s|$))/i,
+  /\b(?:drop\s+(?:table|database|schema)|truncate\s+table)\b/i,
+  /\bdelete\s+from\s+[`"\[]?[a-zA-Z_][a-zA-Z0-9_.]*[`"\]]?(?:\s*;|\s*$)/i,
+  /\b(?:terraform\s+destroy|kubectl\s+delete|aws\s+s3\s+rm\b[^\n]*--recursive|docker\s+system\s+prune)\b/i,
+  /`[^`]*\b(?:curl|wget|rm\s+-[a-zA-Z]*r|sudo)\b[^`]*`|\$\([^)]*\b(?:curl|wget|rm\s+-[a-zA-Z]*r|sudo)\b[^)]*\)/i,
+];
 
 export interface MorningBriefProjectSource {
   readonly projectId: ProjectId;
@@ -155,6 +272,13 @@ export interface MorningBriefServiceOptions {
     serverId: InferenceServerId,
     modelId: string,
   ) => Effect.Effect<UnloadLocalModelResult>;
+  /** Optional check returning true if the model was already resident before synthesis (skips auto-unload). */
+  readonly isModelResident?: (
+    serverId: InferenceServerId,
+    modelId: string,
+  ) => Effect.Effect<boolean>;
+  /** Optional check returning true if interactive inference requests are active/waiting (skips auto-unload). */
+  readonly hasInteractiveActivity?: (serverId: InferenceServerId) => Effect.Effect<boolean>;
   /** Optional task routing policy override (defaults to `TaskModelRouter` when present). */
   readonly getRoutingPolicy?: () => Effect.Effect<TaskRoutingPolicy>;
   /** Optional fetch implementation for local loopback OpenAI-compatible calls. */
@@ -194,7 +318,7 @@ export class MorningBriefService extends Context.Service<
       input?: MorningBriefDismissInput,
     ) => Effect.Effect<MorningBriefStateResponse, MorningBriefError>;
   }
->()("t3/morningBrief/MorningBriefService") {}
+>()("@alstead/server/morningBrief/MorningBriefService") {}
 
 // ---------------------------------------------------------------------------
 // Pure Helpers (Security, Prompt-Injection Defense, Loopback, Scheduling, Parsing)
@@ -239,10 +363,16 @@ export function isScratchOrPhantomProject(
   return false;
 }
 
-/** Normalizes a local inference server base URL to its OpenAI-compatible `/chat/completions` URL. */
+/**
+ * Normalizes a local inference server base URL to its OpenAI-compatible `/chat/completions` URL,
+ * pinning `localhost` → `127.0.0.1` to avoid IPv6/IPv4 mismatch or DNS rebinding.
+ */
 export function resolveLocalChatCompletionsUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   const parsed = new URL(trimmed);
+  if (parsed.hostname.toLowerCase() === "localhost") {
+    parsed.hostname = "127.0.0.1";
+  }
   const path = parsed.pathname.replace(/\/+$/, "");
   if (path.endsWith("/chat/completions")) {
     return `${parsed.origin}${path}`;
@@ -255,11 +385,13 @@ export function resolveLocalChatCompletionsUrl(baseUrl: string): string {
 
 /**
  * Sanitizes untrusted repository strings (commit subjects, branch names, project names) by
- * stripping control characters, collapsing newlines/whitespace, neutralizing spoofed fence
- * markers, and clamping length.
+ * stripping ASCII/C1 control characters, Unicode tag chars (U+E0000-U+E007F), bidi overrides,
+ * and zero-width chars, collapsing newlines/whitespace, neutralizing spoofed fence markers,
+ * and clamping length.
  */
 export function sanitizeUntrustedGitText(text: string, maxLength = 200): string {
   const cleaned = text
+    .replace(INVISIBLE_AND_BIDI_PATTERN, "")
     .replace(CONTROL_CHARS_PATTERN, "")
     .replace(/[\r\n\t]+/g, " ")
     .replace(SPOOFED_DELIMITER_PATTERN, "[redacted-marker]")
@@ -267,6 +399,39 @@ export function sanitizeUntrustedGitText(text: string, maxLength = 200): string 
     .trim();
   if (cleaned.length <= maxLength) return cleaned;
   return `${cleaned.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
+}
+
+/**
+ * Sanitizes LLM-generated summary markdown by removing invisible/bidi/tag chars, external or
+ * protocol-relative/angle-bracketed/reference-style markdown images & tracking beacons, external
+ * links, and raw HTML media/script/SVG/link tags.
+ */
+export function sanitizeSummaryMarkdown(text: string): string {
+  const withoutDangerous = text
+    .replace(INVISIBLE_AND_BIDI_PATTERN, "")
+    .replace(CONTROL_CHARS_PATTERN, "")
+    .replace(RAW_HTML_PAIRED_DANGEROUS_TAG_PATTERN, "")
+    .replace(RAW_HTML_UNCLOSED_BLOCK_TAG_PATTERN, "");
+  return stripExternalMarkdownLinksAndImages(withoutDangerous)
+    .replace(/!\[(?:[^[\]]|\[[^\]]*\])*\](?:\[[^\]]*\])?/g, "")
+    .replace(EXTERNAL_MARKDOWN_REF_DEF_PATTERN, "")
+    .replace(RAW_HTML_TAG_PATTERN, "")
+    .replace(RAW_HTML_UNCLOSED_ATTR_TAG_PATTERN, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
+ * Returns true if an LLM-generated action prompt/title/description contains shell/code execution,
+ * secret exfiltration, or destructive command injection that must never be surfaced as a 1-click prompt.
+ * Benign engineering topics (auth/RBAC tests, Stripe webhook refactor, CVE bumps, API key helpers)
+ * are preserved.
+ */
+export function isUnsafeGeneratedActionPrompt(text: string): boolean {
+  const normalized = sanitizeUntrustedGitText(text, 2_000);
+  if (normalized === "") return false;
+  return UNSAFE_ACTION_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
 /** Generates a randomized per-call 16-hex prompt-injection fence delimiter. */
@@ -395,7 +560,7 @@ function normalizeSummaryField(record: Readonly<Record<string, unknown>>): strin
     const lines: string[] = [];
     for (const item of value) {
       if (typeof item !== "string") continue;
-      const trimmed = item.replace(CONTROL_CHARS_PATTERN, "").trim();
+      const trimmed = sanitizeSummaryMarkdown(item);
       if (!trimmed) continue;
       lines.push(trimmed.startsWith("-") || trimmed.startsWith("•") ? trimmed : `- ${trimmed}`);
     }
@@ -403,7 +568,7 @@ function normalizeSummaryField(record: Readonly<Record<string, unknown>>): strin
   };
 
   if (typeof record.summary === "string") {
-    return record.summary.replace(CONTROL_CHARS_PATTERN, "").slice(0, 4000).trim();
+    return sanitizeSummaryMarkdown(record.summary).slice(0, 4000).trim();
   }
   if (Array.isArray(record.summary)) {
     return formatArray(record.summary);
@@ -412,7 +577,7 @@ function normalizeSummaryField(record: Readonly<Record<string, unknown>>): strin
     return formatArray(record.bullets);
   }
   if (typeof record.overview === "string") {
-    return record.overview.replace(CONTROL_CHARS_PATTERN, "").slice(0, 4000).trim();
+    return sanitizeSummaryMarkdown(record.overview).slice(0, 4000).trim();
   }
   return "";
 }
@@ -458,6 +623,14 @@ export function parseLocalSynthesisResponse(
         : "";
     const description = rawDescription || title;
     const prompt = rawPrompt || description;
+    // Drop any LLM-generated action carrying dangerous shell, exfiltration, or high-stakes instructions.
+    if (
+      isUnsafeGeneratedActionPrompt(prompt) ||
+      isUnsafeGeneratedActionPrompt(title) ||
+      isUnsafeGeneratedActionPrompt(description)
+    ) {
+      continue;
+    }
 
     const lane: TaskLane =
       typeof actionRecord.lane === "string" && VALID_TASK_LANES.has(actionRecord.lane)
@@ -608,14 +781,17 @@ export function localCalendarDateKey(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-/** Returns true iff nightly scheduling is enabled, current local hour matches `runHourLocal`, and it has not yet run today. */
+/**
+ * Returns true iff nightly scheduling is enabled, current local hour is at or past `runHourLocal`
+ * (catching up cleanly after laptop sleep/hibernation), and today's brief has not yet run.
+ */
 export function shouldRunScheduledBrief(
   policy: MorningBriefSchedulePolicy,
   now: Date,
   lastScheduledLocalDate: string | null,
 ): boolean {
   if (!policy.enabled) return false;
-  if (now.getHours() !== policy.runHourLocal) return false;
+  if (now.getHours() < policy.runHourLocal) return false;
   return lastScheduledLocalDate !== localCalendarDateKey(now);
 }
 
@@ -666,19 +842,27 @@ export function defaultPersistedState(): PersistedMorningBriefState {
 }
 
 /**
- * Atomically writes JSON to `filePath` via a same-directory temp file with `0o600` permissions
- * followed by `fs.rename`. Cleans up the temp file if writing or renaming fails.
+ * Atomically writes JSON to `filePath` via a same-directory exclusive temp file (`0o600`),
+ * explicit `fsync` (`handle.sync()`), and atomic `fs.rename`. Cleans up the temp file on failure.
  */
 export async function atomicWriteJsonFile(filePath: string, data: unknown): Promise<void> {
   const dir = NodePath.dirname(filePath);
   await NodeFSP.mkdir(dir, { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.${process.pid}.${NodeCrypto.randomBytes(6).toString("hex")}.tmp`;
   const payload = `${JSON.stringify(data, null, 2)}\n`;
+  let handle: NodeFSP.FileHandle | undefined;
   try {
-    await NodeFSP.writeFile(tmpPath, payload, { encoding: "utf8", mode: 0o600 });
-    await NodeFSP.chmod(tmpPath, 0o600);
+    handle = await NodeFSP.open(tmpPath, "wx", 0o600);
+    await handle.writeFile(payload, "utf8");
+    await handle.chmod(0o600);
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
     await NodeFSP.rename(tmpPath, filePath);
   } catch (error) {
+    if (handle !== undefined) {
+      await handle.close().catch(() => undefined);
+    }
     await NodeFSP.unlink(tmpPath).catch(() => undefined);
     throw error;
   }
@@ -782,6 +966,53 @@ export function selectLocalSynthesisTarget(
 interface LocalSynthesisOutcome {
   readonly content: SynthesizedBriefContent | null;
   readonly fallbackReason: string | null;
+}
+
+function sameModelId(a: string, b: string): boolean {
+  return (
+    a
+      .trim()
+      .toLowerCase()
+      .replace(/:latest$/, "") ===
+    b
+      .trim()
+      .toLowerCase()
+      .replace(/:latest$/, "")
+  );
+}
+
+export async function probeLoopbackModelResident(
+  target: LocalSynthesisTarget,
+  signal: AbortSignal,
+  fetchImpl: LocalSynthesisFetch = (input, init) => globalThis.fetch(input, init),
+): Promise<boolean> {
+  if (!isStrictLoopbackUrl(target.endpoint) || signal.aborted) return false;
+  try {
+    const parsed = new URL(target.endpoint);
+    if (parsed.hostname.toLowerCase() === "localhost") parsed.hostname = "127.0.0.1";
+    const timeout = AbortSignal.timeout(1_500);
+    const combined = AbortSignal.any([signal, timeout]);
+    const isLmStudio = target.engine.toLowerCase() === "lm studio";
+    const url = isLmStudio ? `${parsed.origin}/api/v0/models` : `${parsed.origin}/api/ps`;
+    const response = await fetchImpl(url, {
+      method: "GET",
+      headers: { accept: "application/json" },
+      redirect: "error",
+      signal: combined,
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      return false;
+    }
+    const rawText = await readBoundedResponseText(response, 256 * 1024);
+    const json: unknown = JSON.parse(rawText);
+    const loaded = isLmStudio
+      ? LocalComputeTelemetry.parseLmStudioLoadedModels(json, target.serverId, target.engine)
+      : LocalComputeTelemetry.parseOllamaPs(json, target.serverId, target.engine);
+    return loaded.some((entry) => sameModelId(entry.modelId, target.modelId));
+  } catch {
+    return false;
+  }
 }
 
 async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
@@ -1085,6 +1316,10 @@ export const makeWith = (
       InferenceServerRegistry.InferenceServerRegistry,
     );
     const routerOption = yield* Effect.serviceOption(TaskModelRouter.TaskModelRouter);
+    const admissionOption = yield* Effect.serviceOption(InferenceAdmission.InferenceAdmission);
+    const telemetryOption = yield* Effect.serviceOption(
+      LocalComputeTelemetry.LocalComputeTelemetry,
+    );
     const fetchImpl: LocalSynthesisFetch =
       options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     const autoDiscoverLoopbackOllama =
@@ -1237,6 +1472,50 @@ export const makeWith = (
       return registryOption.value.unloadModel(serverId, modelId);
     };
 
+    const checkModelAlreadyResident = (target: LocalSynthesisTarget): Effect.Effect<boolean> => {
+      if (options.isModelResident !== undefined) {
+        return options
+          .isModelResident(target.serverId, target.modelId)
+          .pipe(Effect.catchCause(() => Effect.succeed(false)));
+      }
+      const activeTelemetry =
+        Option.getOrUndefined(telemetryOption) ??
+        InferenceGateway.getSharedTaskRoutingRuntime()?.telemetry;
+      if (activeTelemetry !== undefined) {
+        return activeTelemetry.getSnapshot().pipe(
+          Effect.map((snapshot) =>
+            snapshot.loadedModels.some(
+              (loaded) =>
+                loaded.serverId === target.serverId && sameModelId(loaded.modelId, target.modelId),
+            ),
+          ),
+          Effect.catchCause(() => Effect.succeed(false)),
+        );
+      }
+      // Only probe loopback /api/ps directly in production (when fetchImpl is not a unit-test mock).
+      if (options.fetchImpl === undefined && isStrictLoopbackUrl(target.endpoint)) {
+        return Effect.promise((signal) => probeLoopbackModelResident(target, signal)).pipe(
+          Effect.catchCause(() => Effect.succeed(false)),
+        );
+      }
+      return Effect.succeed(false);
+    };
+
+    const checkInteractiveActivity = (serverId: InferenceServerId): Effect.Effect<boolean> => {
+      if (options.hasInteractiveActivity !== undefined) {
+        return options
+          .hasInteractiveActivity(serverId)
+          .pipe(Effect.catchCause(() => Effect.succeed(false)));
+      }
+      if (Option.isSome(admissionOption) && admissionOption.value.getQueueStats !== undefined) {
+        return admissionOption.value.getQueueStats(serverId).pipe(
+          Effect.map((stats) => stats.activeCount > 0 || stats.interactiveCount > 0),
+          Effect.catchCause(() => Effect.succeed(false)),
+        );
+      }
+      return Effect.succeed(false);
+    };
+
     const runGitSafe = (
       resolvedCwd: string,
       gitArgs: ReadonlyArray<string>,
@@ -1247,7 +1526,7 @@ export const makeWith = (
       return processRunnerOption.value
         .run({
           command: "git",
-          args: ["-C", resolvedCwd, ...gitArgs],
+          args: ["--no-optional-locks", "-C", resolvedCwd, ...gitArgs],
           timeout: Duration.millis(GIT_COMMAND_TIMEOUT_MS),
           timeoutBehavior: "timedOutResult",
           maxOutputBytes: GIT_MAX_OUTPUT_BYTES,
@@ -1267,7 +1546,7 @@ export const makeWith = (
         const trimmedCwd = project.cwd.trim();
         const resolvedCwd = trimmedCwd ? NodePath.resolve(trimmedCwd) : "";
 
-        const [statusOut, branchOut, logOut] = resolvedCwd
+        const [statusOut, branchOut, logOut, commitCountOut] = resolvedCwd
           ? yield* Effect.all(
               [
                 runGitSafe(resolvedCwd, ["status", "--porcelain=v1"]),
@@ -1278,10 +1557,11 @@ export const makeWith = (
                   `--max-count=${MAX_RECENT_SUBJECTS}`,
                   "--format=%s",
                 ]),
+                runGitSafe(resolvedCwd, ["rev-list", "--count", "--since=24 hours ago", "HEAD"]),
               ],
               { concurrency: "unbounded" },
             )
-          : ([null, null, null] as const);
+          : ([null, null, null, null] as const);
 
         const dirtyFileCount =
           statusOut !== null
@@ -1305,12 +1585,21 @@ export const makeWith = (
                 .slice(0, MAX_RECENT_SUBJECTS)
             : [];
 
+        const exactCommitCount =
+          commitCountOut !== null && /^\d+$/.test(commitCountOut.trim())
+            ? Number(commitCountOut.trim())
+            : null;
+        const commitsLast24h =
+          exactCommitCount !== null
+            ? Math.max(exactCommitCount, recentSubjects.length)
+            : recentSubjects.length;
+
         return {
           projectId: project.projectId,
           projectName: sanitizeUntrustedGitText(project.projectName, 80) || project.projectId,
           cwd: trimmedCwd || resolvedCwd || "/",
           branch,
-          commitsLast24h: recentSubjects.length,
+          commitsLast24h,
           dirtyFileCount,
           recentSubjects,
           openBoardCards: Math.max(0, Math.floor(openBoardCards)),
@@ -1384,11 +1673,12 @@ export const makeWith = (
           } else {
             let target = selectLocalSynthesisTarget(policy, routingPolicy, servers);
             if (target === null && autoDiscoverLoopbackOllama) {
-              const discovered = yield* Effect.promise(() =>
+              const discovered = yield* Effect.promise((signal) =>
                 discoverLoopbackOllamaServer({
                   baseUrl: defaultLoopbackOllamaUrl,
                   fetchImpl: fetchImpl as typeof fetch,
                   nowIso,
+                  signal,
                 }),
               );
               if (discovered !== null) {
@@ -1404,14 +1694,20 @@ export const makeWith = (
             if (target !== null) {
               const activeTarget = target;
               const delimiterHex = options.generateDelimiterHex?.();
+              // Capture residency BEFORE synthesis so auto-unload never evicts a model the user
+              // already had loaded, and skip auto-unload if interactive traffic is active/waiting.
+              const wasAlreadyResident = yield* checkModelAlreadyResident(activeTarget);
               const unloadEffect = Effect.gen(function* () {
-                if (!policy.autoUnloadAfterRun) return;
+                if (!policy.autoUnloadAfterRun || wasAlreadyResident) return;
+                const interactiveBusy = yield* checkInteractiveActivity(activeTarget.serverId);
+                if (interactiveBusy) return;
                 if (activeTarget.autoDiscovered === true && options.unloadModel === undefined) {
-                  unloadedAfterRun = yield* Effect.promise(() =>
+                  unloadedAfterRun = yield* Effect.promise((signal) =>
                     unloadLoopbackOllamaModel({
                       baseUrl: activeTarget.endpoint,
                       modelId: activeTarget.modelId,
                       fetchImpl: fetchImpl as typeof fetch,
+                      signal,
                     }),
                   ).pipe(Effect.catchCause(() => Effect.succeed(false)));
                   return;
@@ -1435,14 +1731,49 @@ export const makeWith = (
                 unloadedAfterRun = result.unloaded;
               });
 
-              const synthesisOutcome = yield* invokeLocalChatCompletionsEffect({
+              const runSynthesisCall = invokeLocalChatCompletionsEffect({
                 target: activeTarget,
                 pulses,
                 policy,
                 fetchImpl,
                 timeoutMs: localModelTimeoutMs,
                 ...(delimiterHex !== undefined ? { delimiterHex } : {}),
-              }).pipe(Effect.ensuring(unloadEffect));
+              });
+
+              let synthesisOutcome: LocalSynthesisOutcome;
+              if (Option.isSome(admissionOption)) {
+                let acquiredSlot = false;
+                const admittedOutcome = yield* Effect.scoped(
+                  Effect.gen(function* () {
+                    yield* admissionOption.value.admit({
+                      serverId: activeTarget.serverId,
+                      purpose: "scheduled",
+                    });
+                    acquiredSlot = true;
+                    return yield* runSynthesisCall;
+                  }),
+                ).pipe(
+                  Effect.timeoutOption(Duration.millis(localModelTimeoutMs + 5_000)),
+                  Effect.catchTags({
+                    InferenceAdmissionError: (error) =>
+                      Effect.succeedSome<LocalSynthesisOutcome>({
+                        content: null,
+                        fallbackReason: `Local server admission busy: ${error.message}`,
+                      }),
+                  }),
+                  Effect.ensuring(
+                    Effect.suspend(() => (acquiredSlot ? unloadEffect : Effect.void)),
+                  ),
+                );
+                synthesisOutcome = Option.isSome(admittedOutcome)
+                  ? admittedOutcome.value
+                  : {
+                      content: null,
+                      fallbackReason: `Timed out waiting for scheduled inference slot on ${activeTarget.serverId}.`,
+                    };
+              } else {
+                synthesisOutcome = yield* runSynthesisCall.pipe(Effect.ensuring(unloadEffect));
+              }
 
               content = synthesisOutcome.content;
               fallbackReason = synthesisOutcome.fallbackReason;

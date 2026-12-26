@@ -1,4 +1,4 @@
-import type { TraceRecord, TraceSink } from "@t3tools/shared/observability";
+import type { TraceRecord, TraceSink } from "@alstead/shared/observability";
 
 /**
  * Default duration threshold above which non-error spans are written to
@@ -94,6 +94,25 @@ export function makeThrottledTraceSink(sink: TraceSink, policy: TraceThrottlePol
   }
   return {
     filePath: sink.filePath,
+    shouldPushSpan: (durationMs, failed, attributes) => {
+      if (
+        sink.shouldPushSpan !== undefined &&
+        !sink.shouldPushSpan(durationMs, failed, attributes)
+      ) {
+        return false;
+      }
+      if (failed) {
+        return true;
+      }
+      if (attributes.get("error") === true) {
+        return true;
+      }
+      const otelStatusCode = attributes.get("otel.status_code");
+      if (typeof otelStatusCode === "string" && isOtlpErrorStatusCode(otelStatusCode)) {
+        return true;
+      }
+      return Number.isFinite(durationMs) && durationMs > policy.slowSpanThresholdMs;
+    },
     push: (record) => {
       if (shouldExportTraceRecord(record, policy)) {
         sink.push(record);

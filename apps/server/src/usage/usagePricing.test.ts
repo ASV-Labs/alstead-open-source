@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { cursorRateModel } from "@t3tools/provider-cursor/server/accountUsage";
-import type { UsageSpeed } from "@t3tools/provider-core/server/usage";
+import { cursorRateModel } from "@alstead/provider-cursor/server/accountUsage";
+import type { UsageSpeed } from "@alstead/provider-core/server/usage";
 import {
   cacheSavingsUsd,
   createOverrideRateTable,
@@ -324,6 +324,73 @@ describe("usage pricing", () => {
 
       expect(priceUsage(table, prefixed("ollama/llama3", "llama3"), overrides).costUsd).toBe(24);
       expect(priceUsage(table, prefixed("openrouter/llama3", "llama3"), overrides).costUsd).toBe(8);
+    });
+  });
+
+  it("rejects negative/non-finite rates and prevents NaN, Infinity, or negative USD costs", () => {
+    const table = parseRateTable({
+      "neg-rate": { input_cost_per_token: -1e-6, output_cost_per_token: 2e-6 },
+      "nan-rate": { input_cost_per_token: Number.NaN, output_cost_per_token: 2e-6 },
+      "good-model": rate(1e-6, 0.2e-6),
+      "overflow-model": rate(1, 0.2),
+    });
+    expect(lookupRate(table, "neg-rate")).toBeNull();
+    expect(lookupRate(table, "nan-rate")).toBeNull();
+
+    const overrides = createOverrideRateTable({
+      "neg-override": { inputCostPerMillionTokens: -1, outputCostPerMillionTokens: 2 },
+      "nan-override": { inputCostPerMillionTokens: Number.NaN, outputCostPerMillionTokens: 2 },
+      "bad-cache-override": {
+        inputCostPerMillionTokens: 2,
+        outputCostPerMillionTokens: 5,
+        cacheReadCostPerMillionTokens: -1,
+        cacheWriteCostPerMillionTokens: Number.NaN,
+      },
+    });
+    expect(lookupRate(overrides, "neg-override")).toBeNull();
+    expect(lookupRate(overrides, "nan-override")).toBeNull();
+    expect(lookupRate(overrides, "bad-cache-override")?.cacheReadCostPerToken).toBe(2 / 1_000_000);
+    expect(lookupRate(overrides, "bad-cache-override")?.cacheCreationCostPerToken).toBe(
+      2 / 1_000_000,
+    );
+
+    const poisonedTotals = {
+      uncachedInputTokens: Number.NaN,
+      cachedInputTokens: Number.POSITIVE_INFINITY,
+      cacheCreationTokens: -500,
+      outputTokens: 1e308,
+      reasoningTokens: 0,
+    };
+    const pricedPoisoned = priceUsage(table, {
+      model: "overflow-model",
+      totals: poisonedTotals,
+      reportedCostUsd: null,
+      speed: "standard",
+    });
+    expect(Number.isFinite(pricedPoisoned.costUsd)).toBe(true);
+    expect(pricedPoisoned.costUsd).toBeGreaterThanOrEqual(0);
+    expect(pricedPoisoned.categoryCostUsd?.input).toBe(0);
+    expect(pricedPoisoned.categoryCostUsd?.cacheRead).toBe(0);
+    expect(pricedPoisoned.categoryCostUsd?.cacheWrite).toBe(0);
+    expect(pricedPoisoned.categoryCostUsd?.output).toBe(0);
+
+    const savings = cacheSavingsUsd(table, {
+      model: "overflow-model",
+      totals: poisonedTotals,
+      reportedCostUsd: null,
+      speed: "standard",
+    });
+    expect(Number.isFinite(savings)).toBe(true);
+    expect(savings).toBe(0);
+
+    // Negative reportedCostUsd is ignored for both known and unknown models.
+    expect(priceUsage(table, record("good-model", -5)).costSource).toBe("modelPriced");
+    expect(priceUsage(table, record("good-model", -5)).costUsd).toBeGreaterThan(0);
+    expect(priceUsage(table, record("unknown-model", -3))).toEqual({
+      costUsd: 0,
+      costSource: "unpriced",
+      categoryCostUsd: null,
+      speedPremiumUsd: 0,
     });
   });
 });

@@ -1,3 +1,6 @@
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
 /**
  * The single source of truth for packages the server CLI bundle must NOT inline.
  *
@@ -124,26 +127,47 @@ export function selectCliRuntimeExternalDependencies(
  * backends would then fail with ERR_MODULE_NOT_FOUND because those packages
  * are not in the selected sidecar closure either.
  */
-export function findInlinedExternalPackages(source: string): {
+const SourceMapSourcesSchema = Schema.fromJsonString(
+  Schema.Struct({ sources: Schema.Array(Schema.String) }),
+);
+const decodeSourceMapSources = Schema.decodeUnknownOption(SourceMapSourcesSchema);
+
+export function findInlinedExternalPackages(
+  source: string,
+  sourceMapJson?: string,
+): {
   readonly regionCount: number;
   readonly inlined: ReadonlyArray<string>;
   readonly inlinedPackages: ReadonlyArray<string>;
 } {
-  // Rolldown marks each inlined module with a `//#region <path>` comment.
+  // Rolldown <=8.3 marks each inlined module with a `//#region <path>` comment.
+  // Rolldown 8.4+ omits those comments by default, so fall back to the emitted
+  // sourcemap's `sources` array when no region markers appear in the chunk.
   const regionPattern = /\/\/#region\s+(\S+)/g;
   const packagePattern = /node_modules\/((?:@[^/\s]+\/)?[^/\s]+)\//g;
 
   let regionCount = 0;
   const inlined = new Set<string>();
   const inlinedPackages = new Set<string>();
-  for (const region of source.matchAll(regionPattern)) {
-    regionCount += 1;
-    const regionPath = region[1] ?? "";
+  const scanPath = (regionPath: string) => {
     for (const candidate of regionPath.matchAll(packagePattern)) {
       const name = candidate[1];
       if (name === undefined || name === ".pnpm") continue;
       inlinedPackages.add(name);
       if (isExternalCliDependency(name)) inlined.add(name);
+    }
+  };
+  for (const region of source.matchAll(regionPattern)) {
+    regionCount += 1;
+    scanPath(region[1] ?? "");
+  }
+  if (regionCount === 0 && sourceMapJson !== undefined) {
+    const decoded = decodeSourceMapSources(sourceMapJson);
+    if (Option.isSome(decoded)) {
+      for (const sourcePath of decoded.value.sources) {
+        regionCount += 1;
+        scanPath(sourcePath);
+      }
     }
   }
 

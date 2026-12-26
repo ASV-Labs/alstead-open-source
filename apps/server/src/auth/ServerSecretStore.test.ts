@@ -188,6 +188,11 @@ it.layer(NodeServices.layer)("ServerSecretStore.layer", (it) => {
   it.effect("uses restrictive permissions for the secret directory and files", () =>
     Effect.gen(function* () {
       const chmodCalls: Array<{ readonly path: string; readonly mode: number }> = [];
+      const openCalls: Array<{
+        readonly path: string;
+        readonly flag?: string;
+        readonly mode?: number;
+      }> = [];
       const layerRecordingFileSystem = Layer.effect(
         FileSystem.FileSystem,
         Effect.gen(function* () {
@@ -196,6 +201,18 @@ it.layer(NodeServices.layer)("ServerSecretStore.layer", (it) => {
           return {
             ...fileSystem,
             makeDirectory: () => Effect.void,
+            open: (path, options) =>
+              Effect.sync(() => {
+                openCalls.push({
+                  path: String(path),
+                  ...(options?.flag !== undefined ? { flag: options.flag } : {}),
+                  ...(options?.mode !== undefined ? { mode: options.mode } : {}),
+                });
+                return {
+                  writeAll: () => Effect.void,
+                  sync: Effect.void,
+                } as unknown as FileSystem.File;
+              }),
             writeFile: () => Effect.void,
             rename: () => Effect.void,
             chmod: (path, mode) =>
@@ -219,6 +236,11 @@ it.layer(NodeServices.layer)("ServerSecretStore.layer", (it) => {
 
       assert.isTrue(
         chmodCalls.some((call) => call.mode === 0o700 && /[\\/]secrets$/.test(call.path)),
+      );
+      assert.isTrue(
+        openCalls.some(
+          (call) => call.flag === "wx" && call.mode === 0o600 && /\.tmp$/.test(call.path),
+        ),
       );
       assert.isAtLeast(chmodCalls.filter((call) => call.mode === 0o600).length, 2);
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -263,5 +285,44 @@ it.layer(NodeServices.layer)("ServerSecretStore.layer", (it) => {
       assert.instanceOf(error.cause, PlatformError.PlatformError);
       assert.equal((error.cause as PlatformError.PlatformError).reason._tag, "PermissionDenied");
     }).pipe(Effect.provide(layerRemoveFailureSecretStore())),
+  );
+
+  it.effect("rejects invalid and path-traversal secret names across all operations", () =>
+    Effect.gen(function* () {
+      const secretStore = yield* ServerSecretStore.ServerSecretStore;
+      const badNames = [
+        "",
+        "../escape",
+        "nested/secret",
+        "nested\\secret",
+        "bad\0name",
+        ".hidden",
+        "a..b",
+        "with space",
+      ];
+
+      for (const badName of badNames) {
+        assert.instanceOf(
+          yield* Effect.flip(secretStore.get(badName)),
+          ServerSecretStore.SecretStoreInvalidNameError,
+        );
+        assert.instanceOf(
+          yield* Effect.flip(secretStore.set(badName, Uint8Array.from([1]))),
+          ServerSecretStore.SecretStoreInvalidNameError,
+        );
+        assert.instanceOf(
+          yield* Effect.flip(secretStore.create(badName, Uint8Array.from([1]))),
+          ServerSecretStore.SecretStoreInvalidNameError,
+        );
+        assert.instanceOf(
+          yield* Effect.flip(secretStore.getOrCreateRandom(badName, 16)),
+          ServerSecretStore.SecretStoreInvalidNameError,
+        );
+        assert.instanceOf(
+          yield* Effect.flip(secretStore.remove(badName)),
+          ServerSecretStore.SecretStoreInvalidNameError,
+        );
+      }
+    }).pipe(Effect.provide(layerServerSecretStore())),
   );
 });

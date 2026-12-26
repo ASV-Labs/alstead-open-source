@@ -1,4 +1,4 @@
-import { CONNECT_AUDIENCE } from "@t3tools/contracts/alsteadContract";
+import { CONNECT_AUDIENCE } from "@alstead/contracts/alsteadContract";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import {
@@ -19,7 +19,9 @@ import {
   accessTokenWhileUnrefreshed,
   AlsteadTokenUnavailableError,
   isAuthoritativeTokenRejection,
+  parseTokenEndpointResponse,
   planRefreshFailure,
+  selectRevocationRefreshToken,
   TOKEN_REQUEST_TIMEOUT_MS,
   tokenEndpointError,
 } from "./alsteadTokenRefresh";
@@ -118,17 +120,7 @@ export function AlsteadAuthProvider({ children }: { children: ReactNode }) {
         clearTimeout(timeout);
       }
       if (!response.ok) throw tokenEndpointError(response.status);
-      const result = (await response.json()) as {
-        access_token?: unknown;
-        refresh_token?: unknown;
-        expires_in?: unknown;
-      };
-      if (
-        typeof result.access_token !== "string" ||
-        typeof result.refresh_token !== "string" ||
-        typeof result.expires_in !== "number"
-      )
-        throw new Error("Invalid Alstead response");
+      const result = parseTokenEndpointResponse(await response.json());
       const claims = decodeJwtPayload<{
         sub?: unknown;
         iss?: unknown;
@@ -367,7 +359,7 @@ export function AlsteadAuthProvider({ children }: { children: ReactNode }) {
     update(null);
     await pending.current?.catch(() => {});
     await SecureStore.deleteItemAsync(storageKey);
-    const refresh = old?.refresh ?? latestRefresh.current;
+    const refresh = selectRevocationRefreshToken(latestRefresh.current, old?.refresh);
     latestRefresh.current = null;
     if (refresh) {
       const response = await fetch(`${issuer}/api/connect/revoke`, {

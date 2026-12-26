@@ -10,9 +10,9 @@ import {
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceInputState,
-} from "@t3tools/client-runtime/voice-input";
-import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+} from "@alstead/client-runtime/voice-input";
+import type { PreparedConnection } from "@alstead/client-runtime/connection";
+import { AuthOrchestrationOperateScope } from "@alstead/contracts";
 import type {
   EnvironmentId,
   EnvironmentSpeechModel,
@@ -21,9 +21,10 @@ import type {
   SpeechPostProcessingOptions,
   SpeechStreamText,
   SpeechTranscriptionOptions,
-} from "@t3tools/contracts";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { chooseSetupSpeechModel, resolveSpeechVocabulary } from "@t3tools/shared/speech";
+} from "@alstead/contracts";
+import { resolveProjectSettings } from "@alstead/shared/projectSettings";
+import { resolveSpeechPostProcessingAvailability } from "@alstead/shared/serverSettings";
+import { chooseSetupSpeechModel, resolveSpeechVocabulary } from "@alstead/shared/speech";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { useEffect, useRef, useState } from "react";
@@ -36,11 +37,19 @@ import {
   useEnvironmentSettings,
 } from "../hooks/useSettings";
 import { useEnvironment } from "../state/environments";
+import { EMPTY_SERVER_PROVIDERS } from "../state/server";
 import { useEnvironmentScope, usePreparedConnection } from "../state/session";
 import { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
 import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
-import { bindAudioGrant, readCleanupGrant, useAudioChoice } from "./voiceConsent";
+import {
+  bindAudioGrant,
+  readCleanupGrant,
+  readPromptModeOverrideGrant,
+  setPromptModeOverride,
+  useAudioChoice,
+  usePromptModeOverrideGrant,
+} from "./voiceConsent";
 
 const INITIAL_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
 const WAITING_STATE: VoiceInputState = { phase: "preparing", error: null, errorAction: null };
@@ -145,10 +154,31 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       : null;
   const clientSettings = useClientSettings();
   const projectId = input.projectId ?? null;
-  const projectWords = useEnvironmentSettings(
-    input.environmentId,
-    (settings) => resolveProjectSettings(settings, projectId).settings.speechProjectCustomWords,
+  const environmentSettings = useEnvironmentSettings(input.environmentId, (settings) => settings);
+  const projectWords = resolveProjectSettings(environmentSettings, projectId).settings
+    .speechProjectCustomWords;
+  const environmentProviders =
+    originatingEnvironment?.serverConfig?.providers ?? EMPTY_SERVER_PROVIDERS;
+  const postProcessingAvailability = resolveSpeechPostProcessingAvailability(
+    environmentSettings,
+    environmentProviders,
   );
+  const promptModeGrant = usePromptModeOverrideGrant();
+  const promptModeReady =
+    input.cleanup !== false && cleanupPrepared !== null && postProcessingAvailability.ready;
+  const promptModeUnavailableReason =
+    input.cleanup === false
+      ? null
+      : !cleanupPrepared
+        ? "Connect this computer to use Slop-to-Prompt."
+        : postProcessingAvailability.ready
+          ? null
+          : postProcessingAvailability.reason === "no-local-model"
+            ? "Start your local model or choose a post-processing model in Voice settings."
+            : postProcessingAvailability.reason === "selected-model-unavailable"
+              ? "Your configured post-processing model is unavailable. Pick an available model in Voice settings."
+              : "Configure a local or API provider and select a post-processing model in Voice settings.";
+  const promptMode = promptModeGrant !== null && promptModeReady;
   const [status, setStatus] = useState<{
     readonly prepared: PreparedConnection;
     readonly value: EnvironmentSpeechStatus | null;
@@ -192,10 +222,24 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     submit: (text: string) => void;
     text?: string;
   } | null>(null);
-  const latestRef = useRef({ input, clientSettings, cleanupPrepared, projectWords });
+  const latestRef = useRef({
+    input,
+    clientSettings,
+    cleanupPrepared,
+    projectWords,
+    promptModeReady,
+    promptModeUnavailableReason,
+  });
   // publishes committed props and settings to the asynchronous recording controller
   useEffect(() => {
-    latestRef.current = { input, clientSettings, cleanupPrepared, projectWords };
+    latestRef.current = {
+      input,
+      clientSettings,
+      cleanupPrepared,
+      projectWords,
+      promptModeReady,
+      promptModeUnavailableReason,
+    };
   });
   const draftRevisionRef = useRef({ ownerKey: input.ownerKey, text: input.draftText, revision: 0 });
   // tracks committed draft revisions so a late transcript cannot overwrite an edited draft
@@ -220,9 +264,12 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       | {
           readonly cleanup: SpeechPostProcessingOptions | null;
           readonly cleanupGrant: string | null;
+          readonly speechCustomWords: SpeechTranscriptionOptions["speechCustomWords"];
+          readonly speechCorrectionWord: string;
           readonly environmentId: EnvironmentId;
         }
       | undefined;
+    let lastPostProcessingIntent: "cleanup" | "prompt" = "cleanup";
 
     const readDraft = (): VoiceDraftSnapshot => {
       const current = latestRef.current.input;
@@ -252,9 +299,13 @@ export function useEnvironmentSpeechInput(input: HookInput) {
           input: current,
         } = latestRef.current;
         const cleanupGrant = current.cleanup === false ? null : readCleanupGrant();
+        const promptModeGrantAtStart =
+          current.cleanup === false ? null : readPromptModeOverrideGrant();
         const cleanupEnabled = cleanupGrant !== null;
         const cue =
-          cleanupEnabled && latestRef.current.cleanupPrepared ? settings.speechCorrectionWord : "";
+          (cleanupEnabled || promptModeGrantAtStart !== null) && latestRef.current.cleanupPrepared
+            ? settings.speechCorrectionWord
+            : "";
         const speechCustomWords = resolveSpeechVocabulary({
           personal: settings.speechCustomWords,
           project,
@@ -262,12 +313,15 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         });
         recordingPreferences = {
           cleanupGrant,
+          speechCustomWords,
+          speechCorrectionWord: cue,
           environmentId: current.environmentId,
           cleanup: cleanupEnabled
             ? {
                 speechCustomWords,
                 speechPostProcessingPrompt: settings.speechPostProcessingPrompt,
                 ...(cue.trim() ? { speechCorrectionWord: cue } : {}),
+                intent: "cleanup",
               }
             : null,
         };
@@ -295,16 +349,47 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       options,
     ) => {
       const preferences = recordingPreferences;
-      const { input: current, cleanupPrepared: target } = latestRef.current;
+      const {
+        input: current,
+        cleanupPrepared: target,
+        clientSettings: settings,
+        promptModeReady: canRunPromptMode,
+        promptModeUnavailableReason: unavailableReason,
+      } = latestRef.current;
       if (
-        !preferences?.cleanup ||
+        !preferences ||
         !hasAudioConsent() ||
-        preferences.cleanupGrant !== readCleanupGrant() ||
         current.cleanup === false ||
         current.environmentId !== preferences.environmentId ||
         current.ownerKey !== options.draft.ownerKey
       )
         return null;
+
+      // One-tap Slop-to-Prompt override: runs only while post-processing is ready.
+      const activePromptModeGrant = readPromptModeOverrideGrant();
+      if (activePromptModeGrant !== null && canRunPromptMode && target) {
+        lastPostProcessingIntent = "prompt";
+        const cue = preferences.speechCorrectionWord || settings.speechCorrectionWord;
+        const promptOptions: SpeechPostProcessingOptions = {
+          speechCustomWords: preferences.speechCustomWords,
+          speechPostProcessingPrompt: settings.speechPostProcessingPrompt,
+          ...(cue.trim() ? { speechCorrectionWord: cue } : {}),
+          intent: "prompt",
+        };
+        return runEnvironmentSpeech(
+          postProcessEnvironmentTranscript(
+            target,
+            transcript,
+            cleanupContext(options.draft),
+            promptOptions,
+            () => hasAudioConsent() && readPromptModeOverrideGrant() === activePromptModeGrant,
+          ),
+          options,
+        ).then((result) => result.text);
+      }
+
+      if (!preferences.cleanup || preferences.cleanupGrant !== readCleanupGrant()) return null;
+      lastPostProcessingIntent = "cleanup";
       if (!target)
         return Promise.reject(
           new Error("The draft's computer is unavailable for transcript cleanup."),
@@ -329,12 +414,26 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       releaseRecording: async () => platform.cancelRecording(),
       deleteRecording: platform.deleteRecording,
       postProcess,
-      onPostProcessingError: () =>
+      onPostProcessingError: (error) => {
+        const isPrompt = lastPostProcessingIntent === "prompt";
         toastManager.add({
           type: "warning",
-          title: "Transcript cleanup failed",
-          description: "The original transcript was added.",
-        }),
+          title: isPrompt ? "Slop-to-Prompt failed" : "Transcript cleanup failed",
+          description:
+            isPrompt && error instanceof Error && error.message
+              ? `${error.message} The original transcript was added.`
+              : "The original transcript was added.",
+          ...(isPrompt
+            ? {
+                actionProps: {
+                  children: "Voice settings",
+                  onClick: () =>
+                    void navigate({ to: "/settings/voice", hash: "speech-post-processing-model" }),
+                },
+              }
+            : {}),
+        });
+      },
       readDraft,
       commitDraft: (text, selection) => {
         if (latestRef.current.input.disabled) return;
@@ -569,6 +668,31 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     }
   });
 
+  const togglePromptMode = useStableCallback(() => {
+    if (latestRef.current.input.cleanup === false) return false;
+    if (readPromptModeOverrideGrant() !== null) {
+      setPromptModeOverride(false);
+      return false;
+    }
+    if (!latestRef.current.promptModeReady) {
+      toastManager.add({
+        type: "warning",
+        title: "Select a model for Slop-to-Prompt",
+        description:
+          latestRef.current.promptModeUnavailableReason ??
+          "Choose a local or API post-processing model in Voice settings before enabling Slop-to-Prompt.",
+        actionProps: {
+          children: "Voice settings",
+          onClick: () =>
+            void navigate({ to: "/settings/voice", hash: "speech-post-processing-model" }),
+        },
+      });
+      return false;
+    }
+    setPromptModeOverride(true);
+    return true;
+  });
+
   const destinationReady =
     grantId === null
       ? Boolean(destination.offerFirstRunSetup) && input.offerSetup !== false
@@ -582,6 +706,10 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     status: currentStatus,
     transcriptionEnvironmentId: destination.environmentId,
     transcriptionEnvironmentLabel: destination.label,
+    promptMode,
+    promptModeReady,
+    promptModeUnavailableReason,
+    togglePromptMode,
     setup: {
       ...setup,
       setOpen: (open: boolean) => setSetup((current) => ({ ...current, open })),

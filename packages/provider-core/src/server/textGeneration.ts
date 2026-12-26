@@ -5,7 +5,7 @@ import type {
   ProjectId,
   PullRequestReviewGuide,
   TextGenerationError,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import type * as Effect from "effect/Effect";
 
 import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
@@ -22,6 +22,8 @@ export interface CommitMessageGenerationInput {
   modelSelection: ModelSelection;
   /** The project the text is for, whose provider settings background writing honours. */
   projectId?: ProjectId | null | undefined;
+  /** When true, refuse any non-local provider selection (never fall back to cloud). */
+  requireLocalOnly?: boolean | undefined;
 }
 
 export interface CommitMessageGenerationResult {
@@ -44,6 +46,8 @@ export interface PrContentGenerationInput {
   modelSelection: ModelSelection;
   /** The project the text is for, whose provider settings background writing honours. */
   projectId?: ProjectId | null | undefined;
+  /** When true, refuse any non-local provider selection (never fall back to cloud). */
+  requireLocalOnly?: boolean | undefined;
 }
 
 export interface PrContentGenerationResult {
@@ -60,6 +64,8 @@ export interface BranchNameGenerationInput {
   modelSelection: ModelSelection;
   /** The project the text is for, whose provider settings background writing honours. */
   projectId?: ProjectId | null | undefined;
+  /** When true, refuse any non-local provider selection (never fall back to cloud). */
+  requireLocalOnly?: boolean | undefined;
 }
 
 export interface BranchNameGenerationResult {
@@ -77,6 +83,8 @@ export interface ThreadTitleGenerationInput {
   modelSelection: ModelSelection;
   /** The project the text is for, whose provider settings background writing honours. */
   projectId?: ProjectId | null | undefined;
+  /** When true, refuse any non-local provider selection (never fall back to cloud). */
+  requireLocalOnly?: boolean | undefined;
 }
 
 export interface ThreadTitleGenerationResult {
@@ -118,6 +126,8 @@ export interface ReviewGuideGenerationInput {
   modelSelection: ModelSelection;
   /** The project the text is for, whose provider settings background writing honours. */
   projectId?: ProjectId | null | undefined;
+  /** When true, refuse any non-local provider selection (never fall back to cloud). */
+  requireLocalOnly?: boolean | undefined;
 }
 
 /** A guide as the model wrote it, before the server holds it to the change. */

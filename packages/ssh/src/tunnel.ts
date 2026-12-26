@@ -1,16 +1,16 @@
 import type {
   DesktopSshEnvironmentBootstrap,
   DesktopSshEnvironmentTarget,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   describeReadinessCause,
   waitForHttpReady as waitForHttpReadyShared,
-} from "@t3tools/shared/httpReadiness";
-import { CLI_ARCHIVE_PLATFORM_KEYS } from "@t3tools/shared/cliRelease";
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import * as NetService from "@t3tools/shared/Net";
-import { extractJsonObject, fromLenientJson } from "@t3tools/shared/schemaJson";
-import { satisfiesSemverRange } from "@t3tools/shared/semver";
+} from "@alstead/shared/httpReadiness";
+import { CLI_ARCHIVE_PLATFORM_KEYS } from "@alstead/shared/cliRelease";
+import * as KeyedLock from "@alstead/shared/KeyedLock";
+import * as NetService from "@alstead/shared/Net";
+import { extractJsonObject, fromLenientJson } from "@alstead/shared/schemaJson";
+import { satisfiesSemverRange } from "@alstead/shared/semver";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
@@ -352,12 +352,12 @@ const REMOTE_NODE_ENV_SCRIPT = `prepend_path_if_dir() {
 }
 
 remote_node_satisfies_engine() {
-  T3_NODE_ENGINE_RANGE=@@T3_NODE_ENGINE_RANGE@@
-  if [ -z "$T3_NODE_ENGINE_RANGE" ]; then
+  ALSTEAD_NODE_ENGINE_RANGE=@@ALSTEAD_NODE_ENGINE_RANGE@@
+  if [ -z "$ALSTEAD_NODE_ENGINE_RANGE" ]; then
     return 0
   fi
-  node - "$T3_NODE_ENGINE_RANGE" <<'NODE'
-@@T3_NODE_ENGINE_CHECK_SCRIPT@@
+  node - "$ALSTEAD_NODE_ENGINE_RANGE" <<'NODE'
+@@ALSTEAD_NODE_ENGINE_CHECK_SCRIPT@@
 NODE
 }
 
@@ -424,9 +424,9 @@ ensure_remote_node_path() {
   fi
 
   if ! command -v node >/dev/null 2>&1 && [ -d "$NVM_DIR/versions/node" ]; then
-    for T3_NODE_BIN in "$NVM_DIR"/versions/node/*/bin; do
-      if [ -x "$T3_NODE_BIN/node" ]; then
-        PATH="$T3_NODE_BIN:$PATH"
+    for ALSTEAD_NODE_BIN in "$NVM_DIR"/versions/node/*/bin; do
+      if [ -x "$ALSTEAD_NODE_BIN/node" ]; then
+        PATH="$ALSTEAD_NODE_BIN:$PATH"
         export PATH
       fi
     done
@@ -438,14 +438,14 @@ ensure_remote_node_path() {
 
 // The remote's Workshop home, chosen the way the server chooses its default:
 // a pre-rename ~/.haven keeps being used, a new host gets ~/.alstead/workshop.
-const REMOTE_HOME_SCRIPT = `if [ -n "\${HOME:-}" ] && [ -e "$HOME/.haven" ]; then T3_HOME_DIR="$HOME/.haven"; else T3_HOME_DIR="\${HOME:-}/.alstead/workshop"; fi`;
+const REMOTE_HOME_SCRIPT = `if [ -n "\${HOME:-}" ] && [ -e "$HOME/.haven" ]; then ALSTEAD_HOME_DIR="$HOME/.haven"; else ALSTEAD_HOME_DIR="\${HOME:-}/.alstead/workshop"; fi`;
 
 const REMOTE_RUNNER_SCRIPT = `#!/bin/sh
 set -eu
 ${REMOTE_HOME_SCRIPT}
-@@T3_NODE_ENV_SCRIPT@@
-T3_NODE_SCRIPT_PATH=@@T3_NODE_SCRIPT_PATH@@
-if [ -n "$T3_NODE_SCRIPT_PATH" ]; then
+@@ALSTEAD_NODE_ENV_SCRIPT@@
+ALSTEAD_NODE_SCRIPT_PATH=@@ALSTEAD_NODE_SCRIPT_PATH@@
+if [ -n "$ALSTEAD_NODE_SCRIPT_PATH" ]; then
   # Dev mode: a source checkout on the remote. This is the only path that
   # needs Node, so Node discovery runs here and nowhere else.
   ensure_remote_node_path || true
@@ -453,32 +453,32 @@ if [ -n "$T3_NODE_SCRIPT_PATH" ]; then
     printf 'Remote host is missing node on PATH. Install Node or configure a supported version manager for non-interactive shells.\\n' >&2
     exit 1
   fi
-  exec node "$T3_NODE_SCRIPT_PATH" "$@"
+  exec node "$ALSTEAD_NODE_SCRIPT_PATH" "$@"
 fi
-T3_ARCHIVE_VERSION=@@T3_ARCHIVE_VERSION@@
-if [ -z "$T3_ARCHIVE_VERSION" ]; then
-  printf 'No t3 release version was provided for the remote runtime.\\n' >&2
+ALSTEAD_ARCHIVE_VERSION=@@ALSTEAD_ARCHIVE_VERSION@@
+if [ -z "$ALSTEAD_ARCHIVE_VERSION" ]; then
+  printf 'No Alstead release version was provided for the remote runtime.\\n' >&2
   exit 1
 fi
 # Self-contained release archive: no Node, npm, or compiler on the remote.
 # Unpacked into the pinned-runtime layout so \`alstead service install\` reuses it.
-T3_RELEASE_BASE_URL=@@T3_RELEASE_BASE_URL@@
-T3_RUNTIME_DIR="$T3_HOME_DIR/runtime/versions/$T3_ARCHIVE_VERSION"
-t3_runtime_ready() {
-  [ -x "$T3_RUNTIME_DIR/t3" ] && [ "$(cat "$T3_RUNTIME_DIR/.install-complete" 2>/dev/null)" = "$T3_ARCHIVE_VERSION" ]
+ALSTEAD_RELEASE_BASE_URL=@@ALSTEAD_RELEASE_BASE_URL@@
+ALSTEAD_RUNTIME_DIR="$ALSTEAD_HOME_DIR/runtime/versions/$ALSTEAD_ARCHIVE_VERSION"
+alstead_runtime_ready() {
+  [ -x "$ALSTEAD_RUNTIME_DIR/alstead" ] && [ "$(cat "$ALSTEAD_RUNTIME_DIR/.install-complete" 2>/dev/null)" = "$ALSTEAD_ARCHIVE_VERSION" ]
 }
 # Source builds have no release source: a runtime placed here by hand keeps
 # working, but nothing is downloaded unless the launching build names one.
-if [ -z "$T3_RELEASE_BASE_URL" ] && ! t3_runtime_ready; then
-  printf 'No Alstead Workshop %s runtime at %s and no release source to download one. Deploy Alstead Workshop to this host first.\\n' "$T3_ARCHIVE_VERSION" "$T3_RUNTIME_DIR" >&2
+if [ -z "$ALSTEAD_RELEASE_BASE_URL" ] && ! alstead_runtime_ready; then
+  printf 'No Alstead Workshop %s runtime at %s and no release source to download one. Deploy Alstead Workshop to this host first.\\n' "$ALSTEAD_ARCHIVE_VERSION" "$ALSTEAD_RUNTIME_DIR" >&2
   exit 1
 fi
-if ! t3_runtime_ready; then
-  mkdir -p "$T3_HOME_DIR/runtime/versions"
+if ! alstead_runtime_ready; then
+  mkdir -p "$ALSTEAD_HOME_DIR/runtime/versions"
   # Concurrent launches (two clients, a retry racing a slow first run) must
   # not both install: mkdir is the atomic lock and the ready check repeats
   # under it.
-  T3_LOCK="$T3_HOME_DIR/runtime/versions/.$T3_ARCHIVE_VERSION.install.lock"
+  ALSTEAD_LOCK="$ALSTEAD_HOME_DIR/runtime/versions/.$ALSTEAD_ARCHIVE_VERSION.install.lock"
   # mkdir is the only portable atomic exclusive create (mv would silently
   # nest a candidate inside an existing lock). The owner publishes its pid
   # right after, so a lock with a live owner is never reclaimed however
@@ -486,112 +486,112 @@ if ! t3_runtime_ready; then
   # once. A lock with no pid at all is a crash between mkdir and the pid
   # write; it is reclaimed after a short grace so a live owner has time to
   # publish.
-  T3_LOCK_WAITED=0
-  T3_LOCK_UNOWNED=0
-  while ! mkdir "$T3_LOCK" 2>/dev/null; do
-    T3_LOCK_OWNER="$(cat "$T3_LOCK/pid" 2>/dev/null || true)"
-    if [ -n "$T3_LOCK_OWNER" ]; then
-      T3_LOCK_UNOWNED=0
-      if ! kill -0 "$T3_LOCK_OWNER" 2>/dev/null; then
-        rm -rf "$T3_LOCK"
+  ALSTEAD_LOCK_WAITED=0
+  ALSTEAD_LOCK_UNOWNED=0
+  while ! mkdir "$ALSTEAD_LOCK" 2>/dev/null; do
+    ALSTEAD_LOCK_OWNER="$(cat "$ALSTEAD_LOCK/pid" 2>/dev/null || true)"
+    if [ -n "$ALSTEAD_LOCK_OWNER" ]; then
+      ALSTEAD_LOCK_UNOWNED=0
+      if ! kill -0 "$ALSTEAD_LOCK_OWNER" 2>/dev/null; then
+        rm -rf "$ALSTEAD_LOCK"
         continue
       fi
     else
-      T3_LOCK_UNOWNED=$((T3_LOCK_UNOWNED + 1))
-      if [ "$T3_LOCK_UNOWNED" -ge 5 ]; then
-        rm -rf "$T3_LOCK"
+      ALSTEAD_LOCK_UNOWNED=$((ALSTEAD_LOCK_UNOWNED + 1))
+      if [ "$ALSTEAD_LOCK_UNOWNED" -ge 5 ]; then
+        rm -rf "$ALSTEAD_LOCK"
         continue
       fi
     fi
-    if [ "$T3_LOCK_WAITED" -ge @@T3_ARCHIVE_LOCK_WAIT_SECONDS@@ ]; then
-      printf 'Another t3 %s installation has held %s for too long.\\n' "$T3_ARCHIVE_VERSION" "$T3_LOCK" >&2
+    if [ "$ALSTEAD_LOCK_WAITED" -ge @@ALSTEAD_ARCHIVE_LOCK_WAIT_SECONDS@@ ]; then
+      printf 'Another Alstead %s installation has held %s for too long.\\n' "$ALSTEAD_ARCHIVE_VERSION" "$ALSTEAD_LOCK" >&2
       exit 1
     fi
     sleep 1
-    T3_LOCK_WAITED=$((T3_LOCK_WAITED + 1))
+    ALSTEAD_LOCK_WAITED=$((ALSTEAD_LOCK_WAITED + 1))
   done
-  printf '%s\\n' "$$" > "$T3_LOCK/pid.tmp" && mv "$T3_LOCK/pid.tmp" "$T3_LOCK/pid"
-  trap 'rm -rf "$T3_LOCK"' EXIT
+  printf '%s\\n' "$$" > "$ALSTEAD_LOCK/pid.tmp" && mv "$ALSTEAD_LOCK/pid.tmp" "$ALSTEAD_LOCK/pid"
+  trap 'rm -rf "$ALSTEAD_LOCK"' EXIT
 fi
-if ! t3_runtime_ready; then
+if ! alstead_runtime_ready; then
   case "$(uname -s)" in
-    Darwin) T3_PLATFORM="darwin" ;;
-    Linux) T3_PLATFORM="linux" ;;
-    *) printf 'Remote host %s has no t3 release archive.\\n' "$(uname -s)" >&2; exit 1 ;;
+    Darwin) ALSTEAD_PLATFORM="darwin" ;;
+    Linux) ALSTEAD_PLATFORM="linux" ;;
+    *) printf 'Remote host %s has no Alstead release archive.\\n' "$(uname -s)" >&2; exit 1 ;;
   esac
   case "$(uname -m)" in
-    arm64 | aarch64) T3_ARCH="arm64" ;;
-    x86_64 | amd64) T3_ARCH="x64" ;;
-    *) printf 'Remote host %s has no t3 release archive.\\n' "$(uname -m)" >&2; exit 1 ;;
+    arm64 | aarch64) ALSTEAD_ARCH="arm64" ;;
+    x86_64 | amd64) ALSTEAD_ARCH="x64" ;;
+    *) printf 'Remote host %s has no Alstead release archive.\\n' "$(uname -m)" >&2; exit 1 ;;
   esac
-  T3_ARCHIVE="t3-$T3_ARCHIVE_VERSION-$T3_PLATFORM-$T3_ARCH.tar.gz"
+  ALSTEAD_ARCHIVE="alstead-$ALSTEAD_ARCHIVE_VERSION-$ALSTEAD_PLATFORM-$ALSTEAD_ARCH.tar.gz"
   # The expected digest comes from the build that wrote this script, never
   # from the server being downloaded from: nothing is fetched without one.
-  case "$T3_PLATFORM-$T3_ARCH" in
-@@T3_ARCHIVE_SHA256_CASES@@
-    *) T3_EXPECTED='' ;;
+  case "$ALSTEAD_PLATFORM-$ALSTEAD_ARCH" in
+@@ALSTEAD_ARCHIVE_SHA256_CASES@@
+    *) ALSTEAD_EXPECTED='' ;;
   esac
-  if [ -z "$T3_EXPECTED" ]; then
-    printf 'This Alstead Workshop build has no checksum for %s, so it will not download it. Deploy Alstead Workshop %s to this host by hand instead.\\n' "$T3_ARCHIVE" "$T3_ARCHIVE_VERSION" >&2
+  if [ -z "$ALSTEAD_EXPECTED" ]; then
+    printf 'This Alstead Workshop build has no checksum for %s, so it will not download it. Deploy Alstead Workshop %s to this host by hand instead.\\n' "$ALSTEAD_ARCHIVE" "$ALSTEAD_ARCHIVE_VERSION" >&2
     exit 1
   fi
-  if command -v sha256sum >/dev/null 2>&1; then T3_SHA256="sha256sum"
-  elif command -v shasum >/dev/null 2>&1; then T3_SHA256="shasum -a 256"
-  else printf 'Remote host needs sha256sum or shasum to verify %s.\\n' "$T3_ARCHIVE" >&2; exit 1
+  if command -v sha256sum >/dev/null 2>&1; then ALSTEAD_SHA256="sha256sum"
+  elif command -v shasum >/dev/null 2>&1; then ALSTEAD_SHA256="shasum -a 256"
+  else printf 'Remote host needs sha256sum or shasum to verify %s.\\n' "$ALSTEAD_ARCHIVE" >&2; exit 1
   fi
-  T3_STAGING="$(mktemp -d "$T3_HOME_DIR/runtime/versions/.staging-XXXXXX")"
-  trap 'rm -rf "$T3_STAGING" "$T3_LOCK"' EXIT
+  ALSTEAD_STAGING="$(mktemp -d "$ALSTEAD_HOME_DIR/runtime/versions/.staging-XXXXXX")"
+  trap 'rm -rf "$ALSTEAD_STAGING" "$ALSTEAD_LOCK"' EXIT
   # HTTPS only (or a file: mirror on this host), and no redirects at all, so
   # the bytes come from the origin the build named.
   if command -v curl >/dev/null 2>&1; then
-    curl -fsS --proto '=https,file' -L --max-redirs 0 --connect-timeout 30 --max-time @@T3_ARCHIVE_DOWNLOAD_SECONDS@@ "$T3_RELEASE_BASE_URL/v$T3_ARCHIVE_VERSION/$T3_ARCHIVE" -o "$T3_STAGING/$T3_ARCHIVE"
+    curl -fsS --proto '=https,file' -L --max-redirs 0 --connect-timeout 30 --max-time @@ALSTEAD_ARCHIVE_DOWNLOAD_SECONDS@@ "$ALSTEAD_RELEASE_BASE_URL/v$ALSTEAD_ARCHIVE_VERSION/$ALSTEAD_ARCHIVE" -o "$ALSTEAD_STAGING/$ALSTEAD_ARCHIVE"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q --https-only --max-redirect=0 --timeout=30 --tries=1 "$T3_RELEASE_BASE_URL/v$T3_ARCHIVE_VERSION/$T3_ARCHIVE" -O "$T3_STAGING/$T3_ARCHIVE"
-  else printf 'Remote host needs curl or wget to download %s.\\n' "$T3_ARCHIVE" >&2; exit 1
+    wget -q --https-only --max-redirect=0 --timeout=30 --tries=1 "$ALSTEAD_RELEASE_BASE_URL/v$ALSTEAD_ARCHIVE_VERSION/$ALSTEAD_ARCHIVE" -O "$ALSTEAD_STAGING/$ALSTEAD_ARCHIVE"
+  else printf 'Remote host needs curl or wget to download %s.\\n' "$ALSTEAD_ARCHIVE" >&2; exit 1
   fi
-  T3_ACTUAL="$($T3_SHA256 "$T3_STAGING/$T3_ARCHIVE" | cut -d' ' -f1)"
-  if [ "$T3_ACTUAL" != "$T3_EXPECTED" ]; then
-    printf 'The downloaded %s does not match the checksum this Alstead Workshop build expects, so it was not installed.\\n' "$T3_ARCHIVE" >&2
+  ALSTEAD_ACTUAL="$($ALSTEAD_SHA256 "$ALSTEAD_STAGING/$ALSTEAD_ARCHIVE" | cut -d' ' -f1)"
+  if [ "$ALSTEAD_ACTUAL" != "$ALSTEAD_EXPECTED" ]; then
+    printf 'The downloaded %s does not match the checksum this Alstead Workshop build expects, so it was not installed.\\n' "$ALSTEAD_ARCHIVE" >&2
     exit 1
   fi
-  tar -xzf "$T3_STAGING/$T3_ARCHIVE" -C "$T3_STAGING" --strip-components=1
-  rm -f "$T3_STAGING/$T3_ARCHIVE"
+  tar -xzf "$ALSTEAD_STAGING/$ALSTEAD_ARCHIVE" -C "$ALSTEAD_STAGING" --strip-components=1
+  rm -f "$ALSTEAD_STAGING/$ALSTEAD_ARCHIVE"
   # Prove the binary runs here (libc, arch) before marking it ready, or every
   # later launch would exec a broken install instead of retrying.
-  if ! "$T3_STAGING/t3" --version >/dev/null 2>&1; then
-    printf 'The t3 %s executable does not run on this host.\\n' "$T3_ARCHIVE_VERSION" >&2; exit 1
+  if ! "$ALSTEAD_STAGING/alstead" --version >/dev/null 2>&1; then
+    printf 'The Alstead %s executable does not run on this host.\\n' "$ALSTEAD_ARCHIVE_VERSION" >&2; exit 1
   fi
-  printf '%s\\n' "$T3_ARCHIVE_VERSION" > "$T3_STAGING/.install-complete"
-  rm -rf "$T3_RUNTIME_DIR"
-  mv "$T3_STAGING" "$T3_RUNTIME_DIR"
+  printf '%s\\n' "$ALSTEAD_ARCHIVE_VERSION" > "$ALSTEAD_STAGING/.install-complete"
+  rm -rf "$ALSTEAD_RUNTIME_DIR"
+  mv "$ALSTEAD_STAGING" "$ALSTEAD_RUNTIME_DIR"
 fi
-if [ -n "\${T3_LOCK:-}" ]; then
-  rm -rf "$T3_LOCK"
+if [ -n "\${ALSTEAD_LOCK:-}" ]; then
+  rm -rf "$ALSTEAD_LOCK"
   trap - EXIT
 fi
-exec "$T3_RUNTIME_DIR/t3" "$@"
+exec "$ALSTEAD_RUNTIME_DIR/alstead" "$@"
 `;
 
 const REMOTE_LAUNCH_SCRIPT = `set -eu
 ${REMOTE_HOME_SCRIPT}
-@@T3_NODE_ENV_SCRIPT@@
+@@ALSTEAD_NODE_ENV_SCRIPT@@
 STATE_KEY="$1"
-STATE_DIR="$T3_HOME_DIR/ssh-launch/$STATE_KEY"
-DEFAULT_SERVER_HOME="$T3_HOME_DIR"
+STATE_DIR="$ALSTEAD_HOME_DIR/ssh-launch/$STATE_KEY"
+DEFAULT_SERVER_HOME="$ALSTEAD_HOME_DIR"
 DEFAULT_RUNTIME_FILE="$DEFAULT_SERVER_HOME/userdata/server-runtime.json"
 PORT_FILE="$STATE_DIR/port"
 PID_FILE="$STATE_DIR/pid"
 MANAGED_FILE="$STATE_DIR/managed"
 LOG_FILE="$STATE_DIR/server.log"
-RUNNER_FILE="$STATE_DIR/run-t3.sh"
-RUNNER_NEXT="$STATE_DIR/run-t3.next.$$"
+RUNNER_FILE="$STATE_DIR/run-alstead.sh"
+RUNNER_NEXT="$STATE_DIR/run-alstead.next.$$"
 mkdir -p "$STATE_DIR"
 cleanup_runner_next() {
   rm -f "$RUNNER_NEXT"
 }
 trap cleanup_runner_next EXIT
 cat >"$RUNNER_NEXT" <<'SH'
-@@T3_RUNNER_SCRIPT@@
+@@ALSTEAD_RUNNER_SCRIPT@@
 SH
 RUNNER_CHANGED=0
 if [ ! -f "$RUNNER_FILE" ] || ! cmp -s "$RUNNER_NEXT" "$RUNNER_FILE"; then
@@ -599,8 +599,8 @@ if [ ! -f "$RUNNER_FILE" ] || ! cmp -s "$RUNNER_NEXT" "$RUNNER_FILE"; then
 fi
 mv "$RUNNER_NEXT" "$RUNNER_FILE"
 chmod 700 "$RUNNER_FILE"
-T3_ARCHIVE_MODE=@@T3_ARCHIVE_MODE@@
-if [ "$T3_ARCHIVE_MODE" = "1" ]; then
+ALSTEAD_ARCHIVE_MODE=@@ALSTEAD_ARCHIVE_MODE@@
+if [ "$ALSTEAD_ARCHIVE_MODE" = "1" ]; then
   # The archive ships the helpers below inside the executable; the remote
   # needs no Node at all. Resolving the runner once here also downloads the
   # archive before the port and readiness probes rely on it.
@@ -610,21 +610,21 @@ elif ! ensure_remote_node_path; then
   exit 1
 fi
 pick_port() {
-  if [ "$T3_ARCHIVE_MODE" = "1" ]; then
-    "$RUNNER_FILE" __ssh-helper pick-port "$PORT_FILE" "@@T3_DEFAULT_REMOTE_PORT@@" "@@T3_REMOTE_PORT_SCAN_WINDOW@@"
+  if [ "$ALSTEAD_ARCHIVE_MODE" = "1" ]; then
+    "$RUNNER_FILE" __ssh-helper pick-port "$PORT_FILE" "@@ALSTEAD_DEFAULT_REMOTE_PORT@@" "@@ALSTEAD_REMOTE_PORT_SCAN_WINDOW@@"
     return
   fi
-  node - "$PORT_FILE" "@@T3_DEFAULT_REMOTE_PORT@@" "@@T3_REMOTE_PORT_SCAN_WINDOW@@" <<'NODE'
-@@T3_PICK_PORT_SCRIPT@@
+  node - "$PORT_FILE" "@@ALSTEAD_DEFAULT_REMOTE_PORT@@" "@@ALSTEAD_REMOTE_PORT_SCAN_WINDOW@@" <<'NODE'
+@@ALSTEAD_PICK_PORT_SCRIPT@@
 NODE
 }
 wait_ready() {
-  if [ "$T3_ARCHIVE_MODE" = "1" ]; then
-    "$RUNNER_FILE" __ssh-helper wait-ready "$REMOTE_PORT" "$1" "@@T3_READY_PROBE_TIMEOUT_MS@@"
+  if [ "$ALSTEAD_ARCHIVE_MODE" = "1" ]; then
+    "$RUNNER_FILE" __ssh-helper wait-ready "$REMOTE_PORT" "$1" "@@ALSTEAD_READY_PROBE_TIMEOUT_MS@@"
     return
   fi
-  node - "$REMOTE_PORT" "$1" "@@T3_READY_PROBE_TIMEOUT_MS@@" <<'NODE'
-@@T3_WAIT_READY_SCRIPT@@
+  node - "$REMOTE_PORT" "$1" "@@ALSTEAD_READY_PROBE_TIMEOUT_MS@@" <<'NODE'
+@@ALSTEAD_WAIT_READY_SCRIPT@@
 NODE
 }
 wait_for_pid_exit() {
@@ -636,7 +636,7 @@ wait_for_pid_exit() {
   done
 }
 resolve_default_runtime_port() {
-  if [ "$T3_ARCHIVE_MODE" = "1" ]; then
+  if [ "$ALSTEAD_ARCHIVE_MODE" = "1" ]; then
     "$RUNNER_FILE" __ssh-helper runtime-port "$DEFAULT_RUNTIME_FILE"
     return
   fi
@@ -673,7 +673,7 @@ if [ -n "$DEFAULT_RUNTIME_INFO" ]; then
 fi
 if [ -n "$DEFAULT_REMOTE_PORT" ]; then
   REMOTE_PORT="$DEFAULT_REMOTE_PORT"
-  if wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@"; then
+  if wait_ready "@@ALSTEAD_REUSE_READY_TIMEOUT_MS@@"; then
     if [ "$REMOTE_MANAGED" = "managed" ]; then
       PID_TO_STOP="\${REMOTE_PID:-$DEFAULT_RUNTIME_PID}"
       if [ -n "$PID_TO_STOP" ] && kill -0 "$PID_TO_STOP" 2>/dev/null; then
@@ -699,7 +699,7 @@ if [ -n "$DEFAULT_REMOTE_PORT" ]; then
   fi
 fi
 if [ "$REMOTE_MANAGED" = "external" ]; then
-  if [ -z "$REMOTE_PORT" ] || ! wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@"; then
+  if [ -z "$REMOTE_PORT" ] || ! wait_ready "@@ALSTEAD_REUSE_READY_TIMEOUT_MS@@"; then
     REMOTE_PID=""
     REMOTE_PORT=""
     REMOTE_MANAGED=""
@@ -711,7 +711,7 @@ elif [ -n "$REMOTE_PID" ] && [ -n "$REMOTE_PORT" ] && kill -0 "$REMOTE_PID" 2>/d
     REMOTE_PID=""
     REMOTE_PORT=""
     REMOTE_MANAGED=""
-  elif ! wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@"; then
+  elif ! wait_ready "@@ALSTEAD_REUSE_READY_TIMEOUT_MS@@"; then
     kill "$REMOTE_PID" 2>/dev/null || true
     wait_for_pid_exit "$REMOTE_PID"
     REMOTE_PID=""
@@ -726,19 +726,19 @@ fi
 if [ -z "$REMOTE_PORT" ]; then
   REMOTE_PORT="$(pick_port)" || true
   if [ -z "$REMOTE_PORT" ]; then
-    if [ "$T3_ARCHIVE_MODE" = "1" ]; then
+    if [ "$ALSTEAD_ARCHIVE_MODE" = "1" ]; then
       printf 'Failed to find an available port on the remote host.\\n' >&2
     else
       printf 'Failed to find an available port on the remote host. Ensure node is available on PATH.\\n' >&2
     fi
     exit 1
   fi
-  nohup env T3CODE_NO_BROWSER=1 "$RUNNER_FILE" serve --host 127.0.0.1 --port "$REMOTE_PORT" --base-dir "$DEFAULT_SERVER_HOME" >>"$LOG_FILE" 2>&1 < /dev/null &
+  nohup env ALSTEAD_NO_BROWSER=1 "$RUNNER_FILE" serve --host 127.0.0.1 --port "$REMOTE_PORT" --base-dir "$DEFAULT_SERVER_HOME" >>"$LOG_FILE" 2>&1 < /dev/null &
   REMOTE_PID="$!"
   printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"
   printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
   printf 'managed\\n' >"$MANAGED_FILE"
-  if ! wait_ready "@@T3_READY_TIMEOUT_MS@@"; then
+  if ! wait_ready "@@ALSTEAD_READY_TIMEOUT_MS@@"; then
     printf 'Remote Alstead Workshop server did not become ready on 127.0.0.1:%s.\\n' "$REMOTE_PORT" >&2
     if [ -s "$LOG_FILE" ]; then
       tail -n 80 "$LOG_FILE" >&2 2>/dev/null || true
@@ -756,12 +756,12 @@ printf '{"remotePort":%s,"serverKind":"%s"}\\n' "$REMOTE_PORT" "\${REMOTE_MANAGE
 
 const REMOTE_PAIRING_SCRIPT = `set -eu
 ${REMOTE_HOME_SCRIPT}
-STATE_DIR="$T3_HOME_DIR/ssh-launch/@@T3_STATE_KEY@@"
-DEFAULT_SERVER_HOME="$T3_HOME_DIR"
-RUNNER_FILE="$STATE_DIR/run-t3.sh"
+STATE_DIR="$ALSTEAD_HOME_DIR/ssh-launch/@@ALSTEAD_STATE_KEY@@"
+DEFAULT_SERVER_HOME="$ALSTEAD_HOME_DIR"
+RUNNER_FILE="$STATE_DIR/run-alstead.sh"
 mkdir -p "$STATE_DIR"
 cat >"$RUNNER_FILE" <<'SH'
-@@T3_RUNNER_SCRIPT@@
+@@ALSTEAD_RUNNER_SCRIPT@@
 SH
 chmod 700 "$RUNNER_FILE"
 PAIRING_BASE_DIR="$DEFAULT_SERVER_HOME"
@@ -770,7 +770,7 @@ PAIRING_BASE_DIR="$DEFAULT_SERVER_HOME"
 
 const REMOTE_STOP_SCRIPT = `set -eu
 ${REMOTE_HOME_SCRIPT}
-STATE_DIR="$T3_HOME_DIR/ssh-launch/@@T3_STATE_KEY@@"
+STATE_DIR="$ALSTEAD_HOME_DIR/ssh-launch/@@ALSTEAD_STATE_KEY@@"
 PID_FILE="$STATE_DIR/pid"
 PORT_FILE="$STATE_DIR/port"
 MANAGED_FILE="$STATE_DIR/managed"
@@ -794,7 +794,7 @@ printf '{"stopped":true}\\n'
 
 const REMOTE_LOG_TAIL_SCRIPT = `set -eu
 ${REMOTE_HOME_SCRIPT}
-STATE_DIR="$T3_HOME_DIR/ssh-launch/@@T3_STATE_KEY@@"
+STATE_DIR="$ALSTEAD_HOME_DIR/ssh-launch/@@ALSTEAD_STATE_KEY@@"
 LOG_FILE="$STATE_DIR/server.log"
 if [ -f "$LOG_FILE" ]; then
   tail -n 80 "$LOG_FILE" 2>/dev/null || true
@@ -806,7 +806,7 @@ export class SshInvalidArchiveVersionError extends Schema.TaggedError<SshInvalid
   { archiveVersion: Schema.String },
 ) {
   override get message(): string {
-    return `'${this.archiveVersion}' is not an exact t3 version and cannot name a runtime directory.`;
+    return `'${this.archiveVersion}' is not an exact Alstead version and cannot name a runtime directory.`;
   }
 }
 
@@ -860,7 +860,7 @@ function runnerArchiveSha256Cases(digests: RemoteT3RunnerOptions["archiveSha256"
         reason: `the ${key} checksum is not a SHA-256 hex digest.`,
       });
     }
-    arms.push(`    ${key}) T3_EXPECTED='${digest}' ;;`);
+    arms.push(`    ${key}) ALSTEAD_EXPECTED='${digest}' ;;`);
   }
   return arms.join("\n");
 }
@@ -870,7 +870,7 @@ export class SshMissingRunnerError extends Schema.TaggedError<SshMissingRunnerEr
   {},
 ) {
   override get message(): string {
-    return "A remote t3 runner needs an archive version or a node script path.";
+    return "A remote Alstead runner needs an archive version or a node script path.";
   }
 }
 
@@ -886,13 +886,13 @@ export function buildRemoteT3RunnerScript(input?: RemoteT3RunnerOptions): string
   const releaseBaseUrl = runnerReleaseBaseUrl(input?.releaseBaseUrl);
   return stripTrailingNewlines(
     applyScriptPlaceholders(REMOTE_RUNNER_SCRIPT, {
-      T3_NODE_SCRIPT_PATH: shellSingleQuote(nodeScriptPath),
-      T3_ARCHIVE_VERSION: shellSingleQuote(archiveVersion),
-      T3_RELEASE_BASE_URL: shellSingleQuote(releaseBaseUrl),
-      T3_ARCHIVE_SHA256_CASES: runnerArchiveSha256Cases(input?.archiveSha256),
-      T3_ARCHIVE_LOCK_WAIT_SECONDS: String(REMOTE_ARCHIVE_LOCK_WAIT_SECONDS),
-      T3_ARCHIVE_DOWNLOAD_SECONDS: String(REMOTE_ARCHIVE_DOWNLOAD_SECONDS),
-      T3_NODE_ENV_SCRIPT: buildRemoteNodeEnvScript(input),
+      ALSTEAD_NODE_SCRIPT_PATH: shellSingleQuote(nodeScriptPath),
+      ALSTEAD_ARCHIVE_VERSION: shellSingleQuote(archiveVersion),
+      ALSTEAD_RELEASE_BASE_URL: shellSingleQuote(releaseBaseUrl),
+      ALSTEAD_ARCHIVE_SHA256_CASES: runnerArchiveSha256Cases(input?.archiveSha256),
+      ALSTEAD_ARCHIVE_LOCK_WAIT_SECONDS: String(REMOTE_ARCHIVE_LOCK_WAIT_SECONDS),
+      ALSTEAD_ARCHIVE_DOWNLOAD_SECONDS: String(REMOTE_ARCHIVE_DOWNLOAD_SECONDS),
+      ALSTEAD_NODE_ENV_SCRIPT: buildRemoteNodeEnvScript(input),
     }),
   );
 }
@@ -900,43 +900,43 @@ export function buildRemoteT3RunnerScript(input?: RemoteT3RunnerOptions): string
 export function buildRemoteNodeEnvScript(input?: RemoteT3RunnerOptions): string {
   return stripTrailingNewlines(
     applyScriptPlaceholders(REMOTE_NODE_ENV_SCRIPT, {
-      T3_NODE_ENGINE_RANGE: shellSingleQuote(input?.nodeEngineRange?.trim() || ""),
-      T3_NODE_ENGINE_CHECK_SCRIPT: stripTrailingNewlines(buildRemoteNodeEngineCheckScript()),
+      ALSTEAD_NODE_ENGINE_RANGE: shellSingleQuote(input?.nodeEngineRange?.trim() || ""),
+      ALSTEAD_NODE_ENGINE_CHECK_SCRIPT: stripTrailingNewlines(buildRemoteNodeEngineCheckScript()),
     }),
   );
 }
 
 export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
   return applyScriptPlaceholders(REMOTE_LAUNCH_SCRIPT, {
-    T3_ARCHIVE_MODE: isNodeScriptRunner(input) ? "0" : "1",
-    T3_NODE_ENV_SCRIPT: buildRemoteNodeEnvScript(input),
-    T3_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
-    T3_PICK_PORT_SCRIPT: stripTrailingNewlines(REMOTE_PICK_PORT_SCRIPT),
-    T3_WAIT_READY_SCRIPT: stripTrailingNewlines(REMOTE_WAIT_READY_SCRIPT),
-    T3_DEFAULT_REMOTE_PORT: String(DEFAULT_REMOTE_PORT),
-    T3_REMOTE_PORT_SCAN_WINDOW: String(REMOTE_PORT_SCAN_WINDOW),
-    T3_READY_TIMEOUT_MS: String(REMOTE_READY_TIMEOUT_MS),
-    T3_REUSE_READY_TIMEOUT_MS: String(REMOTE_REUSE_READY_TIMEOUT_MS),
-    T3_READY_PROBE_TIMEOUT_MS: String(SSH_READY_PROBE_TIMEOUT_MS),
+    ALSTEAD_ARCHIVE_MODE: isNodeScriptRunner(input) ? "0" : "1",
+    ALSTEAD_NODE_ENV_SCRIPT: buildRemoteNodeEnvScript(input),
+    ALSTEAD_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
+    ALSTEAD_PICK_PORT_SCRIPT: stripTrailingNewlines(REMOTE_PICK_PORT_SCRIPT),
+    ALSTEAD_WAIT_READY_SCRIPT: stripTrailingNewlines(REMOTE_WAIT_READY_SCRIPT),
+    ALSTEAD_DEFAULT_REMOTE_PORT: String(DEFAULT_REMOTE_PORT),
+    ALSTEAD_REMOTE_PORT_SCAN_WINDOW: String(REMOTE_PORT_SCAN_WINDOW),
+    ALSTEAD_READY_TIMEOUT_MS: String(REMOTE_READY_TIMEOUT_MS),
+    ALSTEAD_REUSE_READY_TIMEOUT_MS: String(REMOTE_REUSE_READY_TIMEOUT_MS),
+    ALSTEAD_READY_PROBE_TIMEOUT_MS: String(SSH_READY_PROBE_TIMEOUT_MS),
   });
 }
 
 export function buildRemotePairingScript(stateKey: string, input?: RemoteT3RunnerOptions): string {
   return applyScriptPlaceholders(REMOTE_PAIRING_SCRIPT, {
-    T3_STATE_KEY: stateKey,
-    T3_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
+    ALSTEAD_STATE_KEY: stateKey,
+    ALSTEAD_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
   });
 }
 
 export function buildRemoteStopScript(stateKey: string): string {
   return applyScriptPlaceholders(REMOTE_STOP_SCRIPT, {
-    T3_STATE_KEY: stateKey,
+    ALSTEAD_STATE_KEY: stateKey,
   });
 }
 
 function buildRemoteLogTailScript(stateKey: string): string {
   return applyScriptPlaceholders(REMOTE_LOG_TAIL_SCRIPT, {
-    T3_STATE_KEY: stateKey,
+    ALSTEAD_STATE_KEY: stateKey,
   });
 }
 
@@ -1152,6 +1152,8 @@ function isLoopbackHostname(hostname: string): boolean {
   return normalized === "127.0.0.1" || normalized === "::1" || normalized === "localhost";
 }
 
+const LOOPBACK_HTTP_PROTOCOLS = new Set(["http:", "https:"]);
+
 export const resolveLoopbackSshHttpBaseUrl = Effect.fn("ssh/tunnel.resolveLoopbackSshHttpBaseUrl")(
   function* (rawHttpBaseUrl: unknown): Effect.fn.Return<string, SshHttpBridgeError> {
     return yield* Effect.try({
@@ -1160,6 +1162,12 @@ export const resolveLoopbackSshHttpBaseUrl = Effect.fn("ssh/tunnel.resolveLoopba
           throw new Error("Invalid SSH forwarded http base URL.");
         }
         const baseUrl = new URL(rawHttpBaseUrl);
+        if (!LOOPBACK_HTTP_PROTOCOLS.has(baseUrl.protocol)) {
+          throw new Error("SSH desktop bridge only supports http or https URLs.");
+        }
+        if (baseUrl.username !== "" || baseUrl.password !== "") {
+          throw new Error("SSH desktop bridge does not allow credentials in URLs.");
+        }
         if (!isLoopbackHostname(baseUrl.hostname)) {
           throw new Error("SSH desktop bridge only supports loopback forwarded URLs.");
         }
@@ -1200,13 +1208,21 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
   | NetService.NetService
 > {
   const hostSpec = yield* buildSshHostSpecEffect(input.resolvedTarget);
-  const childEnvironment = yield* SshAuth.buildSshChildEnvironment({
-    ...(input.authOptions.authSecret === undefined
-      ? {}
-      : { authSecret: input.authOptions.authSecret }),
-    ...(input.authOptions.interactiveAuth === undefined
-      ? {}
-      : { interactiveAuth: input.authOptions.interactiveAuth }),
+  const childEnvironment = yield* Effect.gen(function* () {
+    const askpassDirectory = input.authOptions.interactiveAuth
+      ? yield* SshAuth.makeScopedSshAskpassDirectory().pipe(
+          Effect.provideService(Scope.Scope, input.scope),
+        )
+      : undefined;
+    return yield* SshAuth.buildSshChildEnvironment({
+      ...(input.authOptions.authSecret === undefined
+        ? {}
+        : { authSecret: input.authOptions.authSecret }),
+      ...(input.authOptions.interactiveAuth === undefined
+        ? {}
+        : { interactiveAuth: input.authOptions.interactiveAuth }),
+      ...(askpassDirectory === undefined ? {} : { askpassDirectory }),
+    });
   }).pipe(
     Effect.mapError(
       (cause) =>
@@ -1850,7 +1866,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
 export class SshEnvironmentManager extends Context.Service<
   SshEnvironmentManager,
   SshEnvironmentManagerShape
->()("@t3tools/ssh/tunnel/SshEnvironmentManager") {
+>()("@alstead/ssh/tunnel/SshEnvironmentManager") {
   static readonly layer = (options: SshEnvironmentManagerOptions = {}) =>
     Layer.effect(SshEnvironmentManager, makeSshEnvironmentManager(options));
 }

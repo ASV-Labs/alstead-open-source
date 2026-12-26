@@ -6,7 +6,7 @@ import {
   type MorningBriefAction,
   type MorningBriefSnapshot,
   type MorningBriefStateResponse,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { RegistryProvider } from "@effect/atom-react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";

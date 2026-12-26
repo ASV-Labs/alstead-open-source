@@ -131,7 +131,7 @@ function SettingsContentLayout() {
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none isolate">
       <div className="scene-see-through flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground">
         <WorkspacePageHeader electron={isElectron}>
-          <div className="flex w-full items-center gap-3">
+          <div className="flex w-full min-w-0 items-center gap-3">
             <WorkspaceBackButton />
             <SettingsBreadcrumb pathname={location.pathname} />
             {location.pathname === "/settings/general" ? (
@@ -144,7 +144,10 @@ function SettingsContentLayout() {
           </div>
         </WorkspacePageHeader>
 
-        <div key={`${contentScopeKey}:${restoreSignal}`} className="min-h-0 flex flex-1 flex-col">
+        <div
+          key={`${contentScopeKey}:${restoreSignal}`}
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
+        >
           <SettingsScopeBoundary pathname={location.pathname}>
             <Outlet />
           </SettingsScopeBoundary>

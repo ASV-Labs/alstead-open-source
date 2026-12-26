@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
@@ -115,6 +118,18 @@ export class SecretStoreEncodeError extends Schema.TaggedError<SecretStoreEncode
   }
 }
 
+export class SecretStoreInvalidNameError extends Schema.TaggedError<SecretStoreInvalidNameError>()(
+  "SecretStoreInvalidNameError",
+  {
+    resource: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Invalid secret name for ${this.resource}: ${this.reason}.`;
+  }
+}
+
 export const SecretStoreError = Schema.Union([
   SecretStoreSecureError,
   SecretStoreReadError,
@@ -125,6 +140,7 @@ export const SecretStoreError = Schema.Union([
   SecretStoreRemoveError,
   SecretStoreDecodeError,
   SecretStoreEncodeError,
+  SecretStoreInvalidNameError,
 ]);
 export type SecretStoreError = typeof SecretStoreError.Type;
 export const isSecretStoreError = Schema.is(SecretStoreError);
@@ -149,7 +165,22 @@ export class ServerSecretStore extends Context.Service<
     ) => Effect.Effect<Uint8Array, SecretStoreError>;
     readonly remove: (name: string) => Effect.Effect<void, SecretStoreError>;
   }
->()("t3/auth/ServerSecretStore") {}
+>()("@alstead/server/auth/ServerSecretStore") {}
+
+const SAFE_SECRET_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+
+export function validateSecretName(name: string): string | null {
+  if (name.length === 0) return "secret name must not be empty";
+  if (name.includes("\0")) return "secret name must not contain NUL bytes";
+  if (name.includes("/") || name.includes("\\")) {
+    return "secret name must not contain path separators";
+  }
+  if (name.includes("..")) return "secret name must not contain path traversal sequences";
+  if (!SAFE_SECRET_NAME_PATTERN.test(name)) {
+    return "secret name must start with an alphanumeric character and contain only [A-Za-z0-9._-]";
+  }
+  return null;
+}
 
 /** @public Service construction is part of the canonical Effect module API. */
 export const make = Effect.gen(function* () {
@@ -168,84 +199,163 @@ export const make = Effect.gen(function* () {
         }),
     ),
   );
+  const resolvedSecretsDir = yield* fileSystem
+    .realPath(serverConfig.secretsDir)
+    .pipe(Effect.orElseSucceed(() => path.resolve(serverConfig.secretsDir)));
 
-  const resolveSecretPath = (name: string) => path.join(serverConfig.secretsDir, `${name}.bin`);
+  const resolveSecretPath = (name: string): Effect.Effect<string, SecretStoreInvalidNameError> => {
+    const reason = validateSecretName(name);
+    if (reason !== null) {
+      return Effect.fail(
+        new SecretStoreInvalidNameError({
+          resource: `secret ${name}`,
+          reason,
+        }),
+      );
+    }
+    const candidate = path.resolve(resolvedSecretsDir, `${name}.bin`);
+    if (path.dirname(candidate) !== resolvedSecretsDir) {
+      return Effect.fail(
+        new SecretStoreInvalidNameError({
+          resource: `secret ${name}`,
+          reason: "secret path escapes secrets directory",
+        }),
+      );
+    }
+    return Effect.succeed(candidate);
+  };
 
   const get: ServerSecretStore["Service"]["get"] = (name) =>
-    fileSystem.readFile(resolveSecretPath(name)).pipe(
-      Effect.map((bytes) => Option.some(Uint8Array.from(bytes))),
-      Effect.catch((cause) =>
-        cause.reason._tag === "NotFound"
-          ? Effect.succeedNone
-          : Effect.fail(
-              new SecretStoreReadError({
-                resource: `secret ${name}`,
-                cause,
-              }),
-            ),
+    resolveSecretPath(name).pipe(
+      Effect.flatMap((secretPath) =>
+        Effect.tryPromise({
+          try: async () => {
+            try {
+              const stat = await NodeFSP.lstat(secretPath);
+              if (stat.isSymbolicLink() || !stat.isFile()) {
+                throw new Error("Secret file must be a regular non-symlink file.");
+              }
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+                return null;
+              }
+              throw error;
+            }
+            const handle = await NodeFSP.open(
+              secretPath,
+              NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0),
+            );
+            try {
+              const fdStat = await handle.stat();
+              if (!fdStat.isFile()) {
+                throw new Error("Secret file descriptor is not a regular file.");
+              }
+              const bytes = await handle.readFile();
+              return Uint8Array.from(bytes);
+            } finally {
+              await handle.close();
+            }
+          },
+          catch: (cause) =>
+            new SecretStoreReadError({
+              resource: `secret ${name}`,
+              cause,
+            }),
+        }).pipe(
+          Effect.flatMap((directBytes) =>
+            directBytes !== null
+              ? Effect.succeedSome(directBytes)
+              : fileSystem.readFile(secretPath).pipe(
+                  Effect.map((bytes) => Option.some(Uint8Array.from(bytes))),
+                  Effect.catch((cause) =>
+                    cause.reason._tag === "NotFound"
+                      ? Effect.succeedNone
+                      : Effect.fail(
+                          new SecretStoreReadError({
+                            resource: `secret ${name}`,
+                            cause,
+                          }),
+                        ),
+                  ),
+                ),
+          ),
+        ),
       ),
       Effect.withSpan("ServerSecretStore.get"),
     );
 
-  const set: ServerSecretStore["Service"]["set"] = (name, value) => {
-    const secretPath = resolveSecretPath(name);
-    return crypto.randomUUIDv4.pipe(
-      Effect.mapError(
-        (cause) =>
-          new SecretStoreTemporaryPathError({
-            resource: `secret ${name}`,
-            cause,
-          }),
-      ),
-      Effect.flatMap((uuid) => {
-        const tempPath = `${secretPath}.${uuid}.tmp`;
-        return Effect.gen(function* () {
-          yield* fileSystem.writeFile(tempPath, value);
-          yield* fileSystem.chmod(tempPath, 0o600);
-          yield* fileSystem.rename(tempPath, secretPath);
-          yield* fileSystem.chmod(secretPath, 0o600);
-        }).pipe(
-          Effect.catch((cause) =>
-            fileSystem.remove(tempPath).pipe(
-              Effect.ignore,
-              Effect.flatMap(() =>
-                Effect.fail(
-                  new SecretStorePersistError({
-                    resource: `secret ${name}`,
-                    cause,
-                  }),
+  const set: ServerSecretStore["Service"]["set"] = (name, value) =>
+    resolveSecretPath(name).pipe(
+      Effect.flatMap((secretPath) =>
+        crypto.randomUUIDv4.pipe(
+          Effect.mapError(
+            (cause) =>
+              new SecretStoreTemporaryPathError({
+                resource: `secret ${name}`,
+                cause,
+              }),
+          ),
+          Effect.flatMap((uuid) => {
+            const tempPath = `${secretPath}.${uuid}.tmp`;
+            return Effect.gen(function* () {
+              yield* Effect.scoped(
+                Effect.gen(function* () {
+                  const file = yield* fileSystem.open(tempPath, {
+                    flag: "wx",
+                    mode: 0o600,
+                  });
+                  yield* file.writeAll(value);
+                  yield* file.sync;
+                }),
+              );
+              yield* fileSystem.chmod(tempPath, 0o600);
+              yield* fileSystem.rename(tempPath, secretPath);
+              yield* fileSystem.chmod(secretPath, 0o600);
+            }).pipe(
+              Effect.catch((cause) =>
+                fileSystem.remove(tempPath).pipe(
+                  Effect.ignore,
+                  Effect.flatMap(() =>
+                    Effect.fail(
+                      new SecretStorePersistError({
+                        resource: `secret ${name}`,
+                        cause,
+                      }),
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
-        );
-      }),
+            );
+          }),
+        ),
+      ),
       Effect.withSpan("ServerSecretStore.set"),
     );
-  };
 
-  const create: ServerSecretStore["Service"]["create"] = (name, value) => {
-    const secretPath = resolveSecretPath(name);
-    return Effect.scoped(
-      Effect.gen(function* () {
-        const file = yield* fileSystem.open(secretPath, {
-          flag: "wx",
-          mode: 0o600,
-        });
-        yield* file.writeAll(value);
-        yield* file.sync;
-        yield* fileSystem.chmod(secretPath, 0o600);
-      }),
-    ).pipe(
-      Effect.mapError(
-        (cause) =>
-          new SecretStorePersistError({
-            resource: `secret ${name}`,
-            cause,
+  const create: ServerSecretStore["Service"]["create"] = (name, value) =>
+    resolveSecretPath(name).pipe(
+      Effect.flatMap((secretPath) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const file = yield* fileSystem.open(secretPath, {
+              flag: "wx",
+              mode: 0o600,
+            });
+            yield* file.writeAll(value);
+            yield* file.sync;
+            yield* fileSystem.chmod(secretPath, 0o600);
           }),
+        ).pipe(
+          Effect.mapError(
+            (cause) =>
+              new SecretStorePersistError({
+                resource: `secret ${name}`,
+                cause,
+              }),
+          ),
+        ),
       ),
     );
-  };
 
   const getOrCreateRandom: ServerSecretStore["Service"]["getOrCreateRandom"] = (name, bytes) =>
     get(name).pipe(
@@ -290,16 +400,20 @@ export const make = Effect.gen(function* () {
     );
 
   const remove: ServerSecretStore["Service"]["remove"] = (name) =>
-    fileSystem.remove(resolveSecretPath(name)).pipe(
-      Effect.catch((cause) =>
-        cause.reason._tag === "NotFound"
-          ? Effect.void
-          : Effect.fail(
-              new SecretStoreRemoveError({
-                resource: `secret ${name}`,
-                cause,
-              }),
-            ),
+    resolveSecretPath(name).pipe(
+      Effect.flatMap((secretPath) =>
+        fileSystem.remove(secretPath).pipe(
+          Effect.catch((cause) =>
+            cause.reason._tag === "NotFound"
+              ? Effect.void
+              : Effect.fail(
+                  new SecretStoreRemoveError({
+                    resource: `secret ${name}`,
+                    cause,
+                  }),
+                ),
+          ),
+        ),
       ),
       Effect.withSpan("ServerSecretStore.remove"),
     );

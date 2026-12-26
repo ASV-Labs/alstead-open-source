@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import type { LocalComputeTelemetrySnapshot } from "@t3tools/contracts";
+import type { LocalComputeTelemetrySnapshot } from "@alstead/contracts";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/AppSymbol";

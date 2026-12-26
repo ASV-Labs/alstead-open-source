@@ -3,7 +3,7 @@ import type {
   RelayEnvironmentLinkProofPayload,
   RelayEnvironmentLinkRequest,
   RelayManagedEndpoint,
-} from "@t3tools/contracts/relay";
+} from "@alstead/contracts/relay";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -401,58 +401,62 @@ const make = Effect.gen(function* () {
       "relay.environment_links.find_active_managed_for_environment",
     )(function* (input) {
       yield* Effect.annotateCurrentSpan({ "relay.environment_id": input.environmentId });
-      return yield* db
-        .select({
-          userId: relayEnvironmentLinks.userId,
-          environmentId: relayEnvironmentLinks.environmentId,
-          environmentLabel: relayEnvironmentLinks.environmentLabel,
-          environmentPublicKey: relayEnvironmentLinks.environmentPublicKey,
-          endpointHttpBaseUrl: relayEnvironmentLinks.endpointHttpBaseUrl,
-          endpointWsBaseUrl: relayEnvironmentLinks.endpointWsBaseUrl,
-          endpointProviderKind: relayEnvironmentLinks.endpointProviderKind,
-          createdAt: relayEnvironmentLinks.createdAt,
-          holdWebhooksWhileOffline: relayEnvironmentLinks.holdWebhooksWhileOffline,
-        })
-        .from(relayEnvironmentLinks)
-        .where(
-          and(
-            eq(relayEnvironmentLinks.environmentId, input.environmentId),
-            isNull(relayEnvironmentLinks.revokedAt),
-            eq(relayEnvironmentLinks.endpointProviderKind, "cloudflare_tunnel"),
-            eq(relayEnvironmentLinks.managedTunnelsEnabled, true),
-            input.userId === undefined ? undefined : eq(relayEnvironmentLinks.userId, input.userId),
-            input.environmentPublicKey === undefined
-              ? undefined
-              : eq(relayEnvironmentLinks.environmentPublicKey, input.environmentPublicKey),
-          ),
-        )
-        // At most one row per user who linked this environment.
-        .pipe(
-          Effect.map((rows) =>
-            rows.map((row) => ({
-              userId: row.userId,
-              environmentId: row.environmentId as RelayClientEnvironmentRecord["environmentId"],
-              label:
-                row.environmentLabel.trim().length > 0 ? row.environmentLabel : row.environmentId,
-              endpoint: {
-                httpBaseUrl: row.endpointHttpBaseUrl,
-                wsBaseUrl: row.endpointWsBaseUrl,
-                providerKind:
-                  row.endpointProviderKind as RelayClientEnvironmentRecord["endpoint"]["providerKind"],
-              },
-              environmentPublicKey: row.environmentPublicKey,
-              linkedAt: row.createdAt,
-              holdWebhooksWhileOffline: row.holdWebhooksWhileOffline,
-            })),
-          ),
-          Effect.mapError(
-            (cause) =>
-              new EnvironmentLinkEnvironmentLookupPersistenceError({
-                environmentId: input.environmentId,
-                cause,
-              }),
-          ),
-        );
+      return yield* (
+        db
+          .select({
+            userId: relayEnvironmentLinks.userId,
+            environmentId: relayEnvironmentLinks.environmentId,
+            environmentLabel: relayEnvironmentLinks.environmentLabel,
+            environmentPublicKey: relayEnvironmentLinks.environmentPublicKey,
+            endpointHttpBaseUrl: relayEnvironmentLinks.endpointHttpBaseUrl,
+            endpointWsBaseUrl: relayEnvironmentLinks.endpointWsBaseUrl,
+            endpointProviderKind: relayEnvironmentLinks.endpointProviderKind,
+            createdAt: relayEnvironmentLinks.createdAt,
+            holdWebhooksWhileOffline: relayEnvironmentLinks.holdWebhooksWhileOffline,
+          })
+          .from(relayEnvironmentLinks)
+          .where(
+            and(
+              eq(relayEnvironmentLinks.environmentId, input.environmentId),
+              isNull(relayEnvironmentLinks.revokedAt),
+              eq(relayEnvironmentLinks.endpointProviderKind, "cloudflare_tunnel"),
+              eq(relayEnvironmentLinks.managedTunnelsEnabled, true),
+              input.userId === undefined
+                ? undefined
+                : eq(relayEnvironmentLinks.userId, input.userId),
+              input.environmentPublicKey === undefined
+                ? undefined
+                : eq(relayEnvironmentLinks.environmentPublicKey, input.environmentPublicKey),
+            ),
+          )
+          // At most one row per user who linked this environment.
+          .pipe(
+            Effect.map((rows) =>
+              rows.map((row) => ({
+                userId: row.userId,
+                environmentId: row.environmentId as RelayClientEnvironmentRecord["environmentId"],
+                label:
+                  row.environmentLabel.trim().length > 0 ? row.environmentLabel : row.environmentId,
+                endpoint: {
+                  httpBaseUrl: row.endpointHttpBaseUrl,
+                  wsBaseUrl: row.endpointWsBaseUrl,
+                  providerKind:
+                    row.endpointProviderKind as RelayClientEnvironmentRecord["endpoint"]["providerKind"],
+                },
+                environmentPublicKey: row.environmentPublicKey,
+                linkedAt: row.createdAt,
+                holdWebhooksWhileOffline: row.holdWebhooksWhileOffline,
+              })),
+            ),
+            Effect.mapError(
+              (cause) =>
+                new EnvironmentLinkEnvironmentLookupPersistenceError({
+                  environmentId: input.environmentId,
+                  cause,
+                }),
+            ),
+          )
+      );
     }),
 
     setHoldWebhooksWhileOffline: Effect.fn(

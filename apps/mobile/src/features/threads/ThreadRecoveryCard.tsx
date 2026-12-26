@@ -1,16 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentConnectionPhase } from "@alstead/client-runtime/connection";
+import { scopeThreadRef } from "@alstead/client-runtime/environment";
+import { squashAtomCommandFailure } from "@alstead/client-runtime/state/runtime";
+import type { EnvironmentThreadShell } from "@alstead/client-runtime/state/shell";
 import {
   buildRecoveryTurnInput,
   formatThreadRecoveryDetails,
   isRecoveryAvailable,
   presentThreadRecovery,
   threadRecoveryProviderLabel,
-} from "@t3tools/client-runtime/state/threadRecovery";
-import { type EnvironmentId, MessageId, type ServerConfig } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/threadRecovery";
+import { type EnvironmentId, MessageId, type ServerConfig } from "@alstead/contracts";
 import { useNavigation } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import * as DateTime from "effect/DateTime";
@@ -169,7 +169,7 @@ export function ThreadRecoveryCard({
         <Text className="text-xs text-foreground-muted">{disabledReason}</Text>
       ) : null}
       {error ? (
-        <Text accessibilityRole="alert" className="text-sm text-destructive">
+        <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
           {error}
         </Text>
       ) : null}
@@ -289,7 +289,7 @@ function UsageLimitSchedule({
         </View>
       ) : null}
       {error ? (
-        <Text accessibilityRole="alert" className="text-sm text-destructive">
+        <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
           {error}
         </Text>
       ) : null}

@@ -9,9 +9,9 @@ import type {
   Todo as OpenCodeTodo,
   ToolPart,
 } from "@opencode-ai/sdk/v2";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
-import { causeErrorTag } from "@t3tools/shared/observability";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { getModelSelectionStringOptionValue } from "@alstead/shared/model";
+import { causeErrorTag } from "@alstead/shared/observability";
 import {
   defaultInstanceIdForDriver,
   type ModelSelection,
@@ -35,7 +35,7 @@ import {
   type ProviderSessionId,
   type RuntimeRequestId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { OpenCodeSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -54,37 +54,43 @@ import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ProviderHost from "@alstead/provider-core/server/ProviderHost";
+import { mcpToolPresentation } from "@alstead/provider-core/server/mcpToolPresentation";
+import * as McpProviderSessions from "@alstead/provider-core/server/McpProviderSessions";
+import * as ProviderEventLoggers from "@alstead/provider-core/server/ProviderEventLoggers";
 import {
   structuralProtocolMethod,
   summarizeNativeProtocolPayload,
-} from "@t3tools/provider-core/server/nativeProtocolLogging";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+} from "@alstead/provider-core/server/nativeProtocolLogging";
+import {
+  mergeProviderInstanceEnvironment,
+  providerEnvAllowlistForDriver,
+} from "@alstead/provider-core/server/instanceEnvironment";
+import { t3OrchestrationSystemPrompt } from "@alstead/provider-core/server/orchestrationInstructions";
+import { buildRuntimeInstructions } from "@alstead/provider-core/server/runtimeInstructions";
 import {
   makeOpenCodeGatewaySource,
   type OpenCodeGatewaySource,
   unmanagedOpenCodeGatewaySource,
 } from "./gateway.ts";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
-import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
+import {
+  classifyProviderFailure,
+  makeProviderFailure,
+} from "@alstead/provider-core/server/failure";
+import { turnScopedSelectionTransition } from "@alstead/provider-core/server/selectionTransition";
+import { providerMessageTextWithAttachmentPaths } from "@alstead/provider-core/server/attachmentPrompt";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriver,
   type ProviderAdapterDriverCreateInput,
-} from "@t3tools/provider-core/server/adapterDriver";
+} from "@alstead/provider-core/server/adapterDriver";
 import {
   makeSubagentChildThread,
   subagentThreadTitle,
-} from "@t3tools/provider-core/server/subagentProjection";
+} from "@alstead/provider-core/server/subagentProjection";
 import { openCodeToolTurnItem } from "./toolItems.ts";
 
 export { openCodeToolProjectionKind } from "./toolItems.ts";
@@ -667,6 +673,25 @@ export function openCodePermissionRules(
       pattern: "*",
       action: "allow" as const,
     })),
+    // HALO desktop tools enforce their own armed-state, HaloGuard, and HUD approval boundary,
+    // except inside readOnly sandboxes where only read-only HALO inspection tools are auto-allowed.
+    ...(sandboxType !== "readOnly"
+      ? [{ permission: "alstead_halo_*", pattern: "*", action: "allow" as const }]
+      : [
+          "alstead_halo_screenshot",
+          "alstead_halo_zoom",
+          "alstead_halo_list_windows",
+          "alstead_halo_frontmost",
+          "alstead_halo_find_element",
+          "alstead_halo_locate",
+          "alstead_halo_element_at",
+          "alstead_halo_focused_text",
+          "alstead_halo_cursor",
+          "alstead_halo_ax_tree",
+          "alstead_halo_browser_read",
+          "alstead_halo_browser_find",
+          "alstead_halo_browser_tabs",
+        ].map((permission) => ({ permission, pattern: "*", action: "allow" as const }))),
   );
 
   rules.push(
@@ -987,7 +1012,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
         if (hasT3Mcp) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
             client.mcp.add({
-              name: "t3-code",
+              name: "alstead",
               config: {
                 type: "remote",
                 url: mcpSession.endpoint,
@@ -2705,11 +2730,11 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                     state.activeTurn,
                     terminalStatusForError(event, state.activeTurn),
                     {
-                      failure: makeProviderFailure({
+                      failure: classifyProviderFailure(event.properties.error ?? message, {
                         message,
                         code: event.properties.error?.name ?? null,
                         class: "provider_error",
-                      }),
+                      }).failure,
                       threadDisposition:
                         event.properties.sessionID === undefined ? "broken" : "reusable",
                     },
@@ -3004,7 +3029,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               turn.admissionGeneration !== generation
                 ? Effect.void
                 : finalizeTurn(state, turn, "failed", {
-                    failure: makeProviderFailure({ cause, class: "provider_error" }),
+                    failure: classifyProviderFailure(cause, { class: "provider_error" }).failure,
                   }),
             ),
             Effect.ensuring(
@@ -3027,7 +3052,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 });
                 abortController.abort();
                 return finalizeTurn(state, turn, "failed", {
-                  failure: makeProviderFailure({ cause: error, class: "provider_error" }),
+                  failure: classifyProviderFailure(error, { class: "transport_error" }).failure,
                 }).pipe(Effect.andThen(Effect.fail(error)));
               },
             }),
@@ -3259,7 +3284,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   ),
                   Effect.tapError((cause) =>
                     finalizeTurn(state, turn, turn.interrupted ? "interrupted" : "failed", {
-                      failure: makeProviderFailure({ cause, class: "provider_error" }),
+                      failure: classifyProviderFailure(cause, { class: "provider_error" }).failure,
                     }),
                   ),
                   Effect.ensuring(Deferred.succeed(admissionSettled, undefined)),
@@ -3300,7 +3325,8 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   admissionAbortController!.signal.aborted
                     ? Effect.void
                     : finalizeTurn(state, turn, "failed", {
-                        failure: makeProviderFailure({ cause, class: "provider_error" }),
+                        failure: classifyProviderFailure(cause, { class: "provider_error" })
+                          .failure,
                       }),
                 ),
                 Effect.catch((cause) =>
@@ -3752,7 +3778,9 @@ export const OpenCodeAdapterV2Driver: ProviderAdapterDriver<
       return yield* makeOpenCodeAdapterV2({
         instanceId: input.instanceId,
         settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment, {
+          allowlist: providerEnvAllowlistForDriver(OPENCODE_PROVIDER),
+        }),
         gateway: yield* makeOpenCodeGatewaySource(input.instanceId),
         ...(providerEventLoggers.native === undefined
           ? {}

@@ -9,8 +9,8 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import { ChildProcessSpawner } from "effect/process";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { SpawnExecutableResolution } from "@alstead/shared/shell";
 
 import * as ProcessRunner from "./processRunner.ts";
 
@@ -398,6 +398,82 @@ describe("runProcess", () => {
         stderrTruncated: false,
       });
     }),
+  );
+
+  it.effect("spawns with detached=true on POSIX and detached=false on Windows", () =>
+    Effect.gen(function* () {
+      const observedDetached: Array<boolean | undefined> = [];
+      const spawner = makeSpawner((command) =>
+        Effect.sync(() => {
+          observedDetached.push((command.options as { detached?: boolean }).detached);
+          return makeHandle({ stdout: "ok" });
+        }),
+      );
+
+      yield* runWith(spawner)({ command: "fake", args: [] }).pipe(
+        Effect.provideService(HostProcess.Platform, "linux"),
+      );
+      yield* runWith(spawner)({ command: "fake", args: [] }).pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+
+      expect(observedDetached).toEqual([true, false]);
+    }),
+  );
+
+  it.effect("scrubs server-private secrets from inherited env by default", () =>
+    Effect.gen(function* () {
+      const observedExtendEnv: Array<boolean | undefined> = [];
+      const observedEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+      const spawner = makeSpawner((command) =>
+        Effect.sync(() => {
+          const opts = command.options as { extendEnv?: boolean; env?: NodeJS.ProcessEnv };
+          observedExtendEnv.push(opts.extendEnv);
+          observedEnvs.push(opts.env);
+          return makeHandle({ stdout: "ok" });
+        }),
+      );
+
+      yield* runWith(spawner)({
+        command: "fake",
+        args: [],
+        env: { PATH: "/usr/bin" },
+        extendEnv: false,
+      });
+
+      yield* runWith(spawner)({
+        command: "fake",
+        args: [],
+        env: { EXTRA: "1" },
+      });
+
+      yield* runWith(spawner)({
+        command: "fake",
+        args: [],
+      });
+
+      expect(observedExtendEnv).toEqual([false, false, false]);
+      expect(observedEnvs[0]).toEqual({ PATH: "/usr/bin" });
+      expect(observedEnvs[1]).toEqual({
+        PATH: "/host/bin",
+        GH_TOKEN: "gh-token",
+        ALSTEAD_HOME: "/tmp/alstead",
+        EXTRA: "1",
+      });
+      expect(observedEnvs[2]).toEqual({
+        PATH: "/host/bin",
+        GH_TOKEN: "gh-token",
+        ALSTEAD_HOME: "/tmp/alstead",
+      });
+    }).pipe(
+      Effect.provideService(HostProcess.Environment, {
+        PATH: "/host/bin",
+        GH_TOKEN: "gh-token",
+        ALSTEAD_HOME: "/tmp/alstead",
+        ALSTEAD_FAKE_SECRET: "top-secret",
+        OPENAI_API_KEY: "sk-secret",
+      }),
+    ),
   );
 });
 

@@ -1,9 +1,9 @@
 # Install Alstead Workshop
 
-Workshop runs coding agents on your computer and lets you control them from its
+Workshop runs local models and frontier agents on your computer and lets you control them from its
 desktop, web, or mobile app. Set up the machine where the agents will work first.
 
-Workshop is built from source. There is no installer, package-manager release, or app-store listing.
+**Prebuilt installers:** Signed and notarized macOS desktop builds (`.dmg` for Apple Silicon `arm64` and Intel `x64`) are published through the Alstead release feed with in-app self-updates, and server runtime archives are published for macOS (`darwin-arm64`) and Linux (`linux-x64`, `linux-arm64`). Windows, Linux desktop, and custom setups can be built and run directly from source using the steps below.
 
 ## Requirements
 
@@ -74,10 +74,7 @@ terminal afterwards. **Remove** takes it off again.
 
 ### Windows Subsystem for Linux
 
-Choose a WSL distro in **Settings → Connections** to run agents and projects
-there. Install the provider CLIs inside that distro. Workshop installs its own
-server runtime there automatically; the first launch after an app update can
-take longer.
+Workshop runs natively on Windows 11 (including NTFS Git worktrees, ConPTY terminals, and DPAPI keyring storage) and also supports **WSL2 Dual-Mode**. Choose a WSL distro (such as `Ubuntu-24.04`) in **Settings → Connections** to run agents and projects inside WSL alongside Windows projects, or toggle **WSL only** to use the WSL backend exclusively. Install the provider CLIs inside that distro; Workshop installs its own server runtime there automatically, and the first launch after an app update can take longer. On non-macOS hosts, macOS-only HALO desktop control and Kokoro-82M neural TTS stay disabled with explicit platform notices.
 
 ### Open a project from a terminal
 
@@ -119,6 +116,7 @@ computer.
 | OpenCode    | Install [OpenCode](https://opencode.ai), then run `opencode auth login`.                                                                                  |
 | Antigravity | Install and sign in with Google from Workshop's provider settings.                                                                                        |
 | Pi          | Install [Pi](./providers-pi.md#set-up-pi) with Node.js 22.19 or newer, then run `pi` and `/login`.                                                        |
+| Hermes      | Configure `hermes-acp` via **Settings → Providers → Add provider → Local ACP command** ([guide](./providers-acp.md#add-a-local-command)).                 |
 | Muse Code   | Install [Muse Code](https://dev.meta.ai/docs/muse-code) on the server, run `muse login`, then enable it in Settings → Providers.                          |
 
 Provider CLIs must be on the server's `PATH`. If Workshop cannot find one, set its

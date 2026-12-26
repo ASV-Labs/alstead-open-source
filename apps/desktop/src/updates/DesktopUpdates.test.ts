@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { DESKTOP_UPDATE_RESTART_MARKER_FILE } from "@t3tools/contracts";
+import { DESKTOP_UPDATE_RESTART_MARKER_FILE } from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -100,9 +100,7 @@ describe("DesktopUpdates", () => {
           const state = yield* updates.getState;
           assert.equal(state.enabled, true);
           assert.equal(state.status, "idle");
-          assert.deepEqual(harness.feedUrls(), [
-            { provider: "generic", url: "http://localhost:4141" },
-          ]);
+          assert.deepEqual(harness.feedUrls(), []);
           assert.equal(harness.listenerCount(), 6);
           assert.equal(harness.checkCount(), 0);
 
@@ -113,6 +111,60 @@ describe("DesktopUpdates", () => {
 
       assert.equal(harness.listenerCount(), 0);
     }).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect(
+    "ignores ALSTEAD_DESKTOP_MOCK_UPDATES in packaged builds even without app-update.yml",
+    () => {
+      const harness = makeHarness({
+        isPackaged: true,
+        appUpdateYml: null,
+        env: {
+          ALSTEAD_DESKTOP_MOCK_UPDATES: "true",
+          ALSTEAD_DESKTOP_MOCK_UPDATE_SERVER_PORT: "4141",
+        },
+      });
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+
+          const state = yield* updates.getState;
+          assert.equal(state.enabled, false);
+          assert.equal(state.status, "disabled");
+          assert.deepEqual(harness.feedUrls(), []);
+          assert.deepEqual(
+            yield* updates.disabledReason,
+            Option.some(
+              "Automatic updates are not available because no update feed is configured.",
+            ),
+          );
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
+  it.effect("allows ALSTEAD_DESKTOP_MOCK_UPDATES feed override in non-packaged builds", () => {
+    const harness = makeHarness({
+      isPackaged: false,
+      appUpdateYml: null,
+      env: {
+        ALSTEAD_DESKTOP_MOCK_UPDATES: "true",
+        ALSTEAD_DESKTOP_MOCK_UPDATE_SERVER_PORT: "4141",
+      },
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        assert.deepEqual(harness.feedUrls(), [
+          { provider: "generic", url: "http://localhost:4141" },
+        ]);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
   it.effect("updates Linux .deb installs and leaves other non-AppImage installs off", () =>

@@ -684,7 +684,7 @@ export class RelayClientPrincipal extends Context.Service<
     /** Set for DPoP tokens bound to one environment (from an Alstead frame token). */
     readonly environmentId?: string;
   }
->()("@t3tools/contracts/relay/RelayClientPrincipal") {}
+>()("@alstead/contracts/relay/RelayClientPrincipal") {}
 
 export class RelayEnvironmentPrincipal extends Context.Service<
   RelayEnvironmentPrincipal,
@@ -692,7 +692,7 @@ export class RelayEnvironmentPrincipal extends Context.Service<
     readonly environmentId: string;
     readonly environmentPublicKey: string;
   }
->()("@t3tools/contracts/relay/RelayEnvironmentPrincipal") {}
+>()("@alstead/contracts/relay/RelayEnvironmentPrincipal") {}
 
 const RelayClientBearerAuthorization = HttpApiSecurity.http({ scheme: "bearer" }).pipe(
   HttpApiSecurity.annotate(

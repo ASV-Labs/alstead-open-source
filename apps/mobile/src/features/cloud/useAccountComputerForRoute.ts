@@ -2,8 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   RelayConnectionRegistration,
   RelayConnectionTarget,
-} from "@t3tools/client-runtime/connection";
-import type { EnvironmentId } from "@t3tools/contracts";
+} from "@alstead/client-runtime/connection";
+import type { EnvironmentId } from "@alstead/contracts";
 import { useEffect, useRef, useState } from "react";
 
 import { environmentCatalog } from "../../connection/catalog";

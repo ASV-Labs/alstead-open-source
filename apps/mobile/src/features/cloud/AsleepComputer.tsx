@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentConnectionPhase } from "@alstead/client-runtime/connection";
+import type { EnvironmentId } from "@alstead/contracts";
 import * as Option from "effect/Option";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";

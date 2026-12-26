@@ -91,14 +91,17 @@ describe("publicProxy", () => {
         ipv4Target("127.0.0.1", 80),
         ipv4Target("10.1.2.3", 80),
         ipv4Target("169.254.169.254", 80),
+        ipv4Target("192.0.0.1", 80),
         ipv4Target("198.18.0.1", 80),
         domainTarget("localhost", 80),
         // IPv6 forms that carry a local IPv4 address: NAT64, 6to4, Teredo,
-        // and IPv4-compatible.
+        // IPv4-translated (RFC 2765), and IPv4-compatible.
         ipv6Target("64:ff9b::7f00:1", 80),
         ipv6Target("64:ff9b::a00:1", 80),
         ipv6Target("2002:7f00:1::1", 80),
         ipv6Target("2001::1", 80),
+        ipv6Target("::ffff:0:7f00:1", 80),
+        ipv6Target("0:0:0:0:ffff:0:7f00:1", 80),
         ipv6Target("::7f00:1", 80),
       ]) {
         const { code, socket } = yield* connectThrough(port, target);

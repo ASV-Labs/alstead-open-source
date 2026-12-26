@@ -11,6 +11,7 @@ import { downloadLocalUpdate, installLocalUpdate } from "./desktopUpdate.actions
 import {
   getDesktopUpdateInstallConfirmationMessage,
   getDesktopUpdateNoticeDescription,
+  getDesktopUpdateNoticeSummary,
   getDesktopUpdateNoticeVersion,
   resolveDesktopUpdateButtonAction,
 } from "./desktopUpdate.logic";
@@ -48,11 +49,38 @@ export function DesktopUpdateLaunchNotification() {
     if (announcedRef.current.has(version) || isDesktopUpdateNoticeDismissed(version)) return;
     announcedRef.current.add(version);
 
+    const summary = getDesktopUpdateNoticeSummary(state, version);
+    const seenItems = new Map<string, number>();
+    const keyedSummaryItems = summary.items.map((item) => {
+      const count = seenItems.get(item) ?? 0;
+      seenItems.set(item, count + 1);
+      return { item, key: `${item}:${count}` };
+    });
+    const description =
+      keyedSummaryItems.length > 0 ? (
+        <div className="space-y-1">
+          <ul className="space-y-0.5 pl-4 text-xs leading-4 text-muted-foreground">
+            {keyedSummaryItems.map(({ item, key }) => (
+              <li className="list-disc break-words" key={key}>
+                {item}
+              </li>
+            ))}
+          </ul>
+          {summary.remainingCount > 0 ? (
+            <div className="text-xs text-muted-foreground/80">
+              {`+${summary.remainingCount} more ${summary.remainingCount === 1 ? "change" : "changes"}`}
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        getDesktopUpdateNoticeDescription(state, version)
+      );
+
     const toastId = toastManager.add(
       stackedThreadToast({
         type: "info",
         title: `Workshop ${version} is available`,
-        description: getDesktopUpdateNoticeDescription(state, version),
+        description,
         timeout: 0,
         actionProps: {
           children: "Update",

@@ -10,7 +10,7 @@ import {
   type EffectTraceRecord,
   type OtlpTraceRecord,
   type TraceRecord,
-} from "@t3tools/shared/observability";
+} from "@alstead/shared/observability";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -353,6 +353,65 @@ describe("TraceThrottling (PERF-003)", () => {
         assert.deepEqual(
           records.map((record) => record.name),
           ["span.verbose.fast.1", "span.verbose.fast.2", "span.verbose.error"],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true })),
+        ),
+      );
+    });
+
+    it.effect("skips attribute serialization for dropped fast non-error spans", () => {
+      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "alstead-trace-lazy-"));
+      const tracePath = NodePath.join(tempDir, "server.trace.ndjson");
+
+      return Effect.gen(function* () {
+        const rawSink = yield* makeTraceSink({
+          filePath: tracePath,
+          maxBytes: 1024 * 1024,
+          maxFiles: 2,
+          batchWindowMs: 60_000,
+        });
+        const sink = makeThrottledTraceSink(rawSink, resolveTraceThrottlePolicy({}));
+        const tracer = yield* makeLocalFileTracer({
+          filePath: tracePath,
+          maxBytes: 1024 * 1024,
+          maxFiles: 2,
+          batchWindowMs: 60_000,
+          sink,
+        });
+
+        let droppedAttrSerialized = 0;
+        let errorAttrSerialized = 0;
+
+        yield* Effect.annotateCurrentSpan("payload", {
+          get value() {
+            droppedAttrSerialized += 1;
+            return "should-not-serialize";
+          },
+        }).pipe(Effect.withSpan("span.fast.dropped"), Effect.withTracer(tracer));
+
+        yield* Effect.annotateCurrentSpan("payload", {
+          get value() {
+            errorAttrSerialized += 1;
+            return "should-serialize";
+          },
+        }).pipe(
+          Effect.andThen(Effect.fail("boom")),
+          Effect.withSpan("span.fast.error"),
+          Effect.withTracer(tracer),
+          Effect.ignore,
+        );
+
+        yield* sink.flush;
+
+        assert.equal(droppedAttrSerialized, 0);
+        assert.isAbove(errorAttrSerialized, 0);
+        const records = readNdjsonRecords(tracePath);
+        assert.deepEqual(
+          records.map((record) => record.name),
+          ["span.fast.error"],
         );
       }).pipe(
         Effect.scoped,

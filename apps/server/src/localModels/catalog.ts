@@ -1,4 +1,4 @@
-import type { LocalModelEntry, LocalModelFit, LocalModelsHardware } from "@t3tools/contracts";
+import type { LocalModelEntry, LocalModelFit, LocalModelsHardware } from "@alstead/contracts";
 
 /**
  * Open models Workshop can recommend, best first. Tags, download sizes (default Q4 builds),

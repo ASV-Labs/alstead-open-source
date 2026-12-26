@@ -5,14 +5,22 @@ import { useParams } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
-import type { ScopedThreadRef, RunId } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/runtime";
+import { safeErrorLogAttributes } from "@alstead/client-runtime/errors";
+import type { ScopedThreadRef, RunId } from "@alstead/contracts";
+import type { TimestampFormat } from "@alstead/contracts/settings";
 import {
+  ArrowDownIcon,
   ArrowRightIcon,
+  ArrowUpIcon,
+  CheckCircle2Icon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronUpIcon,
+  CircleIcon,
+  ClipboardCopyIcon,
   Columns2Icon,
+  ExternalLinkIcon,
   FolderTreeIcon,
   PilcrowIcon,
   Rows3Icon,
@@ -21,7 +29,15 @@ import {
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown } from "lucide";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useCodeViewFileReveal } from "./diffs/useCodeViewFileReveal";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import { useOpenInPreferredEditor } from "../editorPreferences";
@@ -36,6 +52,7 @@ import { useTheme } from "../hooks/useTheme";
 import {
   buildFileDiffContentVersion,
   buildFileDiffIdentityKey,
+  formatFileDiffAsUnifiedPatch,
   getDiffCollapseIconClassName,
   getDiffLineStat,
   getRenderablePatch,
@@ -43,7 +60,14 @@ import {
   resolveFileDiffPath,
 } from "../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../lib/syntaxHighlighting";
-import { areAllDiffFilesCollapsed, toggleAllDiffFiles } from "../lib/diffCollapse";
+import {
+  areAllDiffFilesCollapsed,
+  formatDiffAutoCollapseBadge,
+  getDiffAutoCollapseReason,
+  toggleAllDiffFiles,
+  type DiffAutoCollapseReason,
+} from "../lib/diffCollapse";
+import { isEditableFocused } from "../lib/editableFocus";
 import { useTurnDiffSummaries } from "../hooks/useTurnDiffSummaries";
 import { useWorkspaceMutationRefresh } from "../hooks/useWorkspaceMutationRefresh";
 import { useProject, useThreadProjection, useThreadShell } from "../state/entities";
@@ -94,7 +118,18 @@ import { DiffFileStatus } from "./diffs/DiffFileStatus";
 
 type DiffThemeType = "light" | "dark";
 const AUTOMATIC_BASE_REF = "__automatic_base_ref__";
-const DIFF_FILE_TREE_STORAGE_KEY = "t3code.diffFileTreeOpen";
+const DIFF_FILE_TREE_STORAGE_KEY = "alstead.diffFileTreeOpen";
+const DIFF_NAVIGATION_CHORD_TIMEOUT_MS = 750;
+export const DIFF_TOGGLE_COLLAPSE_ALL_EVENT = "alstead:diff:toggle-collapse-all";
+
+const selectDiffLayout = (settings: { diffLayout: "stacked" | "split" }) => settings.diffLayout;
+const selectWordWrap = (settings: { wordWrap: boolean }) => settings.wordWrap;
+const selectDiffIgnoreWhitespace = (settings: { diffIgnoreWhitespace: boolean }) =>
+  settings.diffIgnoreWhitespace;
+const selectDiffFilesCollapsed = (settings: { diffFilesCollapsed: boolean }) =>
+  settings.diffFilesCollapsed;
+const selectTimestampFormat = (settings: { timestampFormat: TimestampFormat }) =>
+  settings.timestampFormat;
 const fileEntryCache = new WeakMap<
   FileDiffMetadata,
   { fileDiff: FileDiffMetadata; fileKey: string; fileVersion: number }
@@ -114,10 +149,46 @@ function getCachedFileEntry(fileDiff: FileDiffMetadata) {
 
 interface CollapsedDiffFilesState {
   readonly scopeKey: string | null;
+  /** Explicit per-file user collapse overrides (`true` = collapsed, `false` = expanded).
+   * Newly arriving files without an override inherit `defaultCollapsedDiffFileKeys`
+   * so lockfiles and massive diffs added on refresh still auto-collapse without
+   * clobbering prior manual toggles. */
+  readonly overrides: ReadonlyMap<string, boolean>;
+}
+
+interface ViewedDiffFilesState {
+  readonly scopeKey: string | null;
   readonly fileKeys: ReadonlySet<string>;
 }
 
+interface DiffHunkTarget {
+  readonly hunkKey: string;
+  readonly fileKey: string;
+  readonly filePath: string;
+  readonly fileIndex: number;
+  readonly lineNumber: number;
+  readonly side: "additions" | "deletions";
+}
+
+const EMPTY_COLLAPSED_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 const EMPTY_COLLAPSED_DIFF_FILE_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_VIEWED_DIFF_FILE_KEYS: ReadonlySet<string> = new Set();
+
+function resolveEffectiveCollapsedDiffFileKeys(
+  diffFileKeys: readonly string[],
+  defaultCollapsed: ReadonlySet<string>,
+  overrides: ReadonlyMap<string, boolean>,
+): ReadonlySet<string> {
+  if (overrides.size === 0) return defaultCollapsed;
+  const effective = new Set<string>();
+  for (const fileKey of diffFileKeys) {
+    const override = overrides.get(fileKey);
+    if (override === true || (override === undefined && defaultCollapsed.has(fileKey))) {
+      effective.add(fileKey);
+    }
+  }
+  return effective;
+}
 
 /** Collapse control for one file header; re-renders only when its own file changes. */
 function DiffFileCollapseToggle({
@@ -163,23 +234,164 @@ function DiffFileCollapseToggle({
   );
 }
 
-/** Copy and status controls for one file header; re-renders only when its own file changes. */
+/** Copy path, copy patch, editor, viewed toggle, auto-collapse, and status controls for one file header. */
 function DiffFileHeaderSuffix({
+  fileDiff,
   filePath,
+  fileKey,
+  collapsed,
+  viewed,
+  autoCollapseReason,
+  changedLines,
   hasStat,
   error,
   truncated,
+  onExpand,
+  onToggleViewed,
+  onOpenInEditor,
   onRetry,
 }: {
+  fileDiff: FileDiffMetadata;
   filePath: string;
+  fileKey: string;
+  collapsed: boolean;
+  viewed: boolean;
+  autoCollapseReason: DiffAutoCollapseReason | null;
+  changedLines: number;
   hasStat: boolean;
   error: boolean;
   truncated: boolean;
+  onExpand: (fileKey: string) => void;
+  onToggleViewed: (fileKey: string) => void;
+  onOpenInEditor: (path: string) => void;
   onRetry: (path: string) => void;
 }) {
+  const [patchCopied, setPatchCopied] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+      }
+    },
+    [],
+  );
+  const handleCopyPatch = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>) => {
+      event.stopPropagation();
+      const patch = formatFileDiffAsUnifiedPatch(fileDiff);
+      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
+      void navigator.clipboard.writeText(patch).then(
+        () => {
+          if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
+          setPatchCopied(true);
+          copiedTimerRef.current = setTimeout(() => {
+            setPatchCopied(false);
+            copiedTimerRef.current = null;
+          }, 1200);
+        },
+        () => undefined,
+      );
+    },
+    [fileDiff],
+  );
+
   return (
     <>
       <DiffFilePathCopyButton filePath={filePath} />
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              size="icon-micro"
+              variant="ghost-muted"
+              aria-label={`Copy patch for ${filePath}`}
+              onClick={handleCopyPatch}
+            />
+          }
+        >
+          {patchCopied ? (
+            <CheckIcon className="size-3 text-success" />
+          ) : (
+            <ClipboardCopyIcon className="size-3" />
+          )}
+        </TooltipTrigger>
+        <TooltipPopup side="top">{patchCopied ? "Copied patch" : "Copy patch"}</TooltipPopup>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              size="icon-micro"
+              variant="ghost"
+              aria-label={`Open ${filePath} in editor`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenInEditor(filePath);
+              }}
+            />
+          }
+        >
+          <ExternalLinkIcon className="size-3" />
+        </TooltipTrigger>
+        <TooltipPopup side="top">Open in editor</TooltipPopup>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              size="micro"
+              variant={viewed ? "secondary" : "ghost"}
+              aria-pressed={viewed}
+              aria-label={viewed ? `Mark ${filePath} as unviewed` : `Mark ${filePath} as viewed`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggleViewed(fileKey);
+              }}
+            />
+          }
+        >
+          {viewed ? (
+            <CheckCircle2Icon className="size-3 text-success" />
+          ) : (
+            <CircleIcon className="size-3" />
+          )}
+          <span>Viewed</span>
+        </TooltipTrigger>
+        <TooltipPopup side="top">
+          {viewed ? "Marked as viewed" : "Mark file as viewed"}
+        </TooltipPopup>
+      </Tooltip>
+      {collapsed && viewed ? (
+        <Button
+          type="button"
+          size="micro"
+          variant="outline"
+          aria-label={`Expand viewed diff for ${filePath}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onExpand(fileKey);
+          }}
+        >
+          Expand
+        </Button>
+      ) : collapsed && !viewed && autoCollapseReason !== null ? (
+        <Button
+          type="button"
+          size="micro"
+          variant="outline"
+          aria-label={`Expand auto-collapsed diff for ${filePath}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onExpand(fileKey);
+          }}
+        >
+          {formatDiffAutoCollapseBadge(autoCollapseReason, changedLines)}
+        </Button>
+      ) : null}
       {hasStat ? (
         <DiffFileStatus error={error} truncated={truncated} retry={() => onRetry(filePath)} />
       ) : null}
@@ -199,11 +411,12 @@ export default function DiffPanel({
   workspaceMutationId,
 }: DiffPanelProps) {
   const { resolvedTheme } = useTheme();
-  const settings = useClientSettings();
-  const diffLayout = settings.diffLayout;
+  const diffLayout = useClientSettings(selectDiffLayout);
+  const wordWrap = useClientSettings(selectWordWrap);
+  const diffIgnoreWhitespace = useClientSettings(selectDiffIgnoreWhitespace);
+  const diffFilesCollapsedSetting = useClientSettings(selectDiffFilesCollapsed);
+  const timestampFormat = useClientSettings(selectTimestampFormat);
   const updateClientSettings = useUpdateClientSettings();
-  const [wordWrap, setWordWrap] = useState(settings.wordWrap);
-  const [diffIgnoreWhitespace, setDiffIgnoreWhitespace] = useState(settings.diffIgnoreWhitespace);
   const [fileTreeOpen, setFileTreeOpen] = useLocalStorage(
     DIFF_FILE_TREE_STORAGE_KEY,
     false,
@@ -212,9 +425,16 @@ export default function DiffPanel({
   const [baseRefQuery, setBaseRefQuery] = useState("");
   const [collapsedDiffFiles, setCollapsedDiffFiles] = useState<CollapsedDiffFilesState>(() => ({
     scopeKey: null,
-    fileKeys: EMPTY_COLLAPSED_DIFF_FILE_KEYS,
+    overrides: EMPTY_COLLAPSED_OVERRIDES,
   }));
-  const [codeViewRevision, setCodeViewRevision] = useState(0);
+  const [viewedDiffFiles, setViewedDiffFiles] = useState<ViewedDiffFilesState>(() => ({
+    scopeKey: null,
+    fileKeys: EMPTY_VIEWED_DIFF_FILE_KEYS,
+  }));
+  const [checkpointRetryNonce, setCheckpointRetryNonce] = useState(0);
+  const [activeNavigatedFileKey, setActiveNavigatedFileKey] = useState<string | null>(null);
+  const [activeNavigatedHunkKey, setActiveNavigatedHunkKey] = useState<string | null>(null);
+  const navChordRef = useRef<{ key: "[" | "]"; at: number } | null>(null);
   const [codeView, setCodeView] = useState<AnnotatableCodeViewHandle | null>(null);
 
   const routeThreadRef = useParams({
@@ -312,7 +532,7 @@ export default function DiffPanel({
   const collapseScopeKey = routeThreadRef
     ? `${routeThreadRef.environmentId}:${routeThreadRef.threadId}:${reviewSectionId}`
     : null;
-  const codeViewMountKey = `${collapseScopeKey ?? reviewSectionId}:${codeViewRevision}`;
+  const codeViewMountKey = collapseScopeKey ?? reviewSectionId;
   const reviewSectionTitle = selectedTurn
     ? `Turn ${selectedCheckpointTurnCount ?? "?"}`
     : selectedGitScope === "unstaged"
@@ -335,7 +555,9 @@ export default function DiffPanel({
       fromTurnCount: selectedCheckpointRange?.fromTurnCount ?? null,
       toTurnCount: selectedCheckpointRange?.toTurnCount ?? null,
       ignoreWhitespace: diffIgnoreWhitespace,
-      cacheScope: selectedTurn ? `turn:${selectedTurn.runId}` : null,
+      cacheScope: selectedTurn
+        ? `turn:${selectedTurn.runId}${checkpointRetryNonce > 0 ? `:retry:${checkpointRetryNonce}` : ""}`
+        : null,
     },
     { enabled: isGitRepo && selectedTurn !== undefined },
   );
@@ -511,17 +733,79 @@ export default function DiffPanel({
     () => renderableFiles.map(getCachedFileEntry),
     [renderableFiles],
   );
-  const defaultCollapsedDiffFileKeys = useMemo(
-    () =>
-      settings.diffFilesCollapsed
-        ? new Set(renderableFileEntries.map((file) => file.fileKey))
-        : EMPTY_COLLAPSED_DIFF_FILE_KEYS,
-    [renderableFileEntries, settings.diffFilesCollapsed],
+  const autoCollapseByFileKey = useMemo(() => {
+    const map = new Map<
+      string,
+      { readonly reason: DiffAutoCollapseReason; readonly changedLines: number }
+    >();
+    for (const { fileDiff, fileKey } of renderableFileEntries) {
+      const filePath = resolveFileDiffPath(fileDiff);
+      const stat = fileStats.get(filePath) ?? getDiffLineStat([fileDiff]);
+      const changedLines = stat.additions + stat.deletions;
+      const reason = getDiffAutoCollapseReason({ filePath, changedLines });
+      if (reason !== null) {
+        map.set(fileKey, { reason, changedLines });
+      }
+    }
+    return map;
+  }, [fileStats, renderableFileEntries]);
+  const diffFileKeys = useMemo(
+    () => renderableFileEntries.map((file) => file.fileKey),
+    [renderableFileEntries],
   );
-  const collapsedDiffFileKeys =
+  const defaultCollapsedDiffFileKeys = useMemo(() => {
+    if (diffFilesCollapsedSetting) {
+      return new Set(diffFileKeys);
+    }
+    if (autoCollapseByFileKey.size === 0) {
+      return EMPTY_COLLAPSED_DIFF_FILE_KEYS;
+    }
+    return new Set(autoCollapseByFileKey.keys());
+  }, [autoCollapseByFileKey, diffFileKeys, diffFilesCollapsedSetting]);
+  const activeCollapseOverrides =
     collapsedDiffFiles.scopeKey === collapseScopeKey
-      ? collapsedDiffFiles.fileKeys
-      : defaultCollapsedDiffFileKeys;
+      ? collapsedDiffFiles.overrides
+      : EMPTY_COLLAPSED_OVERRIDES;
+  const collapsedDiffFileKeys = useMemo(
+    () =>
+      resolveEffectiveCollapsedDiffFileKeys(
+        diffFileKeys,
+        defaultCollapsedDiffFileKeys,
+        activeCollapseOverrides,
+      ),
+    [activeCollapseOverrides, defaultCollapsedDiffFileKeys, diffFileKeys],
+  );
+  const viewedDiffFileKeys =
+    viewedDiffFiles.scopeKey === collapseScopeKey
+      ? viewedDiffFiles.fileKeys
+      : EMPTY_VIEWED_DIFF_FILE_KEYS;
+  const viewedFileCount = useMemo(() => {
+    if (viewedDiffFileKeys.size === 0 || diffFileKeys.length === 0) return 0;
+    let count = 0;
+    for (const key of diffFileKeys) {
+      if (viewedDiffFileKeys.has(key)) count += 1;
+    }
+    return count;
+  }, [diffFileKeys, viewedDiffFileKeys]);
+  const diffHunkTargets = useMemo<readonly DiffHunkTarget[]>(() => {
+    const targets: DiffHunkTarget[] = [];
+    renderableFileEntries.forEach(({ fileDiff, fileKey }, fileIndex) => {
+      const filePath = resolveFileDiffPath(fileDiff);
+      fileDiff.hunks.forEach((hunk, hunkIndex) => {
+        const useAdditions = hunk.additionCount > 0;
+        const lineNumber = Math.max(1, useAdditions ? hunk.additionStart : hunk.deletionStart);
+        targets.push({
+          hunkKey: `${fileKey}#${hunkIndex}`,
+          fileKey,
+          filePath,
+          fileIndex,
+          lineNumber,
+          side: useAdditions ? "additions" : "deletions",
+        });
+      });
+    });
+    return targets;
+  }, [renderableFileEntries]);
   const renderLoadingBoundary = useCallback(
     () =>
       settledFileCount < renderableFiles.length ? (
@@ -549,10 +833,6 @@ export default function DiffPanel({
           };
         }),
     [collapsedDiffFileKeys, renderableFileEntries, lazySource, readyFilePaths],
-  );
-  const diffFileKeys = useMemo(
-    () => renderableFileEntries.map((file) => file.fileKey),
-    [renderableFileEntries],
   );
   const allDiffFilesCollapsed = areAllDiffFilesCollapsed(diffFileKeys, collapsedDiffFileKeys);
   const diffLineStat = useMemo(() => {
@@ -594,12 +874,13 @@ export default function DiffPanel({
       const file = renderableFileEntries[index];
       if (!file) return;
       setCollapsedDiffFiles((current) => {
-        const next = new Set(
-          current.scopeKey === collapseScopeKey ? current.fileKeys : defaultCollapsedDiffFileKeys,
+        const next = new Map(
+          current.scopeKey === collapseScopeKey ? current.overrides : EMPTY_COLLAPSED_OVERRIDES,
         );
-        next.delete(file.fileKey);
-        return { scopeKey: collapseScopeKey, fileKeys: next };
+        next.set(file.fileKey, false);
+        return { scopeKey: collapseScopeKey, overrides: next };
       });
+      setActiveNavigatedFileKey(file.fileKey);
       if (lazySource && index >= settledFileCount) {
         requestFile(index);
       }
@@ -608,7 +889,6 @@ export default function DiffPanel({
     [
       renderableFileEntries,
       collapseScopeKey,
-      defaultCollapsedDiffFileKeys,
       requestTreeReveal,
       lazySource,
       settledFileCount,
@@ -657,49 +937,295 @@ export default function DiffPanel({
     },
     [activeCwd, activeRepositoryRoot, openInPreferredEditor, routeThreadRef],
   );
-  const collapseDefaultsRef = useRef({ collapseScopeKey, defaultCollapsedDiffFileKeys });
+  const collapseDefaultsRef = useRef({
+    collapseScopeKey,
+    defaultCollapsedDiffFileKeys,
+    viewedDiffFileKeys,
+  });
   useLayoutEffect(() => {
-    collapseDefaultsRef.current = { collapseScopeKey, defaultCollapsedDiffFileKeys };
-  }, [collapseScopeKey, defaultCollapsedDiffFileKeys]);
+    collapseDefaultsRef.current = {
+      collapseScopeKey,
+      defaultCollapsedDiffFileKeys,
+      viewedDiffFileKeys,
+    };
+  }, [collapseScopeKey, defaultCollapsedDiffFileKeys, viewedDiffFileKeys]);
   const toggleDiffFileCollapsed = useCallback((fileKey: string) => {
     const { collapseScopeKey, defaultCollapsedDiffFileKeys } = collapseDefaultsRef.current;
     setCollapsedDiffFiles((current) => {
-      const next = new Set(
-        current.scopeKey === collapseScopeKey ? current.fileKeys : defaultCollapsedDiffFileKeys,
-      );
-      if (next.has(fileKey)) {
-        next.delete(fileKey);
-      } else {
-        next.add(fileKey);
-      }
-      return { scopeKey: collapseScopeKey, fileKeys: next };
+      const baseOverrides =
+        current.scopeKey === collapseScopeKey ? current.overrides : EMPTY_COLLAPSED_OVERRIDES;
+      const isCurrentlyCollapsed =
+        baseOverrides.get(fileKey) ?? defaultCollapsedDiffFileKeys.has(fileKey);
+      const next = new Map(baseOverrides);
+      next.set(fileKey, !isCurrentlyCollapsed);
+      return { scopeKey: collapseScopeKey, overrides: next };
     });
   }, []);
   // Find can ask again before the unfolded file reaches the viewer, so this must never fold.
   const unfoldDiffFile = useCallback((fileKey: string) => {
     const { collapseScopeKey, defaultCollapsedDiffFileKeys } = collapseDefaultsRef.current;
     setCollapsedDiffFiles((current) => {
-      const fileKeys =
-        current.scopeKey === collapseScopeKey ? current.fileKeys : defaultCollapsedDiffFileKeys;
-      if (!fileKeys.has(fileKey)) return current;
-      const next = new Set(fileKeys);
-      next.delete(fileKey);
+      const baseOverrides =
+        current.scopeKey === collapseScopeKey ? current.overrides : EMPTY_COLLAPSED_OVERRIDES;
+      const isCurrentlyCollapsed =
+        baseOverrides.get(fileKey) ?? defaultCollapsedDiffFileKeys.has(fileKey);
+      if (!isCurrentlyCollapsed) return current;
+      const next = new Map(baseOverrides);
+      next.set(fileKey, false);
+      return { scopeKey: collapseScopeKey, overrides: next };
+    });
+  }, []);
+  const toggleDiffFileViewed = useCallback((fileKey: string) => {
+    const { collapseScopeKey, viewedDiffFileKeys } = collapseDefaultsRef.current;
+    const markingViewed = !viewedDiffFileKeys.has(fileKey);
+    setViewedDiffFiles((current) => {
+      const next = new Set(
+        current.scopeKey === collapseScopeKey ? current.fileKeys : EMPTY_VIEWED_DIFF_FILE_KEYS,
+      );
+      if (markingViewed) {
+        next.add(fileKey);
+      } else {
+        next.delete(fileKey);
+      }
       return { scopeKey: collapseScopeKey, fileKeys: next };
+    });
+    // Marking a file as viewed collapses it automatically; unmarking expands it.
+    setCollapsedDiffFiles((collapseCurrent) => {
+      const nextOverrides = new Map(
+        collapseCurrent.scopeKey === collapseScopeKey
+          ? collapseCurrent.overrides
+          : EMPTY_COLLAPSED_OVERRIDES,
+      );
+      nextOverrides.set(fileKey, markingViewed);
+      return { scopeKey: collapseScopeKey, overrides: nextOverrides };
     });
   }, []);
 
-  const toggleDiffFileCollapse = useCallback(() => {
-    setCodeViewRevision((current) => current + 1);
-    setCollapsedDiffFiles((current) => {
-      const currentKeys =
-        current.scopeKey === collapseScopeKey ? current.fileKeys : defaultCollapsedDiffFileKeys;
+  const navigateDiffFile = useCallback(
+    (direction: 1 | -1) => {
+      if (renderableFileEntries.length === 0) return;
+      const currentKey = activeNavigatedFileKey ?? selectedDiffFileKey;
+      const currentIndex = currentKey
+        ? renderableFileEntries.findIndex((entry) => entry.fileKey === currentKey)
+        : -1;
+      const nextIndex =
+        currentIndex === -1
+          ? direction > 0
+            ? 0
+            : renderableFileEntries.length - 1
+          : (currentIndex + direction + renderableFileEntries.length) %
+            renderableFileEntries.length;
+      const target = renderableFileEntries[nextIndex];
+      if (!target) return;
+      setActiveNavigatedHunkKey(null);
+      revealDiffFile(resolveFileDiffPath(target.fileDiff));
+    },
+    [activeNavigatedFileKey, renderableFileEntries, revealDiffFile, selectedDiffFileKey],
+  );
 
+  const navigateDiffHunk = useCallback(
+    (direction: 1 | -1) => {
+      if (diffHunkTargets.length === 0) return;
+      const currentIndex = activeNavigatedHunkKey
+        ? diffHunkTargets.findIndex((target) => target.hunkKey === activeNavigatedHunkKey)
+        : -1;
+      const nextIndex =
+        currentIndex === -1
+          ? direction > 0
+            ? 0
+            : diffHunkTargets.length - 1
+          : (currentIndex + direction + diffHunkTargets.length) % diffHunkTargets.length;
+      const target = diffHunkTargets[nextIndex];
+      if (!target) return;
+      setActiveNavigatedHunkKey(target.hunkKey);
+      setActiveNavigatedFileKey(target.fileKey);
+      unfoldDiffFile(target.fileKey);
+      if (lazySource && target.fileIndex >= settledFileCount) {
+        requestFile(target.fileIndex);
+      }
+      if (codeView?.getInstance()) {
+        codeView.scrollTo({
+          type: "line",
+          id: target.fileKey,
+          lineNumber: target.lineNumber,
+          side: target.side,
+          align: "start",
+        });
+      } else {
+        requestTreeReveal(target.fileKey);
+      }
+    },
+    [
+      activeNavigatedHunkKey,
+      codeView,
+      diffHunkTargets,
+      lazySource,
+      requestFile,
+      requestTreeReveal,
+      settledFileCount,
+      unfoldDiffFile,
+    ],
+  );
+
+  const handleDiffPanelKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditableFocused(event.target)) return;
+      if (event.key === "]" || event.key === "[") {
+        navChordRef.current = { key: event.key, at: Date.now() };
+        return;
+      }
+      const pendingChord = navChordRef.current;
+      const keyLower = event.key.toLowerCase();
+      if (
+        pendingChord !== null &&
+        Date.now() - pendingChord.at <= DIFF_NAVIGATION_CHORD_TIMEOUT_MS
+      ) {
+        if (keyLower === "f") {
+          navChordRef.current = null;
+          event.preventDefault();
+          navigateDiffFile(pendingChord.key === "]" ? 1 : -1);
+          return;
+        }
+        if (keyLower === "c") {
+          navChordRef.current = null;
+          event.preventDefault();
+          navigateDiffHunk(pendingChord.key === "]" ? 1 : -1);
+          return;
+        }
+      }
+      navChordRef.current = null;
+    },
+    [navigateDiffFile, navigateDiffHunk],
+  );
+
+  const toggleDiffFileCollapse = useCallback(() => {
+    setCollapsedDiffFiles((current) => {
+      const baseOverrides =
+        current.scopeKey === collapseScopeKey ? current.overrides : EMPTY_COLLAPSED_OVERRIDES;
+      const effectiveKeys = resolveEffectiveCollapsedDiffFileKeys(
+        diffFileKeys,
+        defaultCollapsedDiffFileKeys,
+        baseOverrides,
+      );
+      const nextCollapsedKeys = toggleAllDiffFiles(diffFileKeys, effectiveKeys);
+      const nextOverrides = new Map<string, boolean>();
+      for (const key of diffFileKeys) {
+        nextOverrides.set(key, nextCollapsedKeys.has(key));
+      }
       return {
         scopeKey: collapseScopeKey,
-        fileKeys: toggleAllDiffFiles(diffFileKeys, currentKeys),
+        overrides: nextOverrides,
       };
     });
   }, [collapseScopeKey, defaultCollapsedDiffFileKeys, diffFileKeys]);
+
+  useEffect(() => {
+    const onToggleCollapseAll = () => {
+      toggleDiffFileCollapse();
+    };
+    window.addEventListener(DIFF_TOGGLE_COLLAPSE_ALL_EVENT, onToggleCollapseAll);
+    return () => window.removeEventListener(DIFF_TOGGLE_COLLAPSE_ALL_EVENT, onToggleCollapseAll);
+  }, [toggleDiffFileCollapse]);
+
+  const annotatableCodeViewOptions = useMemo(
+    () => ({
+      diffStyle: (diffLayout === "split" ? "split" : "unified") as "split" | "unified",
+      lineDiffType: "word" as const,
+      overflow: (wordWrap ? "wrap" : "scroll") as "wrap" | "scroll",
+      theme: resolveDiffThemeName(resolvedTheme),
+      preferredHighlighter: PREFERRED_HIGHLIGHTER,
+      themeType: resolvedTheme as DiffThemeType,
+      stickyHeaders: true,
+      ...(currentLoadDiffFiles ? { loadDiffFiles } : {}),
+    }),
+    [currentLoadDiffFiles, diffLayout, loadDiffFiles, resolvedTheme, wordWrap],
+  );
+
+  const activeNavigatedFileIndex = useMemo(() => {
+    const activeKey = activeNavigatedFileKey ?? selectedDiffFileKey;
+    if (!activeKey) return -1;
+    return renderableFileEntries.findIndex((entry) => entry.fileKey === activeKey);
+  }, [activeNavigatedFileKey, renderableFileEntries, selectedDiffFileKey]);
+
+  const syncedTreeSelectedPath = useMemo(() => {
+    if (activeNavigatedFileIndex >= 0) {
+      const entry = renderableFileEntries[activeNavigatedFileIndex];
+      if (entry) return resolveFileDiffPath(entry.fileDiff);
+    }
+    return selectedFilePath;
+  }, [activeNavigatedFileIndex, renderableFileEntries, selectedFilePath]);
+
+  const renderHeaderFilenameSuffix = useCallback(
+    (fileDiff: FileDiffMetadata) => {
+      const path = resolveFileDiffPath(fileDiff);
+      const fileKey = getCachedFileEntry(fileDiff).fileKey;
+      const state = fileStates.get(path);
+      const autoCollapse = autoCollapseByFileKey.get(fileKey);
+      return (
+        <DiffFileHeaderSuffix
+          fileDiff={fileDiff}
+          filePath={path}
+          fileKey={fileKey}
+          collapsed={collapsedDiffFileKeys.has(fileKey)}
+          viewed={viewedDiffFileKeys.has(fileKey)}
+          autoCollapseReason={autoCollapse?.reason ?? null}
+          changedLines={autoCollapse?.changedLines ?? 0}
+          hasStat={fileStats.has(path)}
+          error={state?.error ?? false}
+          truncated={state?.truncated ?? false}
+          onExpand={unfoldDiffFile}
+          onToggleViewed={toggleDiffFileViewed}
+          onOpenInEditor={openDiffFile}
+          onRetry={retry}
+        />
+      );
+    },
+    [
+      autoCollapseByFileKey,
+      collapsedDiffFileKeys,
+      fileStates,
+      fileStats,
+      openDiffFile,
+      retry,
+      toggleDiffFileViewed,
+      unfoldDiffFile,
+      viewedDiffFileKeys,
+    ],
+  );
+
+  const renderHeaderPrefix = useCallback(
+    (fileDiff: FileDiffMetadata, fileKey: string) => {
+      const unavailable = fileDiff.cacheKey?.endsWith(":pending") === true;
+      return (
+        <DiffFileCollapseToggle
+          filePath={resolveFileDiffPath(fileDiff)}
+          fileKey={fileKey}
+          collapsed={unavailable || collapsedDiffFileKeys.has(fileKey)}
+          unavailable={unavailable}
+          iconClassName={getDiffCollapseIconClassName(fileDiff)}
+          onToggle={toggleDiffFileCollapsed}
+        />
+      );
+    },
+    [collapsedDiffFileKeys, toggleDiffFileCollapsed],
+  );
+
+  const renderLazyHeaderMetadata = useCallback(
+    (fileDiff: FileDiffMetadata) => {
+      const stat = fileStats.get(resolveFileDiffPath(fileDiff));
+      return stat ? <DiffStatLabel additions={stat.additions} deletions={stat.deletions} /> : null;
+    },
+    [fileStats],
+  );
+
+  const retrySelectedPatch = useCallback(() => {
+    if (selectedTurn) {
+      setCheckpointRetryNonce((value) => value + 1);
+    } else {
+      refreshDiffFromUserAction();
+    }
+  }, [refreshDiffFromUserAction, selectedTurn]);
 
   const selectTurn = (runId: RunId) => {
     if (!routeThreadRef) return;
@@ -736,7 +1262,7 @@ export default function DiffPanel({
 
   const headerRow = (
     <>
-      <div className="flex min-w-0 flex-1 items-center gap-3 [-webkit-app-region:no-drag]">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 [-webkit-app-region:no-drag]">
         <DropdownMenu>
           <DropdownMenuTrigger
             render={<Button size="xs" variant="secondary" />}
@@ -776,7 +1302,7 @@ export default function DiffPanel({
                         <span className="flex items-center gap-2">
                           <span>Turn {turnCount}</span>
                           <span className="ml-auto text-xs tabular-nums text-muted-foreground">
-                            {formatShortTimestamp(summary.completedAt, settings.timestampFormat)}
+                            {formatShortTimestamp(summary.completedAt, timestampFormat)}
                           </span>
                         </span>
                       </DropdownMenuRadioItem>
@@ -903,7 +1429,7 @@ export default function DiffPanel({
           </div>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+      <div className="flex max-w-full flex-wrap items-center gap-1 [-webkit-app-region:no-drag]">
         {codeViewFiles.length > 0 || (!selectedTurn && selectedGitSource?.files?.length) ? (
           <DiffStatLabel
             additions={diffLineStat.additions}
@@ -931,6 +1457,93 @@ export default function DiffPanel({
               {isRefreshingDiff ? "Refreshing diff…" : "Refresh diff"}
             </TooltipPopup>
           </Tooltip>
+        )}
+        {diffFileKeys.length > 0 && (
+          <span
+            data-diff-viewed-progress=""
+            className="mr-1 text-2xs tabular-nums text-muted-foreground"
+            aria-label={`${viewedFileCount} of ${diffFileKeys.length} files viewed`}
+          >
+            {`${viewedFileCount}/${diffFileKeys.length} viewed`}
+          </span>
+        )}
+        {diffHunkTargets.length > 0 && (
+          <>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="Previous hunk ([c)"
+                    onClick={() => navigateDiffHunk(-1)}
+                  />
+                }
+              >
+                <ArrowUpIcon className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipPopup side="top">Previous hunk ([c)</TooltipPopup>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="Next hunk (]c)"
+                    onClick={() => navigateDiffHunk(1)}
+                  />
+                }
+              >
+                <ArrowDownIcon className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipPopup side="top">Next hunk (]c)</TooltipPopup>
+            </Tooltip>
+          </>
+        )}
+        {diffFileKeys.length > 1 && (
+          <>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="Previous file ([f)"
+                    onClick={() => navigateDiffFile(-1)}
+                  />
+                }
+              >
+                <ChevronUpIcon className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipPopup side="top">Previous file ([f)</TooltipPopup>
+            </Tooltip>
+            <span
+              data-diff-file-position=""
+              className="px-0.5 text-2xs tabular-nums text-muted-foreground"
+            >
+              {`${activeNavigatedFileIndex >= 0 ? activeNavigatedFileIndex + 1 : 0}/${diffFileKeys.length}`}
+            </span>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="Next file (]f)"
+                    onClick={() => navigateDiffFile(1)}
+                  />
+                }
+              >
+                <ChevronDownIcon className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipPopup side="top">Next file (]f)</TooltipPopup>
+            </Tooltip>
+          </>
         )}
         {diffFileKeys.length > 0 && (
           <Tooltip>
@@ -983,7 +1596,7 @@ export default function DiffPanel({
                 size="sm"
                 pressed={wordWrap}
                 onPressedChange={(pressed) => {
-                  setWordWrap(Boolean(pressed));
+                  void updateClientSettings({ wordWrap: Boolean(pressed) });
                 }}
               />
             }
@@ -1005,7 +1618,7 @@ export default function DiffPanel({
                 size="sm"
                 pressed={diffIgnoreWhitespace}
                 onPressedChange={(pressed) => {
-                  setDiffIgnoreWhitespace(Boolean(pressed));
+                  void updateClientSettings({ diffIgnoreWhitespace: Boolean(pressed) });
                 }}
               />
             }
@@ -1041,7 +1654,7 @@ export default function DiffPanel({
   );
 
   return (
-    <DiffPanelShell mode={mode} header={headerRow}>
+    <DiffPanelShell mode={mode} header={headerRow} onKeyDown={handleDiffPanelKeyDown}>
       {!activeThread ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           Select a thread to inspect turn diffs.
@@ -1064,16 +1677,26 @@ export default function DiffPanel({
         )
       ) : (
         <>
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+          <div
+            data-diff-panel-body=""
+            tabIndex={-1}
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background focus:outline-none"
+          >
             {isSelectedPatchTruncated && !lazySource && (
               <p className="shrink-0 border-b border-border/70 bg-muted/40 px-3 py-1.5 text-2xs text-muted-foreground">
                 This preview exceeds the size limit. Changes shown are incomplete.
                 {selectedGitSource?.files ? " Totals include all changes." : ""}
               </p>
             )}
-            {selectedPatchError && !renderablePatch && (
-              <div className="px-3">
-                <p className="mb-2 text-2xs text-error/80">{selectedPatchError}</p>
+            {selectedPatchError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 border-b border-border/70 bg-destructive/5 px-3 py-2 text-2xs text-error"
+              >
+                <p className="min-w-0 flex-1">{selectedPatchError}</p>
+                <Button type="button" size="xs" variant="outline" onClick={retrySelectedPatch}>
+                  Retry
+                </Button>
               </div>
             )}
             {!renderablePatch && !lazySource ? (
@@ -1087,7 +1710,7 @@ export default function DiffPanel({
                         : "Loading changes..."
                   }
                 />
-              ) : (
+              ) : selectedPatchError ? null : (
                 <div className="flex h-full items-center justify-center px-3 py-2 text-xs text-muted-foreground/70">
                   <p>
                     {hasNoNetChanges
@@ -1163,58 +1786,17 @@ export default function DiffPanel({
                     sectionId={reviewSectionId}
                     sectionTitle={reviewSectionTitle}
                     composerDraftTarget={composerDraftTarget}
-                    renderHeaderFilenameSuffix={(fileDiff) => {
-                      const path = resolveFileDiffPath(fileDiff);
-                      const state = fileStates.get(path);
-                      return (
-                        <DiffFileHeaderSuffix
-                          filePath={path}
-                          hasStat={fileStats.has(path)}
-                          error={state?.error ?? false}
-                          truncated={state?.truncated ?? false}
-                          onRetry={retry}
-                        />
-                      );
-                    }}
+                    renderHeaderFilenameSuffix={renderHeaderFilenameSuffix}
                     {...(lazySource
                       ? {
                           unsafeCSSExtra:
                             "[data-additions-count], [data-deletions-count] { display: none; }",
-                          renderHeaderMetadata: (fileDiff: FileDiffMetadata) => {
-                            const stat = fileStats.get(resolveFileDiffPath(fileDiff));
-                            return stat ? (
-                              <DiffStatLabel
-                                additions={stat.additions}
-                                deletions={stat.deletions}
-                              />
-                            ) : null;
-                          },
+                          renderHeaderMetadata: renderLazyHeaderMetadata,
                         }
                       : {})}
                     onRevealSearchMatch={unfoldDiffFile}
-                    renderHeaderPrefix={(fileDiff, fileKey) => {
-                      const unavailable = fileDiff.cacheKey?.endsWith(":pending") === true;
-                      return (
-                        <DiffFileCollapseToggle
-                          filePath={resolveFileDiffPath(fileDiff)}
-                          fileKey={fileKey}
-                          collapsed={unavailable || collapsedDiffFileKeys.has(fileKey)}
-                          unavailable={unavailable}
-                          iconClassName={getDiffCollapseIconClassName(fileDiff)}
-                          onToggle={toggleDiffFileCollapsed}
-                        />
-                      );
-                    }}
-                    options={{
-                      diffStyle: diffLayout === "split" ? "split" : "unified",
-                      lineDiffType: "none",
-                      overflow: wordWrap ? "wrap" : "scroll",
-                      theme: resolveDiffThemeName(resolvedTheme),
-                      preferredHighlighter: PREFERRED_HIGHLIGHTER,
-                      themeType: resolvedTheme as DiffThemeType,
-                      stickyHeaders: true,
-                      ...(currentLoadDiffFiles ? { loadDiffFiles } : {}),
-                    }}
+                    renderHeaderPrefix={renderHeaderPrefix}
+                    options={annotatableCodeViewOptions}
                   />
                 </div>
                 {fileTreeOpen ? (
@@ -1222,7 +1804,7 @@ export default function DiffPanel({
                     <DiffFileTree
                       ariaLabel={`${reviewSectionTitle} files`}
                       entries={fileTreeEntries}
-                      selectedPath={selectedFilePath}
+                      selectedPath={syncedTreeSelectedPath}
                       revealRequestId={selectedFileRevealRequestId}
                       onSelectFile={revealDiffFile}
                     />

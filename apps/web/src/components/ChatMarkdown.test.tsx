@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
-import { EnvironmentId, type AuthEnvironmentScope } from "@t3tools/contracts";
+import { EnvironmentId, type AuthEnvironmentScope } from "@alstead/contracts";
 import { createRoot } from "react-dom/client";
 import { useThreadFindHighlights } from "./chat/threadFindHighlights";
-import { searchableMessageSegments } from "@t3tools/shared/threadFindText";
-import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
+import { searchableMessageSegments } from "@alstead/shared/threadFindText";
+import { countThreadSearchOccurrences } from "@alstead/shared/threadSearch";
 
 import { MarkdownFindContext } from "./chat/markdownFindContext";
 import { act, type ComponentProps, type ReactNode } from "react";
@@ -19,6 +19,9 @@ import { setMarkdownTaskChecked } from "./files/filePreviewMode";
 
 vi.mock("../hooks/useFileMetadata", () => ({ useFileMetadata: () => null }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
+vi.mock("./media/MediaActions", () => ({
+  MediaActions: ({ children }: { children?: ReactNode }) => <>{children}</>,
+}));
 vi.mock("./chat/MermaidDiagram", () => ({
   // Real Mermaid needs layout APIs jsdom lacks; a rendered diagram is an SVG.
   MermaidDiagram: () => <svg aria-label="Diagram" />,
@@ -51,7 +54,7 @@ vi.mock("../state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => vi.
 vi.mock("../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 vi.mock("../state/session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../state/session")>();
-  const { AuthStandardClientScopes } = await import("@t3tools/contracts");
+  const { AuthStandardClientScopes } = await import("@alstead/contracts");
   const grantedScopes = new Set<AuthEnvironmentScope>(AuthStandardClientScopes);
   const hasScope = (environmentId: EnvironmentId | null, scope: AuthEnvironmentScope) =>
     environmentId !== null && grantedScopes.has(scope);
@@ -63,6 +66,7 @@ vi.mock("../state/session", async (importOriginal) => {
   };
 });
 vi.mock("../state/entities", () => ({
+  readProjects: () => [],
   readThreadShell: () => null,
   useProjects: () => [],
   useServerConfigs: () => new Map(),
@@ -81,8 +85,11 @@ vi.mock("~/lib/openPullRequestLink", () => ({
   useOpenChangeRequestLink: () => vi.fn(),
 }));
 
+import * as SkillInlineText from "./chat/SkillInlineText";
+import * as IncrementalHighlighting from "../lib/incrementalHighlighting";
 import ChatMarkdown, {
   canUseMarkdownFileShellActions,
+  extractCompletedMarkdownPrefix,
   hasMarkdownFilePrimaryAction,
   shouldUseMarkdownFileBrowserPrimaryAction,
 } from "./ChatMarkdown";
@@ -176,7 +183,7 @@ describe("ChatMarkdown context references", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     let renderer: ReactTestRenderer | undefined;
     const text =
-      "See [Terminal output](t3-context://v1/terminal/term-1) and ![Error image](t3-context://v1/image/img-1).";
+      "See [Terminal output](alstead-context://v1/terminal/term-1) and ![Error image](alstead-context://v1/image/img-1).";
     try {
       await act(async () => {
         renderer = create(
@@ -221,7 +228,7 @@ describe("ChatMarkdown context references", () => {
         renderer = create(
           <ChatMarkdown
             cwd={undefined}
-            text="See [**Bold** `code`](t3-context://v1/terminal/term-1)."
+            text="See [**Bold** `code`](alstead-context://v1/terminal/term-1)."
             renderContextReference={({ kind, label }) => {
               seen.push(`${kind}: ${label}`);
               return <button>{label}</button>;
@@ -1108,16 +1115,16 @@ it("opens a disclosure only when find selects a match inside it", async () => {
     expect(openStates()).toEqual(["false", "false", "false"]);
     expect(container.textContent).toContain("nothing here");
     expect(
-      [...(highlights.get("t3-thread-find-active") ?? [])].map((range) => range.toString()),
+      [...(highlights.get("alstead-thread-find-active") ?? [])].map((range) => range.toString()),
     ).toEqual(["needle"]);
-    expect(highlights.get("t3-thread-find")?.size).toBe(0);
+    expect(highlights.get("alstead-thread-find")?.size).toBe(0);
 
     await act(() => root.render(<Probe activeOccurrence={1} />));
     await frame();
     await frame();
     // Stepping to the folded match opens its two ancestors, not the unrelated one.
     expect(openStates()).toEqual(["false", "true", "true"]);
-    expect(highlights.get("t3-thread-find-active")?.size).toBe(1);
+    expect(highlights.get("alstead-thread-find-active")?.size).toBe(1);
   } finally {
     await act(() => root.unmount());
     container.remove();
@@ -1172,7 +1179,7 @@ it("keeps Mermaid diagrams rendered until find selects a match in their source",
     // Only the diagram holding the selected match switches to source.
     expect(diagrams()).toBe(1);
     expect(
-      [...(highlights.get("t3-thread-find-active") ?? [])].map((range) => range.toString()),
+      [...(highlights.get("alstead-thread-find-active") ?? [])].map((range) => range.toString()),
     ).toEqual(["Alpha"]);
   } finally {
     await act(() => root.unmount());
@@ -1346,4 +1353,201 @@ describe("ChatMarkdown in-page links", () => {
       }
     },
   );
+});
+
+describe("ChatMarkdown streaming isolation", () => {
+  it("extractCompletedMarkdownPrefix returns only text before the last blank-line boundary", () => {
+    expect(extractCompletedMarkdownPrefix("Streaming first paragraph")).toBe("");
+    expect(extractCompletedMarkdownPrefix("First para\nStill first")).toBe("");
+    expect(extractCompletedMarkdownPrefix("First para\n\nSecond token")).toBe("First para");
+    expect(extractCompletedMarkdownPrefix("First\n\nSecond\n\nThird streaming")).toBe(
+      "First\n\nSecond",
+    );
+  });
+
+  it("preserves completed code blocks, links, inline code, and images across streaming tokens without losing state", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onRunShellCommand = vi.fn();
+
+    const completedPrefix = [
+      "See [Docs](https://example.com/docs) and `inlineValue`.",
+      "```bash\necho hello\n```",
+      "![Chart](https://example.com/chart.png)",
+      "",
+    ].join("\n\n");
+
+    try {
+      await act(async () => {
+        root.render(
+          <ChatMarkdown
+            cwd="/tmp/project"
+            isStreaming
+            onRunShellCommand={onRunShellCommand}
+            text={completedPrefix + "Streaming token 1"}
+          />,
+        );
+      });
+
+      const initialCodeBlock = container.querySelector(".chat-markdown-codeblock");
+      const initialAnchor = container.querySelector('a[href="https://example.com/docs"]');
+      const initialInlineCode = container.querySelector("p code");
+      const initialImage = container.querySelector('img[src="https://example.com/chart.png"]');
+      expect(initialCodeBlock).not.toBeNull();
+      expect(initialAnchor).not.toBeNull();
+      expect(initialInlineCode).not.toBeNull();
+      expect(initialImage).not.toBeNull();
+      // Run button stays hidden while streaming.
+      expect(container.querySelector('button[aria-label="Run in terminal"]')).toBeNull();
+
+      // Toggle wrap on the completed code block to verify its state survives streaming tokens.
+      const wrapButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Disable line wrap"], button[aria-label="Wrap lines"]',
+      );
+      expect(wrapButton).not.toBeNull();
+      const initialWrapState = initialCodeBlock?.getAttribute("data-wrap");
+      await act(async () => {
+        wrapButton!.click();
+      });
+      const toggledWrapState = initialCodeBlock?.getAttribute("data-wrap");
+      expect(toggledWrapState).not.toBe(initialWrapState);
+
+      // Stream additional tokens into the trailing paragraph.
+      for (const suffix of [
+        "Streaming token 1 token 2",
+        "Streaming token 1 token 2 token 3",
+        "Streaming token 1 token 2 token 3 final words",
+      ]) {
+        await act(async () => {
+          root.render(
+            <ChatMarkdown
+              cwd="/tmp/project"
+              isStreaming
+              onRunShellCommand={onRunShellCommand}
+              text={completedPrefix + suffix}
+            />,
+          );
+        });
+      }
+
+      // Completed block DOM nodes and local UI state must remain intact across tokens.
+      expect(container.querySelector(".chat-markdown-codeblock")).toBe(initialCodeBlock);
+      expect(container.querySelector('a[href="https://example.com/docs"]')).toBe(initialAnchor);
+      expect(container.querySelector("p code")).toBe(initialInlineCode);
+      expect(container.querySelector('img[src="https://example.com/chart.png"]')).toBe(
+        initialImage,
+      );
+      expect(initialCodeBlock?.getAttribute("data-wrap")).toBe(toggledWrapState);
+
+      // Once streaming completes, shell run action becomes available.
+      await act(async () => {
+        root.render(
+          <ChatMarkdown
+            cwd="/tmp/project"
+            isStreaming={false}
+            onRunShellCommand={onRunShellCommand}
+            text={completedPrefix + "Streaming token 1 token 2 token 3 final words"}
+          />,
+        );
+      });
+      const runButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Run in terminal"]',
+      );
+      expect(runButton).not.toBeNull();
+      await act(async () => {
+        runButton!.click();
+      });
+      expect(onRunShellCommand).toHaveBeenCalledWith("echo hello");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("extractCompletedMarkdownPrefix handles CRLF, whitespace blank lines, and never splits inside unclosed code fences", () => {
+    expect(extractCompletedMarkdownPrefix("Para 1\r\n\r\nPara 2")).toBe("Para 1");
+    expect(extractCompletedMarkdownPrefix("Para 1\n   \t \nPara 2")).toBe("Para 1");
+    expect(extractCompletedMarkdownPrefix("```ts\nline 1\n\nline 2")).toBe("");
+    expect(extractCompletedMarkdownPrefix("Intro\n\n```ts\nline 1\n\nstill open")).toBe("Intro");
+    expect(extractCompletedMarkdownPrefix("Intro\n\n```ts\nline 1\n```\n\nTrailing")).toBe(
+      "Intro\n\n```ts\nline 1\n```",
+    );
+    expect(extractCompletedMarkdownPrefix("~~~md\ninside tilde\n\nstill open")).toBe("");
+  });
+
+  it("skips re-rendering completed prose paragraphs (with non-string children) and code blocks (0 re-renders) across streaming tokens", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const skillSpy = vi.spyOn(SkillInlineText, "renderSkillInlineMarkdownChildren");
+    const highlightSpy = vi.spyOn(IncrementalHighlighting, "createIncrementalHighlightedDocument");
+
+    const completedPrefix = [
+      "First completed paragraph with [**Bold Link**](https://example.com/bold) and `plainCode`.",
+      "",
+      "```ts",
+      "export const stable = 123;",
+      "```",
+      "",
+    ].join("\n");
+
+    const flattenText = (node: unknown): string => {
+      if (typeof node === "string" || typeof node === "number") return String(node);
+      if (Array.isArray(node)) return node.map(flattenText).join("");
+      if (node && typeof node === "object" && "props" in node) {
+        return flattenText((node as { props?: { children?: unknown } }).props?.children);
+      }
+      return "";
+    };
+
+    try {
+      await act(async () => {
+        root.render(
+          <ChatMarkdown cwd="/tmp/project" isStreaming text={completedPrefix + "Tail start"} />,
+        );
+      });
+
+      const completedParagraphRenderedInitially = skillSpy.mock.calls.some(([children]) =>
+        flattenText(children).includes("First completed paragraph"),
+      );
+      expect(completedParagraphRenderedInitially).toBe(true);
+
+      // Reset render counters after the initial completed prefix has mounted.
+      skillSpy.mockClear();
+      highlightSpy.mockClear();
+
+      for (const suffix of [
+        "Tail start token1",
+        "Tail start token1 token2",
+        "Tail start token1 token2 token3",
+        "Tail start token1 token2 token3 token4",
+      ]) {
+        await act(async () => {
+          root.render(
+            <ChatMarkdown cwd="/tmp/project" isStreaming text={completedPrefix + suffix} />,
+          );
+        });
+      }
+
+      // Only the streaming tail paragraph should have re-rendered; the completed paragraph
+      // (even with non-string <a><strong> children) must have 0 re-renders.
+      const completedParagraphRerenders = skillSpy.mock.calls.filter(([children]) =>
+        flattenText(children).includes("First completed paragraph"),
+      );
+      expect(completedParagraphRerenders).toHaveLength(0);
+      expect(skillSpy.mock.calls.length).toBeGreaterThan(0);
+
+      // Completed fenced code block must also have 0 re-highlights/re-renders.
+      expect(highlightSpy).not.toHaveBeenCalled();
+    } finally {
+      skillSpy.mockRestore();
+      highlightSpy.mockRestore();
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 });

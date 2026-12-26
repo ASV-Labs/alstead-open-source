@@ -14,8 +14,12 @@ export const SHOWCASE_TERMINAL_ID = "term-1";
 export const SHOWCASE_SCENES = [
   "threads",
   "thread",
+  "board",
   "terminal",
   "review",
+  "local-compute",
+  "preview",
+  "voice",
   "environments",
   "agent-activity",
 ] as const;
@@ -297,6 +301,35 @@ async function initializeRepository(input: {
   await runGit(input.workspaceRoot, ["commit", "-m", input.commitMessage]);
 }
 
+const SHOWCASE_PREVIEW_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Alstead Remote Preview</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0c0e14; color: #f8fafc; padding: 20px; }
+    .card { border: 1px solid #262b38; background: #141824; border-radius: 16px; padding: 16px; margin-bottom: 12px; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: #102a1d; color: #34d399; font-size: 12px; font-weight: 600; }
+    h1 { font-size: 20px; margin: 10px 0 6px; }
+    p { color: #94a3b8; font-size: 14px; line-height: 1.45; margin: 0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">● LIVE PREVIEW · 612 TESTS PASS</span>
+    <h1>Remote Command Center</h1>
+    <p>Moonbase Terminal, Suspense Station, and Kernel Cabin synced over WireGuard + Relay.</p>
+  </div>
+  <div class="card">
+    <h1>Local Compute Telemetry</h1>
+    <p>qwen3.5-9b-quick:q4km · 4.8 GB VRAM · 42.6 tok/s · JEV Auto-Router Active</p>
+  </div>
+</body>
+</html>
+`;
+
 async function seedT3CodeWorkspace(workspaceRoot: string): Promise<void> {
   await NodeFSP.mkdir(NodePath.join(workspaceRoot, "apps/mobile/src/features/home"), {
     recursive: true,
@@ -306,6 +339,7 @@ async function seedT3CodeWorkspace(workspaceRoot: string): Promise<void> {
     `${JSON.stringify({ name: "alstead-workshop", private: true, scripts: { test: "vp test" } }, null, 2)}\n`,
   );
   await NodeFSP.writeFile(NodePath.join(workspaceRoot, "favicon.svg"), PROJECT_FAVICONS.alstead);
+  await NodeFSP.writeFile(NodePath.join(workspaceRoot, "preview.html"), SHOWCASE_PREVIEW_HTML);
   await NodeFSP.writeFile(
     NodePath.join(workspaceRoot, "apps/mobile/src/features/home/environmentPresence.ts"),
     BASE_ENVIRONMENT_PRESENCE,
@@ -621,6 +655,136 @@ function seedDatabase(
           "INSERT INTO projection_state (projector, last_applied_sequence, updated_at) VALUES (?, ?, ?)",
         )
         .run(projector, index + 1, minutesBefore(now, 1));
+    }
+
+    const boardTables = database
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('agent_board_agents', 'agent_board_cards')",
+      )
+      .all() as Array<{ name: string }>;
+    if (
+      boardTables.length === 2 &&
+      projects.some((project) => project.id === SHOWCASE_PROJECT_ID)
+    ) {
+      database.exec("DELETE FROM agent_board_cards");
+      database.exec("DELETE FROM agent_board_agents");
+      const createdAt = minutesBefore(now, 180);
+      const updatedAt = minutesBefore(now, 4);
+      const insertAgent = database.prepare(
+        "INSERT INTO agent_board_agents (agent_id, data_json, created_at, updated_at) VALUES (?, ?, ?, ?)",
+      );
+      insertAgent.run(
+        "agent-architect",
+        JSON.stringify({
+          id: "agent-architect",
+          name: "Architect",
+          job: "Foldable UI & Navigation",
+          instructions: "Verify hinge geometry and split-view ergonomics.",
+          face: { shape: "blob", color: "#3b82f6" },
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          defaultPermissionMode: "approval-required",
+          projectIds: [SHOWCASE_PROJECT_ID],
+          autoPickup: true,
+          paused: false,
+          retired: false,
+          templateKey: "architect",
+          createdAt,
+          updatedAt,
+        }),
+        createdAt,
+        updatedAt,
+      );
+      insertAgent.run(
+        "agent-reviewer",
+        JSON.stringify({
+          id: "agent-reviewer",
+          name: "Reviewer",
+          job: "PR & Diff Auditor",
+          instructions: "Run unit suites and verify zero regressions.",
+          face: { shape: "peak", color: "#10b981" },
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          defaultPermissionMode: "approval-required",
+          projectIds: [SHOWCASE_PROJECT_ID],
+          autoPickup: false,
+          paused: false,
+          retired: false,
+          templateKey: "reviewer",
+          createdAt,
+          updatedAt,
+        }),
+        createdAt,
+        updatedAt,
+      );
+
+      const insertCard = database.prepare(
+        "INSERT INTO agent_board_cards (card_id, project_id, agent_id, status, data_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      );
+      insertCard.run(
+        "card-duo-postures",
+        SHOWCASE_PROJECT_ID,
+        "agent-architect",
+        "doing",
+        JSON.stringify({
+          id: "card-duo-postures",
+          projectId: SHOWCASE_PROJECT_ID,
+          title: "Verify iPhone Duo 5 postures",
+          doneWhen: "All 8 screens pass Folded, Flat, Book, and Tabletop checks.",
+          notes: "Checked hinge division and TabletopSplitLayout clearance.",
+          agentId: "agent-architect",
+          status: "doing",
+          waitingOn: null,
+          permissionMode: "approval-required",
+          startApproved: true,
+          parentCardId: null,
+          chainDepth: 0,
+          sentBackCount: 0,
+          blockedCount: 0,
+          threadId: SHOWCASE_THREAD_ID,
+          lastRunStatus: null,
+          filedBy: { type: "user" },
+          createdAt,
+          updatedAt,
+          startedAt: minutesBefore(now, 15),
+          completedAt: null,
+        }),
+        createdAt,
+        updatedAt,
+      );
+      insertCard.run(
+        "card-approval-gate",
+        SHOWCASE_PROJECT_ID,
+        "agent-reviewer",
+        "waiting",
+        JSON.stringify({
+          id: "card-approval-gate",
+          projectId: SHOWCASE_PROJECT_ID,
+          title: "Approve release candidate gate",
+          doneWhen: "612 tests green across mobile, desktop, and server.",
+          notes: "Ready for sign-off.",
+          agentId: "agent-reviewer",
+          status: "waiting",
+          waitingOn: {
+            type: "you",
+            reason: "review",
+            message: "Approval required before merge",
+          },
+          permissionMode: "approval-required",
+          startApproved: true,
+          parentCardId: null,
+          chainDepth: 0,
+          sentBackCount: 0,
+          blockedCount: 0,
+          threadId: "pocket-command-center",
+          lastRunStatus: "completed",
+          filedBy: { type: "agent", agentId: "agent-reviewer" },
+          createdAt,
+          updatedAt,
+          startedAt: minutesBefore(now, 30),
+          completedAt: null,
+        }),
+        createdAt,
+        updatedAt,
+      );
     }
     database.exec("COMMIT");
   } catch (error) {

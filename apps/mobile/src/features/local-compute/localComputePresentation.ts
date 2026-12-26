@@ -7,14 +7,14 @@ import {
   type ProviderOptionSelection,
   type RoutingReceipt,
   type TaskRoutingPolicy,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   buildEmptyLocalComputeTelemetrySnapshot,
   findReasoningEffortDescriptor,
   inferEffortPresetFromProviderEffort,
   TASK_LANE_LABELS,
   type EffortPreset,
-} from "@t3tools/client-runtime/task-routing";
+} from "@alstead/client-runtime/task-routing";
 
 const GIB = 1024 ** 3;
 

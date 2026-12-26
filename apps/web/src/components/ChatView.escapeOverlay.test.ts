@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@alstead/shared/keybindings";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { resolveChatShortcutCommand } from "../keybindings";

@@ -13,8 +13,8 @@ import {
   type PullRequestDetail,
   type PullRequestStack,
   type PullRequestRef,
-} from "@t3tools/contracts";
-import type { ReviewGuideGenerationInput } from "@t3tools/provider-core/server/textGeneration";
+} from "@alstead/contracts";
+import type { ReviewGuideGenerationInput } from "@alstead/provider-core/server/textGeneration";
 
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -501,6 +501,29 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
         );
         const result = yield* Effect.flip(service.generate(reference));
         assert.include(result.message, "in another repository");
+      }),
+    ),
+  );
+
+  it.effect("rejects a pull request whose headSha is not a valid hex commit SHA", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const repositories = yield* makeRepositories;
+        const stored = yield* Deferred.make<void>();
+        const context = yield* Layer.build(
+          makeLayer({
+            ...repositories,
+            headSha: "--upload-pack=/bin/echo",
+            stored,
+            generate: () => Effect.die("a guide must not run for an invalid headSha"),
+          }),
+        );
+        const service = Context.get(
+          context,
+          PullRequestReviewGuideService.PullRequestReviewGuideService,
+        );
+        const result = yield* Effect.flip(service.generate(reference));
+        assert.include(result.message, "valid commit SHA");
       }),
     ),
   );

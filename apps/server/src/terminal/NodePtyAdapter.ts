@@ -7,9 +7,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 
-import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
+import * as PtyAdapter from "@alstead/shared/PtyAdapter";
 
 export class NodePtyModuleLoadError extends Schema.TaggedError<NodePtyModuleLoadError>()(
   "NodePtyModuleLoadError",
@@ -170,6 +170,22 @@ const killStartingWindowsPty = (process: import("node-pty").IPty) =>
     ),
   );
 
+const MIN_PTY_DIMENSION = 1;
+const MAX_PTY_COLS = 1_000;
+const MAX_PTY_ROWS = 500;
+const DEFAULT_PTY_COLS = 80;
+const DEFAULT_PTY_ROWS = 24;
+
+export function clampPtyCols(cols: number): number {
+  if (!Number.isFinite(cols)) return DEFAULT_PTY_COLS;
+  return Math.max(MIN_PTY_DIMENSION, Math.min(MAX_PTY_COLS, Math.round(cols)));
+}
+
+export function clampPtyRows(rows: number): number {
+  if (!Number.isFinite(rows)) return DEFAULT_PTY_ROWS;
+  return Math.max(MIN_PTY_DIMENSION, Math.min(MAX_PTY_ROWS, Math.round(rows)));
+}
+
 class NodePtyProcess implements PtyAdapter.PtyProcess {
   private readonly process: import("node-pty").IPty;
   private readonly platform: NodeJS.Platform;
@@ -199,12 +215,39 @@ class NodePtyProcess implements PtyAdapter.PtyProcess {
   }
 
   resize(cols: number, rows: number): void {
-    this.process.resize(cols, rows);
+    this.process.resize(clampPtyCols(cols), clampPtyRows(rows));
   }
 
   kill(signal?: string): void {
-    // node-pty terminates the Windows process tree without a POSIX signal.
-    this.process.kill(this.platform === "win32" ? undefined : signal);
+    if (this.platform === "win32") {
+      // node-pty terminates the Windows process tree without a POSIX signal.
+      this.process.kill(undefined);
+      return;
+    }
+    const pid = this.process.pid;
+    const hasRealPid = Number.isSafeInteger(pid) && pid > 1;
+    if (this.exitEvent !== undefined) {
+      // Leader already exited: only signal the POSIX group if live orphan
+      // descendants remain in PGID `pid` (POSIX forbids reuse while non-empty).
+      if (!hasRealPid) return;
+      try {
+        process.kill(-pid, 0);
+        process.kill(-pid, (signal ?? "SIGTERM") as NodeJS.Signals);
+      } catch {
+        // Group drained (ESRCH) or inaccessible; never fall back to leader PID.
+      }
+      return;
+    }
+    if (signal !== undefined && hasRealPid) {
+      try {
+        // node-pty calls setsid(), so PGID === leader PID on POSIX.
+        process.kill(-pid, signal as NodeJS.Signals);
+        return;
+      } catch {
+        // Fall through to node-pty's direct kill (e.g. non-group/mocked PIDs).
+      }
+    }
+    this.process.kill(signal);
   }
 
   onData(callback: (data: string) => void): () => void {
@@ -272,8 +315,8 @@ export const make = Effect.fn("NodePtyAdapter.make")(function* () {
         try: () => {
           const nativeProcess = nodePty.spawn(input.shell, input.args ?? [], {
             cwd: input.cwd,
-            cols: input.cols,
-            rows: input.rows,
+            cols: clampPtyCols(input.cols),
+            rows: clampPtyRows(input.rows),
             env,
             name: "xterm-256color",
           });

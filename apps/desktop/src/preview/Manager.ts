@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+
 /**
  * Desktop side of the in-app browser preview.
  *
@@ -9,7 +13,7 @@ import {
   DesktopPreviewAnnotationVoiceEventSchema,
   DesktopPreviewRecordingInputSchema,
   DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import type {
   DesktopPreviewAnnotationTheme,
   DesktopPreviewAnnotationVoiceConfig,
@@ -27,10 +31,10 @@ import type {
   DesktopPreviewScreenshotArtifact,
   DesktopPreviewTabDefaults,
   PreviewForwardedShortcut,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { matchesKeybindingShortcut } from "@t3tools/shared/keybindings";
-import { normalizePreviewUrl } from "@t3tools/shared/preview";
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { matchesKeybindingShortcut } from "@alstead/shared/keybindings";
+import { normalizePreviewUrl } from "@alstead/shared/preview";
 import {
   BrowserWindow,
   ClipboardItem,
@@ -176,14 +180,14 @@ const DEFAULT_ANNOTATION_THEME: DesktopPreviewAnnotationTheme = {
   fontMono: "ui-monospace, monospace",
 };
 
-const buildPreviewPictureInPictureDataUrl = (): string => {
+export const buildPreviewPictureInPictureDataUrl = (): string => {
   const html = `<!doctype html>
 <html>
   <head>
     <meta charset="utf-8">
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'"
     >
     <meta name="color-scheme" content="dark">
     <style>
@@ -194,12 +198,6 @@ const buildPreviewPictureInPictureDataUrl = (): string => {
   </head>
   <body>
     <img id="preview-frame" alt="Live browser preview">
-    <script>
-      const frame = document.getElementById("preview-frame");
-      window.previewPictureInPicture.onFrame((next) => {
-        frame.src = "data:image/jpeg;base64," + next.data;
-      });
-    </script>
   </body>
 </html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
@@ -224,11 +222,20 @@ export const fitPictureInPictureContentSize = (
   return [Math.round(width), Math.round(height)];
 };
 
-export const recordingFileExtension = (mimeType: string): string => {
-  const subtype = mimeType.split(";", 1)[0]?.trim().toLowerCase().split("/")[1] ?? "";
-  const extension = subtype.replace(/^x-/, "").replace(/[^a-z0-9]/g, "");
-  return extension || "video";
-};
+const ALLOWED_RECORDING_MIME_EXTENSIONS: ReadonlyMap<string, string> = new Map([
+  ["video/webm", "webm"],
+  ["video/mp4", "mp4"],
+  ["video/x-matroska", "matroska"],
+  ["video/ogg", "ogg"],
+  ["video/quicktime", "mov"],
+]);
+const MAX_RECORDING_BYTES = 512 * 1024 * 1024; // 512 MiB
+
+const normalizeRecordingMimeType = (mimeType: string): string =>
+  mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+
+export const recordingFileExtension = (mimeType: string): string =>
+  ALLOWED_RECORDING_MIME_EXTENSIONS.get(normalizeRecordingMimeType(mimeType)) ?? "video";
 
 const artifactSiteSlug = (rawUrl: string): string => {
   try {
@@ -479,13 +486,15 @@ const POPUP_WINDOW_OPTIONS = {
  *
  * `"new-tab"` hands a `target="_blank"` link (a tab disposition) to the web
  * app, which opens it as another preview tab so the page that held the link
- * stays put. Schemes a popup cannot be hardened for keep loading in place, and
- * so does a form POST with a body, which a new tab could only reopen as a GET.
+ * stays put. A form POST with a body stays on the in-place path, since a new
+ * tab could only reopen it as a GET.
  *
- * `"deny"` is for a blank window (`""` or `about:blank`). It cannot get a real
- * window (see `POPUP_PROTOCOLS`), and loading it into the preview tab would
- * replace the opener with an empty page. Denying makes `window.open()` return
- * `null`, which SDKs such as MSAL treat as a blocked popup and fall back from.
+ * `"deny"` blocks blank windows (`""` or `about:blank`) and any URL whose
+ * protocol is not `http:` or `https:`. Denying makes `window.open()` return
+ * `null` (which SDKs such as MSAL treat as a blocked popup and fall back from)
+ * and prevents privileged main-process `wc.loadURL` from loading disallowed
+ * schemes (`file:`, `chrome:`, `devtools:`, `alstead:`, `haven:`, `javascript:`,
+ * `data:`, etc.).
  */
 export const previewWindowOpenAction = (details: {
   readonly url: string;
@@ -493,7 +502,7 @@ export const previewWindowOpenAction = (details: {
   readonly postBody?: Electron.PostBody;
 }): "popup" | "new-tab" | "navigate" | "deny" => {
   if (details.url === "" || details.url === "about:blank") return "deny";
-  if (!isPopupUrl(details.url)) return "navigate";
+  if (!isPopupUrl(details.url)) return "deny";
   if (details.disposition === "new-window") return "popup";
   return !details.postBody &&
     (details.disposition === "foreground-tab" || details.disposition === "background-tab")
@@ -551,6 +560,64 @@ const isPreviewInputSignal = (value: unknown): value is PreviewInputSignal => {
     typeof value.code === "string"
   );
 };
+
+/**
+ * Resolves an artifact path strictly inside `artifactDirectory`, rejecting path
+ * traversal, NUL bytes, and any symlink along the path or pointing outside the
+ * canonical artifact directory.
+ */
+export async function resolveConfinedArtifactPath(
+  artifactDirectory: string,
+  artifactPath: string,
+): Promise<string | null> {
+  if (!artifactPath || artifactPath.includes("\0") || !artifactDirectory) {
+    return null;
+  }
+  const resolvedDir = NodePath.resolve(artifactDirectory);
+  const resolvedCandidate = NodePath.resolve(artifactPath);
+  const logicalRelative = NodePath.relative(resolvedDir, resolvedCandidate);
+  if (
+    logicalRelative.length === 0 ||
+    logicalRelative === "." ||
+    logicalRelative === ".." ||
+    logicalRelative.startsWith(`..${NodePath.sep}`) ||
+    NodePath.isAbsolute(logicalRelative)
+  ) {
+    return null;
+  }
+
+  const realArtifactDir = await NodeFSP.realpath(resolvedDir).catch(() => null);
+  if (realArtifactDir === null) {
+    return null;
+  }
+
+  // Reject any symlink segment inside the artifact directory (including the leaf itself).
+  const segments = logicalRelative.split(NodePath.sep).filter((segment) => segment.length > 0);
+  let current = realArtifactDir;
+  for (const segment of segments) {
+    current = NodePath.join(current, segment);
+    const stat = await NodeFSP.lstat(current).catch(() => null);
+    if (stat === null || stat.isSymbolicLink()) {
+      return null;
+    }
+  }
+
+  const realTarget = await NodeFSP.realpath(current).catch(() => null);
+  if (realTarget === null) {
+    return null;
+  }
+  const realRelative = NodePath.relative(realArtifactDir, realTarget);
+  if (
+    realRelative.length === 0 ||
+    realRelative === "." ||
+    realRelative === ".." ||
+    realRelative.startsWith(`..${NodePath.sep}`) ||
+    NodePath.isAbsolute(realRelative)
+  ) {
+    return null;
+  }
+  return realTarget;
+}
 
 const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function* (
   artifactDirectory: string,
@@ -1017,21 +1084,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   });
 
   const resolveArtifactPath = (artifactPath: string) =>
-    attempt({ operation: "resolveArtifactPath", artifactPath }, () => {
-      const resolvedPath = path.resolve(artifactPath);
-      const relativePath = path.relative(resolvedArtifactDirectory, resolvedPath);
-      if (
-        relativePath.length === 0 ||
-        relativePath === ".." ||
-        relativePath.startsWith(`..${path.sep}`) ||
-        path.isAbsolute(relativePath)
-      ) {
-        return null;
-      }
-      return resolvedPath;
-    }).pipe(
+    attemptPromise({ operation: "resolveArtifactPath", artifactPath }, () =>
+      resolveConfinedArtifactPath(resolvedArtifactDirectory, artifactPath),
+    ).pipe(
       Effect.filterOrFail(
-        (resolvedPath) => resolvedPath !== null,
+        (resolvedPath): resolvedPath is string => resolvedPath !== null,
         () =>
           new PreviewArtifactPathOutsideDirectoryError({
             artifactPath,
@@ -1533,12 +1590,18 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           webContents.getFocusedWebContents() !== contents,
       );
     };
+    const guardNavigation = (event: Electron.Event, url: string): void => {
+      if (!isPopupUrl(url)) {
+        event.preventDefault();
+      }
+    };
     // A popup opens with Electron's default handler, so the page inside it could
     // otherwise spawn native windows without limit. Nothing in an OAuth flow
     // opens a second popup, so the chain stops at the first one.
     const windowCreated = (window: Electron.BrowserWindow): void => {
       window.webContents.setIgnoreMenuShortcuts(true);
       window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      window.webContents.on("will-navigate", guardNavigation);
       window.webContents.on("before-input-event", (_event, input) => {
         syncMenuShortcuts(window.webContents, input);
       });
@@ -1601,6 +1664,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.off("dom-ready", restoreRecordingCursor);
         wc.off("did-fail-load", failed as never);
         wc.off("audio-state-changed", audioStateChanged);
+        wc.off("will-navigate", guardNavigation);
         wc.off("did-create-window", windowCreated);
         wc.off("before-input-event", beforeInput);
         wc.ipc.off(HUMAN_INPUT_CHANNEL, humanInput);
@@ -1628,6 +1692,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.ipc.on(RECORDING_INPUT_CHANNEL, recordingInput);
         wc.ipc.on(MOUSE_NAVIGATE_CHANNEL, mouseNavigate);
         detachPasskeys = passkeys.attachGuest(wc);
+        wc.on("will-navigate", guardNavigation);
         wc.setWindowOpenHandler((details) => {
           const action = previewWindowOpenAction(details);
           if (action === "popup") {
@@ -1644,6 +1709,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             );
             return { action: "deny" };
           }
+          if (!isPopupUrl(details.url)) return { action: "deny" };
           runFork(
             attemptPromise({ operation: "openPreviewWindow", tabId, webContentsId: wc.id }, () =>
               wc.loadURL(details.url),
@@ -3292,9 +3358,26 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     mimeType: string,
     data: Uint8Array,
   ) {
+    const baseMimeType = normalizeRecordingMimeType(mimeType);
+    const extension = ALLOWED_RECORDING_MIME_EXTENSIONS.get(baseMimeType);
+    if (!extension) {
+      return yield* new PreviewOperationError({
+        operation: "saveRecording.validateMimeType",
+        tabId,
+        cause: new Error(`Unsupported recording MIME type: ${mimeType}`),
+      });
+    }
+    if (data.byteLength > MAX_RECORDING_BYTES) {
+      return yield* new PreviewOperationError({
+        operation: "saveRecording.validateSize",
+        tabId,
+        cause: new Error(
+          `Recording size (${data.byteLength} bytes) exceeds maximum (${MAX_RECORDING_BYTES} bytes).`,
+        ),
+      });
+    }
     const [createdAt, millis] = yield* Effect.all([currentIso, currentMillis]);
     const id = `browser-recording-${millis.toString(36)}`;
-    const extension = recordingFileExtension(mimeType);
     const artifactPath = path.join(resolvedArtifactDirectory, `${id}.${extension}`);
     yield* fileSystem.makeDirectory(resolvedArtifactDirectory, { recursive: true }).pipe(
       Effect.mapError(
@@ -3745,7 +3828,7 @@ export class PreviewManager extends Context.Service<
       listener: RecordingFrameListener,
     ) => Effect.Effect<void, never, Scope.Scope>;
   }
->()("@t3tools/desktop/preview/Manager/PreviewManager") {}
+>()("@alstead/desktop/preview/Manager/PreviewManager") {}
 
 /** @public Service construction is part of the canonical Effect module API. */
 export const make = Effect.gen(function* PreviewManagerMake() {

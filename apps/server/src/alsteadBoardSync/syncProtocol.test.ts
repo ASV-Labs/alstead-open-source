@@ -1,7 +1,8 @@
-import type { AgentBoardSnapshot } from "@t3tools/contracts";
+import type { AgentBoardSnapshot } from "@alstead/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isRetryableSyncError,
   mcpEndpoint,
   parseSyncReply,
   reviewsToApply,
@@ -133,5 +134,19 @@ describe("Board sync protocol", () => {
     expect(() => mcpEndpoint("http://alstead.asv-labs.com")).toThrow("https://");
     expect(mcpEndpoint("http://localhost:3000")).toBe("http://localhost:3000/api/plane/mcp");
     expect(() => mcpEndpoint("https://me:pw@alstead.example")).toThrow("sign-in");
+  });
+
+  it("throws a readable error on JSON null, primitive, or array reply payloads", () => {
+    for (const payload of ["null", "42", '"hi"', "true", "[]"]) {
+      expect(() => parseSyncReply(reply(payload))).toThrow("can't read");
+    }
+  });
+
+  it("classifies transient vs permanent sync errors", () => {
+    expect(isRetryableSyncError("store_unavailable")).toBe(true);
+    expect(isRetryableSyncError("board:store_unavailable")).toBe(true);
+    expect(isRetryableSyncError("rate_limited")).toBe(true);
+    expect(isRetryableSyncError("nothing_to_accept")).toBe(false);
+    expect(isRetryableSyncError(undefined)).toBe(false);
   });
 });

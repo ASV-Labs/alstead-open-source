@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NetService from "@t3tools/shared/Net";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NetService from "@alstead/shared/Net";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -101,27 +101,39 @@ describe("ssh tunnel scripts", () => {
   it("installs and runs the release archive without Node, npm, or npx", () => {
     const script = SshTunnel.buildRemoteT3RunnerScript(ARCHIVE);
 
-    assert.include(script, "T3_ARCHIVE_VERSION='1.2.3-preview.20260911.4'");
-    assert.include(script, "T3_NODE_SCRIPT_PATH=''");
+    assert.include(script, "ALSTEAD_ARCHIVE_VERSION='1.2.3-preview.20260911.4'");
+    assert.include(script, "ALSTEAD_NODE_SCRIPT_PATH=''");
     // A source build passes no release source: only a hand-placed runtime runs.
-    assert.include(script, "T3_RELEASE_BASE_URL=''");
-    assert.include(script, 'if [ -z "$T3_RELEASE_BASE_URL" ] && ! t3_runtime_ready; then');
+    assert.include(script, "ALSTEAD_RELEASE_BASE_URL=''");
+    assert.include(
+      script,
+      'if [ -z "$ALSTEAD_RELEASE_BASE_URL" ] && ! alstead_runtime_ready; then',
+    );
     assert.notInclude(script, "acme");
-    assert.include(script, 'T3_RUNTIME_DIR="$T3_HOME_DIR/runtime/versions/$T3_ARCHIVE_VERSION"');
-    assert.include(script, 'T3_ARCHIVE="t3-$T3_ARCHIVE_VERSION-$T3_PLATFORM-$T3_ARCH.tar.gz"');
+    assert.include(
+      script,
+      'ALSTEAD_RUNTIME_DIR="$ALSTEAD_HOME_DIR/runtime/versions/$ALSTEAD_ARCHIVE_VERSION"',
+    );
+    assert.include(
+      script,
+      'ALSTEAD_ARCHIVE="alstead-$ALSTEAD_ARCHIVE_VERSION-$ALSTEAD_PLATFORM-$ALSTEAD_ARCH.tar.gz"',
+    );
     // Digests come only from the launching build; the download origin's own
     // checksum file is never consulted.
     assert.notInclude(script, "SHA256SUMS");
-    assert.include(script, "*) T3_EXPECTED='' ;;");
-    assert.isBelow(script.indexOf('if [ -z "$T3_EXPECTED" ]; then'), script.indexOf("curl -fsS"));
+    assert.include(script, "*) ALSTEAD_EXPECTED='' ;;");
     assert.isBelow(
-      script.indexOf('if [ "$T3_ACTUAL" != "$T3_EXPECTED" ]; then'),
-      script.indexOf('tar -xzf "$T3_STAGING/$T3_ARCHIVE"'),
+      script.indexOf('if [ -z "$ALSTEAD_EXPECTED" ]; then'),
+      script.indexOf("curl -fsS"),
+    );
+    assert.isBelow(
+      script.indexOf('if [ "$ALSTEAD_ACTUAL" != "$ALSTEAD_EXPECTED" ]; then'),
+      script.indexOf('tar -xzf "$ALSTEAD_STAGING/$ALSTEAD_ARCHIVE"'),
     );
     // HTTPS (or a local file: mirror) only, and no redirects.
     assert.include(script, "--proto '=https,file' -L --max-redirs 0");
     assert.include(script, "wget -q --https-only --max-redirect=0");
-    assert.include(script, 'exec "$T3_RUNTIME_DIR/t3" "$@"');
+    assert.include(script, 'exec "$ALSTEAD_RUNTIME_DIR/alstead" "$@"');
     assert.notInclude(script, "npx");
     assert.notInclude(script, "npm exec");
     assert.notInclude(script, "t3@latest");
@@ -130,45 +142,45 @@ describe("ssh tunnel scripts", () => {
     // the completion marker after acquiring it.
     assert.include(
       script,
-      'T3_LOCK="$T3_HOME_DIR/runtime/versions/.$T3_ARCHIVE_VERSION.install.lock"',
+      'ALSTEAD_LOCK="$ALSTEAD_HOME_DIR/runtime/versions/.$ALSTEAD_ARCHIVE_VERSION.install.lock"',
     );
     // mkdir is the exclusive create; the pid follows atomically. A dead owner
     // is reclaimed at once, a never-published owner after a short grace.
-    assert.include(script, 'while ! mkdir "$T3_LOCK" 2>/dev/null; do');
-    assert.include(script, 'mv "$T3_LOCK/pid.tmp" "$T3_LOCK/pid"');
-    assert.include(script, 'if ! kill -0 "$T3_LOCK_OWNER" 2>/dev/null; then');
-    assert.include(script, 'if [ "$T3_LOCK_UNOWNED" -ge 5 ]; then');
-    assert.include(script, 'if [ "$T3_LOCK_WAITED" -ge 360 ]; then');
+    assert.include(script, 'while ! mkdir "$ALSTEAD_LOCK" 2>/dev/null; do');
+    assert.include(script, 'mv "$ALSTEAD_LOCK/pid.tmp" "$ALSTEAD_LOCK/pid"');
+    assert.include(script, 'if ! kill -0 "$ALSTEAD_LOCK_OWNER" 2>/dev/null; then');
+    assert.include(script, 'if [ "$ALSTEAD_LOCK_UNOWNED" -ge 5 ]; then');
+    assert.include(script, 'if [ "$ALSTEAD_LOCK_WAITED" -ge 360 ]; then');
     assert.include(script, "--max-time 240");
-    assert.notInclude(script, "T3_LOCK_CANDIDATE");
+    assert.notInclude(script, "ALSTEAD_LOCK_CANDIDATE");
     assert.notInclude(script, "-mmin");
-    assert.equal(script.split("if ! t3_runtime_ready; then").length - 1, 2);
+    assert.equal(script.split("if ! alstead_runtime_ready; then").length - 1, 2);
     assert.isBelow(
-      script.indexOf('"$T3_STAGING/t3" --version'),
-      script.indexOf('> "$T3_STAGING/.install-complete"'),
+      script.indexOf('"$ALSTEAD_STAGING/alstead" --version'),
+      script.indexOf('> "$ALSTEAD_STAGING/.install-complete"'),
     );
     // Node discovery is defined for the dev path but only ever invoked inside
     // the node-script branch, which the archive path skips entirely.
     assert.equal(script.split("ensure_remote_node_path || true").length - 1, 1);
     assert.isBelow(
       script.indexOf("ensure_remote_node_path || true"),
-      script.indexOf('exec node "$T3_NODE_SCRIPT_PATH" "$@"'),
+      script.indexOf('exec node "$ALSTEAD_NODE_SCRIPT_PATH" "$@"'),
     );
     assert.isBelow(
-      script.indexOf('exec node "$T3_NODE_SCRIPT_PATH" "$@"'),
-      script.indexOf("T3_ARCHIVE_VERSION="),
+      script.indexOf('exec node "$ALSTEAD_NODE_SCRIPT_PATH" "$@"'),
+      script.indexOf("ALSTEAD_ARCHIVE_VERSION="),
     );
 
     const launch = SshTunnel.buildRemoteLaunchScript({
       ...ARCHIVE,
       releaseBaseUrl: "https://mirror.example/t3/",
     });
-    assert.include(launch, "T3_ARCHIVE_MODE=1");
-    assert.include(launch, "T3_RELEASE_BASE_URL='https://mirror.example/t3'");
+    assert.include(launch, "ALSTEAD_ARCHIVE_MODE=1");
+    assert.include(launch, "ALSTEAD_RELEASE_BASE_URL='https://mirror.example/t3'");
     assert.include(launch, '"$RUNNER_FILE" __ssh-helper pick-port "$PORT_FILE"');
     assert.include(launch, '"$RUNNER_FILE" __ssh-helper wait-ready "$REMOTE_PORT"');
     assert.include(launch, '"$RUNNER_FILE" __ssh-helper runtime-port "$DEFAULT_RUNTIME_FILE"');
-    assert.include(SshTunnel.buildRemoteLaunchScript(NODE_SCRIPT), "T3_ARCHIVE_MODE=0");
+    assert.include(SshTunnel.buildRemoteLaunchScript(NODE_SCRIPT), "ALSTEAD_ARCHIVE_MODE=0");
   });
 
   it("rejects archive versions that are not a single exact version segment", () => {
@@ -189,7 +201,7 @@ describe("ssh tunnel scripts", () => {
     }
     assert.include(
       SshTunnel.buildRemoteT3RunnerScript(ARCHIVE),
-      "T3_ARCHIVE_VERSION='1.2.3-preview.20260911.4'",
+      "ALSTEAD_ARCHIVE_VERSION='1.2.3-preview.20260911.4'",
     );
   });
 
@@ -201,10 +213,13 @@ describe("ssh tunnel scripts", () => {
       releaseBaseUrl: "https://alstead.asv-labs.com/workshop-runtime/",
       archiveSha256: { "linux-x64": linux, "darwin-arm64": darwin, "linux-arm64": undefined },
     });
-    assert.include(script, "T3_RELEASE_BASE_URL='https://alstead.asv-labs.com/workshop-runtime'");
-    assert.include(script, `    linux-x64) T3_EXPECTED='${linux}' ;;`);
-    assert.include(script, `    darwin-arm64) T3_EXPECTED='${"b".repeat(64)}' ;;`);
-    assert.notInclude(script, "linux-arm64) T3_EXPECTED");
+    assert.include(
+      script,
+      "ALSTEAD_RELEASE_BASE_URL='https://alstead.asv-labs.com/workshop-runtime'",
+    );
+    assert.include(script, `    linux-x64) ALSTEAD_EXPECTED='${linux}' ;;`);
+    assert.include(script, `    darwin-arm64) ALSTEAD_EXPECTED='${"b".repeat(64)}' ;;`);
+    assert.notInclude(script, "linux-arm64) ALSTEAD_EXPECTED");
 
     for (const archiveSha256 of [
       { "linux-x64": "a".repeat(63) },
@@ -241,7 +256,7 @@ describe("ssh tunnel scripts", () => {
     }
     assert.include(
       SshTunnel.buildRemoteT3RunnerScript({ ...ARCHIVE, releaseBaseUrl: "file:///srv/mirror/" }),
-      "T3_RELEASE_BASE_URL='file:///srv/mirror'",
+      "ALSTEAD_RELEASE_BASE_URL='file:///srv/mirror'",
     );
   });
 
@@ -258,7 +273,7 @@ describe("ssh tunnel scripts", () => {
   it("does not hard-code a remote node engine range", () => {
     const script = SshTunnel.buildRemoteT3RunnerScript(NODE_SCRIPT);
 
-    assert.include(script, "T3_NODE_ENGINE_RANGE=''");
+    assert.include(script, "ALSTEAD_NODE_ENGINE_RANGE=''");
     assert.notInclude(script, TEST_NODE_ENGINE_RANGE);
   });
 
@@ -270,12 +285,12 @@ describe("ssh tunnel scripts", () => {
 
     assert.include(
       script,
-      "T3_NODE_SCRIPT_PATH='/Users/jordan/Development/Work/codething-mvp/apps/server/dist/bin.mjs'",
+      "ALSTEAD_NODE_SCRIPT_PATH='/Users/jordan/Development/Work/codething-mvp/apps/server/dist/bin.mjs'",
     );
-    assert.include(script, 'exec node "$T3_NODE_SCRIPT_PATH" "$@"');
-    assert.include(script, "T3_ARCHIVE_VERSION=''");
+    assert.include(script, 'exec node "$ALSTEAD_NODE_SCRIPT_PATH" "$@"');
+    assert.include(script, "ALSTEAD_ARCHIVE_VERSION=''");
     assert.include(script, 'prepend_path_if_dir "$HOME/.local/bin"');
-    assert.include(script, `T3_NODE_ENGINE_RANGE='${TEST_NODE_ENGINE_RANGE}'`);
+    assert.include(script, `ALSTEAD_NODE_ENGINE_RANGE='${TEST_NODE_ENGINE_RANGE}'`);
     assert.include(script, "remote_node_satisfies_engine()");
     assert.include(script, "function satisfiesSemverRange");
     assert.include(script, "satisfiesSemverRange(rawVersion, range)");
@@ -289,14 +304,14 @@ describe("ssh tunnel scripts", () => {
     assert.include(script, 'prepend_path_if_dir "$HOME/.nodenv/shims"');
     assert.include(script, 'NVM_DIR="$HOME/.nvm"');
     assert.include(script, "nvm use --silent default");
-    assert.include(script, 'for T3_NODE_BIN in "$NVM_DIR"/versions/node/*/bin');
+    assert.include(script, 'for ALSTEAD_NODE_BIN in "$NVM_DIR"/versions/node/*/bin');
     assert.notInclude(script, "ensure $NVM_DIR/nvm.sh is available");
     assert.notInclude(script, "npx");
   });
 
   it("embeds the runner in the launch script byte for byte", () => {
     const runner = SshTunnel.buildRemoteT3RunnerScript(ARCHIVE);
-    assert.include(runner, 'printf \'%s\\n\' "$$" > "$T3_LOCK/pid.tmp"');
+    assert.include(runner, 'printf \'%s\\n\' "$$" > "$ALSTEAD_LOCK/pid.tmp"');
     assert.include(SshTunnel.buildRemoteLaunchScript(ARCHIVE), runner);
   });
 
@@ -315,7 +330,7 @@ describe("ssh tunnel scripts", () => {
     assert.include(launch, "RUNNER_CHANGED=1");
     assert.include(launch, "ensure_remote_node_path()");
     assert.include(launch, "if ! ensure_remote_node_path; then");
-    assert.include(devLaunch, `T3_NODE_ENGINE_RANGE='${TEST_NODE_ENGINE_RANGE}'`);
+    assert.include(devLaunch, `ALSTEAD_NODE_ENGINE_RANGE='${TEST_NODE_ENGINE_RANGE}'`);
     assert.include(devLaunch, "does not satisfy required range ");
     assert.include(launch, 'kill "$REMOTE_PID" 2>/dev/null || true');
     assert.include(launch, "wait_ready");
@@ -326,7 +341,7 @@ describe("ssh tunnel scripts", () => {
     assert.include(launch, 'wait_ready "60000"');
     assert.include(launch, 'if [ -s "$LOG_FILE" ]; then');
     assert.include(launch, "It wrote nothing to %s");
-    assert.include(launch, "T3_ARCHIVE_VERSION='1.2.3-preview.20260911.4'");
+    assert.include(launch, "ALSTEAD_ARCHIVE_VERSION='1.2.3-preview.20260911.4'");
     assert.include(
       SshTunnel.buildRemotePairingScript(stateKey, ARCHIVE),
       '"$RUNNER_FILE" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json',
@@ -338,7 +353,7 @@ describe("ssh tunnel scripts", () => {
     assert.notInclude(SshTunnel.buildRemotePairingScript(stateKey, ARCHIVE), "server-home");
     assert.include(
       SshTunnel.buildRemotePairingScript(stateKey, ARCHIVE),
-      "T3_ARCHIVE_VERSION='1.2.3-preview.20260911.4'",
+      "ALSTEAD_ARCHIVE_VERSION='1.2.3-preview.20260911.4'",
     );
     assert.include(
       SshTunnel.buildRemoteStopScript(stateKey),
@@ -814,14 +829,14 @@ describe("archive runner script", () => {
   const makeMirror = Effect.fn("makeMirror")(function* (root: string) {
     const fs = yield* FileSystem.FileSystem;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const stem = `t3-${archiveVersion}-${platformKey}`;
+    const stem = `alstead-${archiveVersion}-${platformKey}`;
     const stage = `${root}/stage/${stem}`;
     const release = `${root}/mirror/v${archiveVersion}`;
     const script = [
       "set -eu",
       `mkdir -p '${stage}' '${release}'`,
-      `printf '#!/bin/sh\\necho t3 v${archiveVersion}\\n' > '${stage}/t3'`,
-      `chmod +x '${stage}/t3'`,
+      `printf '#!/bin/sh\\necho t3 v${archiveVersion}\\n' > '${stage}/alstead'`,
+      `chmod +x '${stage}/alstead'`,
       `tar -czf '${release}/${stem}.tar.gz' -C '${root}/stage' '${stem}'`,
       `cd '${release}' && (sha256sum '${stem}.tar.gz' 2>/dev/null || shasum -a 256 '${stem}.tar.gz') > SHA256SUMS`,
     ].join("\n");
@@ -842,7 +857,7 @@ describe("archive runner script", () => {
         const fs = yield* FileSystem.FileSystem;
         const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-archive-runner-" });
         const release = yield* makeMirror(root);
-        const runner = `${root}/run-t3.sh`;
+        const runner = `${root}/run-alstead.sh`;
         yield* fs.writeFileString(runner, SshTunnel.buildRemoteT3RunnerScript(release));
         const home = `${root}/home`;
         yield* fs.makeDirectory(home, { recursive: true });
@@ -888,7 +903,7 @@ describe("archive runner script", () => {
         const fs = yield* FileSystem.FileSystem;
         const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-archive-runner-legacy-" });
         const release = yield* makeMirror(root);
-        const runner = `${root}/run-t3.sh`;
+        const runner = `${root}/run-alstead.sh`;
         yield* fs.writeFileString(runner, SshTunnel.buildRemoteT3RunnerScript(release));
         const home = `${root}/home`;
         yield* fs.makeDirectory(`${home}/.haven`, { recursive: true });
@@ -910,7 +925,7 @@ describe("archive runner script", () => {
         const fs = yield* FileSystem.FileSystem;
         const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-archive-runner-mismatch-" });
         const release = yield* makeMirror(root);
-        const runner = `${root}/run-t3.sh`;
+        const runner = `${root}/run-alstead.sh`;
         yield* fs.writeFileString(
           runner,
           SshTunnel.buildRemoteT3RunnerScript({
@@ -945,7 +960,7 @@ describe("archive runner script", () => {
           {},
           { [otherKey]: release.archiveSha256[platformKey] },
         ]) {
-          const runner = `${root}/run-t3.sh`;
+          const runner = `${root}/run-alstead.sh`;
           yield* fs.writeFileString(
             runner,
             SshTunnel.buildRemoteT3RunnerScript({ ...release, archiveSha256 }),
@@ -961,5 +976,28 @@ describe("archive runner script", () => {
         }
       }).pipe(Effect.provide(NodeServices.layer)),
     60_000,
+  );
+
+  it.effect("rejects non-http schemes and userinfo credentials in loopback bridge URLs", () =>
+    Effect.gen(function* () {
+      assert.equal(
+        yield* SshTunnel.resolveLoopbackSshHttpBaseUrl("http://127.0.0.1:3773/"),
+        "http://127.0.0.1:3773/",
+      );
+      assert.equal(
+        yield* SshTunnel.resolveLoopbackSshHttpBaseUrl("https://localhost:3773/"),
+        "https://localhost:3773/",
+      );
+      for (const badUrl of [
+        "javascript://localhost/%0aalert(1)",
+        "ftp://127.0.0.1/secret",
+        "file:///etc/passwd",
+        "http://user:pass@127.0.0.1:3773/",
+        "http://user@127.0.0.1:3773/",
+      ]) {
+        const result = yield* Effect.result(SshTunnel.resolveLoopbackSshHttpBaseUrl(badUrl));
+        assert.isTrue(Result.isFailure(result), `expected ${badUrl} to be rejected`);
+      }
+    }),
   );
 });

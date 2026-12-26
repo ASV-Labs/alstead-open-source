@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { inferenceStopNotice, inferenceStopRunKey } from "@t3tools/client-runtime/state/inference";
-import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId, InferenceServerSnapshot, ThreadId } from "@t3tools/contracts";
+import { inferenceStopNotice, inferenceStopRunKey } from "@alstead/client-runtime/state/inference";
+import type { ThreadRunSummary } from "@alstead/client-runtime/state/models";
+import type { EnvironmentId, InferenceServerSnapshot, ThreadId } from "@alstead/contracts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { Atom } from "effect/reactivity";
 import { OctagonPauseIcon } from "lucide-react";

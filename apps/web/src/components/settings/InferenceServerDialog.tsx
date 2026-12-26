@@ -1,4 +1,4 @@
-import type { EnvironmentId, InferenceServerConfig, InferenceServerId } from "@t3tools/contracts";
+import type { EnvironmentId, InferenceServerConfig, InferenceServerId } from "@alstead/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import * as Result from "effect/Result";
 import { useState } from "react";

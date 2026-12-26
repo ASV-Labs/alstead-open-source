@@ -1,22 +1,22 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import {
-  T3_GATEWAY_MODELS_ENV,
-  T3_GATEWAY_PROVIDER_ENV,
-  T3_GATEWAY_TOKEN_ENV,
-  T3_GATEWAY_URL_ENV,
+  ALSTEAD_GATEWAY_MODELS_ENV,
+  ALSTEAD_GATEWAY_PROVIDER_ENV,
+  ALSTEAD_GATEWAY_TOKEN_ENV,
+  ALSTEAD_GATEWAY_URL_ENV,
 } from "./gatewayExtensionSource.ts";
 import {
   PI_T3_MCP_EXTENSION_FILENAME,
   T3_MCP_BEARER_ENV,
-  T3_MCP_URL_ENV,
+  ALSTEAD_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
-  T3_PI_TOOL_PROFILE_ENV,
-  T3_PI_MCP_EXTENSION_PATH_ENV,
+  ALSTEAD_PI_TOOL_PROFILE_ENV,
+  ALSTEAD_PI_MCP_EXTENSION_PATH_ENV,
 } from "./mcpExtensionSource.ts";
 import {
   buildPiRpcLaunch,
@@ -65,14 +65,14 @@ describe("pi inference gateway provider", () => {
       launchArgs: [],
       environment: {},
       mcpSession,
-      extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+      extensionPath: "/tmp/cache/pi-alstead-mcp-extension.ts",
       gateway,
     });
     assert.notInclude(launch.args.join(" "), "gateway-secret");
-    assert.equal(launch.env[T3_GATEWAY_URL_ENV], "http://127.0.0.1:43123/inference/rtx/v1");
-    assert.equal(launch.env[T3_GATEWAY_TOKEN_ENV], "gateway-secret");
-    assert.equal(launch.env[T3_GATEWAY_PROVIDER_ENV], "t3-rtx");
-    assert.deepEqual(JSON.parse(launch.env[T3_GATEWAY_MODELS_ENV]!), [
+    assert.equal(launch.env[ALSTEAD_GATEWAY_URL_ENV], "http://127.0.0.1:43123/inference/rtx/v1");
+    assert.equal(launch.env[ALSTEAD_GATEWAY_TOKEN_ENV], "gateway-secret");
+    assert.equal(launch.env[ALSTEAD_GATEWAY_PROVIDER_ENV], "t3-rtx");
+    assert.deepEqual(JSON.parse(launch.env[ALSTEAD_GATEWAY_MODELS_ENV]!), [
       {
         id: "GLM-5.3-Flash",
         name: "GLM-5.3-Flash (rtx)",
@@ -114,10 +114,10 @@ describe("pi inference gateway provider", () => {
   it("loads only the gateway extension for background processes and drops stale credentials", () => {
     const launch = buildPiRpcLaunch({
       launchArgs: ["--extension", "/home/user/.pi/agent/extensions/demo.ts"],
-      environment: { [T3_GATEWAY_TOKEN_ENV]: "inherited" },
+      environment: { [ALSTEAD_GATEWAY_TOKEN_ENV]: "inherited" },
       mcpSession: undefined,
       extensionPath: undefined,
-      gatewayExtensionPath: "/tmp/cache/pi-t3-gateway-extension.ts",
+      gatewayExtensionPath: "/tmp/cache/pi-alstead-gateway-extension.ts",
       gateway,
       ephemeral: true,
       disableExtensions: true,
@@ -130,21 +130,24 @@ describe("pi inference gateway provider", () => {
       "--no-extensions",
       "--no-tools",
       "--extension",
-      "/tmp/cache/pi-t3-gateway-extension.ts",
+      "/tmp/cache/pi-alstead-gateway-extension.ts",
     ]);
-    assert.equal(launch.env[T3_GATEWAY_TOKEN_ENV], "gateway-secret");
+    assert.equal(launch.env[ALSTEAD_GATEWAY_TOKEN_ENV], "gateway-secret");
 
     const unmanaged = buildPiRpcLaunch({
       launchArgs: [],
-      environment: { [T3_GATEWAY_TOKEN_ENV]: "inherited", [T3_GATEWAY_URL_ENV]: "http://x" },
+      environment: {
+        [ALSTEAD_GATEWAY_TOKEN_ENV]: "inherited",
+        [ALSTEAD_GATEWAY_URL_ENV]: "http://x",
+      },
       mcpSession: undefined,
       extensionPath: undefined,
-      gatewayExtensionPath: "/tmp/cache/pi-t3-gateway-extension.ts",
+      gatewayExtensionPath: "/tmp/cache/pi-alstead-gateway-extension.ts",
       ephemeral: true,
     });
     assert.deepEqual(unmanaged.args, ["--mode", "rpc", "--no-session"]);
-    assert.isUndefined(unmanaged.env[T3_GATEWAY_TOKEN_ENV]);
-    assert.isUndefined(unmanaged.env[T3_GATEWAY_URL_ENV]);
+    assert.isUndefined(unmanaged.env[ALSTEAD_GATEWAY_TOKEN_ENV]);
+    assert.isUndefined(unmanaged.env[ALSTEAD_GATEWAY_URL_ENV]);
   });
 });
 
@@ -159,7 +162,7 @@ describe("pi Workshop MCP injection", () => {
       launchArgs: resolvedArgs.args,
       environment: { PATH: "/usr/bin" },
       mcpSession,
-      extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+      extensionPath: "/tmp/cache/pi-alstead-mcp-extension.ts",
       runtimeMode: "approval-required",
     });
     assert.deepEqual(launch.args, [
@@ -179,48 +182,51 @@ describe("pi Workshop MCP injection", () => {
       "-review",
       "--extension-flag=kept",
       "--extension",
-      "/tmp/cache/pi-t3-mcp-extension.ts",
+      "/tmp/cache/pi-alstead-mcp-extension.ts",
     ]);
     assert.notInclude(launch.args, "--no-extensions");
-    assert.equal(launch.env[T3_MCP_URL_ENV], "http://127.0.0.1:43123/mcp");
+    assert.equal(launch.env[ALSTEAD_MCP_URL_ENV], "http://127.0.0.1:43123/mcp");
     assert.equal(launch.env[T3_MCP_BEARER_ENV], "secret-pi-token");
     assert.equal(launch.env[T3_PI_RUNTIME_MODE_ENV], "approval-required");
-    assert.equal(launch.env[T3_PI_MCP_EXTENSION_PATH_ENV], "/tmp/cache/pi-t3-mcp-extension.ts");
-    assert.isUndefined(launch.env[T3_PI_TOOL_PROFILE_ENV]);
+    assert.equal(
+      launch.env[ALSTEAD_PI_MCP_EXTENSION_PATH_ENV],
+      "/tmp/cache/pi-alstead-mcp-extension.ts",
+    );
+    assert.isUndefined(launch.env[ALSTEAD_PI_TOOL_PROFILE_ENV]);
     const lean = buildPiRpcLaunch({
       launchArgs: [],
       environment: {},
       mcpSession: { ...mcpSession, toolProfile: "lean" },
-      extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+      extensionPath: "/tmp/cache/pi-alstead-mcp-extension.ts",
     });
-    assert.equal(lean.env[T3_PI_TOOL_PROFILE_ENV], "lean");
+    assert.equal(lean.env[ALSTEAD_PI_TOOL_PROFILE_ENV], "lean");
 
     const permissionOnly = buildPiRpcLaunch({
       launchArgs: [],
       environment: {
-        [T3_MCP_URL_ENV]: "http://127.0.0.1:9999/stale",
+        [ALSTEAD_MCP_URL_ENV]: "http://127.0.0.1:9999/stale",
         [T3_MCP_BEARER_ENV]: "stale-token",
-        [T3_PI_MCP_EXTENSION_PATH_ENV]: "/stale/extension.ts",
-        [T3_PI_TOOL_PROFILE_ENV]: "lean",
+        [ALSTEAD_PI_MCP_EXTENSION_PATH_ENV]: "/stale/extension.ts",
+        [ALSTEAD_PI_TOOL_PROFILE_ENV]: "lean",
       },
       mcpSession: undefined,
-      extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+      extensionPath: "/tmp/cache/pi-alstead-mcp-extension.ts",
       runtimeMode: "auto-accept-edits",
     });
     assert.deepEqual(permissionOnly.args, [
       "--mode",
       "rpc",
       "--extension",
-      "/tmp/cache/pi-t3-mcp-extension.ts",
+      "/tmp/cache/pi-alstead-mcp-extension.ts",
     ]);
     assert.isFalse(permissionOnly.hasT3Mcp);
-    assert.isUndefined(permissionOnly.env[T3_MCP_URL_ENV]);
+    assert.isUndefined(permissionOnly.env[ALSTEAD_MCP_URL_ENV]);
     assert.isUndefined(permissionOnly.env[T3_MCP_BEARER_ENV]);
-    assert.isUndefined(permissionOnly.env[T3_PI_TOOL_PROFILE_ENV]);
+    assert.isUndefined(permissionOnly.env[ALSTEAD_PI_TOOL_PROFILE_ENV]);
     assert.equal(permissionOnly.env[T3_PI_RUNTIME_MODE_ENV], "auto-accept-edits");
     assert.equal(
-      permissionOnly.env[T3_PI_MCP_EXTENSION_PATH_ENV],
-      "/tmp/cache/pi-t3-mcp-extension.ts",
+      permissionOnly.env[ALSTEAD_PI_MCP_EXTENSION_PATH_ENV],
+      "/tmp/cache/pi-alstead-mcp-extension.ts",
     );
   });
 
@@ -229,7 +235,7 @@ describe("pi Workshop MCP injection", () => {
       launchArgs: [],
       environment: {},
       mcpSession: undefined,
-      extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+      extensionPath: "/tmp/cache/pi-alstead-mcp-extension.ts",
       runtimeMode: "auto",
     });
 
@@ -249,7 +255,7 @@ describe("pi Workshop MCP injection", () => {
       ],
       environment: {},
       mcpSession,
-      extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+      extensionPath: "/tmp/cache/pi-alstead-mcp-extension.ts",
       ephemeral: true,
       disableExtensions: true,
       disableTools: true,
@@ -298,8 +304,8 @@ describe("pi Workshop MCP injection", () => {
       assert.include(mcpSource, "Allow ${event.toolName}?");
       assert.include(mcpSource, '"mcp-protocol-version"');
       assert.include(mcpSource, '"tools/call"');
-      assert.include(mcpSource, "mcp__t3-code__");
-      assert.include(mcpSource, "mcp__t3_code__");
+      assert.include(mcpSource, "mcp__alstead__");
+      assert.include(mcpSource, "mcp__alstead__");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

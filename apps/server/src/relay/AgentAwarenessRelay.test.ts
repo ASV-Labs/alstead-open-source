@@ -11,10 +11,11 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
-import { RelayAgentActivityState } from "@t3tools/contracts/relay";
+} from "@alstead/contracts";
+import { RelayAgentActivityState } from "@alstead/contracts/relay";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -943,10 +944,68 @@ describe("startup catch-up", { concurrent: false }, () => {
       yield* TestClock.adjust("10 minutes");
       assert.equal(catchUp.shellSnapshotReads, 0);
 
-      // `haven connect publish` writes the opt-in without waking this process.
+      // `alstead connect publish` writes the opt-in without waking this process.
       yield* enablePublishing(secrets);
       yield* TestClock.adjust("5 seconds");
       assert.equal(catchUp.shellSnapshotReads, 1);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect.each(["command", "user_input"] as const)(
+    "publishes a second top-level %s wait that replaces the first",
+    (kind) =>
+      Effect.gen(function* () {
+        const { relay, currentShell, publications } = yield* makeTestRelay();
+        const waitOn = (id: string, at: string) => {
+          const time = DateTime.makeUnsafe(at);
+          return Ref.set(
+            currentShell,
+            shell({
+              updatedAt: time,
+              pendingRuntimeRequest: { id: RuntimeRequestId.make(id), kind, createdAt: time },
+            }),
+          );
+        };
+        yield* waitOn("request-a", NOW);
+        yield* relay.publishThread(THREAD_ID);
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.length, 1);
+
+        yield* waitOn("request-b", "2026-09-04T12:01:00.000Z");
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.length, 2);
+        assert.equal(publications[1]?.state?.updatedAt, "2026-09-04T12:01:00.000Z");
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "publishes a second completed run even when the intermediate running phase was missed",
+    () =>
+      Effect.gen(function* () {
+        const { relay, currentShell, publications } = yield* makeTestRelay();
+        const first = DateTime.makeUnsafe(NOW);
+        const completed = (id: string, at: DateTime.Utc) =>
+          shell({
+            status: "completed",
+            latestRunId: RunId.make(id),
+            latestRunCompletedAt: at,
+            updatedAt: at,
+          });
+        yield* Ref.set(currentShell, completed("first", first));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.length, 1);
+        assert.equal(publications[0]?.state?.phase, "completed");
+
+        const next = DateTime.add(first, { seconds: 35 });
+        yield* Ref.set(currentShell, completed("next", next));
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.length, 2);
+        assert.include(publications[1]?.state, {
+          phase: "completed",
+          updatedAt: DateTime.formatIso(next),
+        });
+      }).pipe(Effect.scoped),
   );
 });

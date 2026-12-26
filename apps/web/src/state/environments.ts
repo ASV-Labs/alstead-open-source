@@ -3,9 +3,9 @@ import {
   connectionCatalogDisplayUrl,
   hasRelayRoute,
   type EnvironmentPresentation as BaseEnvironmentPresentation,
-} from "@t3tools/client-runtime/connection";
-import { Discovery } from "@t3tools/client-runtime/relay";
-import type { EnvironmentId } from "@t3tools/contracts";
+} from "@alstead/client-runtime/connection";
+import { Discovery } from "@alstead/client-runtime/relay";
+import type { EnvironmentId } from "@alstead/contracts";
 import * as Option from "effect/Option";
 import { useMemo } from "react";
 

@@ -1,5 +1,5 @@
 {
-  "name": "@t3tools/source-control-azure-devops",
+  "name": "@alstead/source-control-azure-devops",
   "private": true,
   "type": "module",
   "exports": {
@@ -45,16 +45,16 @@
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {
-    "@t3tools/contracts": "workspace:*",
-    "@t3tools/shared": "workspace:*",
-    "@t3tools/source-control-core": "workspace:*",
+    "@alstead/contracts": "workspace:*",
+    "@alstead/shared": "workspace:*",
+    "@alstead/source-control-core": "workspace:*",
     "diff": "8.0.3",
     "effect": "catalog:"
   },
   "devDependencies": {
+    "@alstead/source-control-testing": "workspace:*",
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
-    "@t3tools/source-control-testing": "workspace:*",
     "@types/node": "catalog:",
     "vite-plus": "catalog:"
   }

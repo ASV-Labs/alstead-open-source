@@ -7,7 +7,12 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 
-import { constrainAuxiliaryPaneWidth, type WorkspacePaneLayout } from "../../lib/layout";
+import { View } from "react-native";
+import {
+  constrainAuxiliaryPaneWidth,
+  FOLDABLE_DUAL_CANVAS_MIN_WIDTH,
+  type WorkspacePaneLayout,
+} from "../../lib/layout";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
 import { WORKSPACE_PANE_TIMING } from "./workspace-pane-animation";
 import { WorkspacePaneDivider } from "./workspace-pane-divider";
@@ -106,10 +111,15 @@ export function WorkspaceInspectorPane(props: {
   }, [inspectorWidth]);
   const resizeBy = useCallback(
     (delta: number) => {
+      const minMainWidth =
+        panes.contentPaneWidth < 820 && panes.contentPaneWidth >= FOLDABLE_DUAL_CANVAS_MIN_WIDTH
+          ? 280
+          : undefined;
       setAuxiliaryPaneWidth(
         constrainAuxiliaryPaneWidth({
           preferredWidth: resizeStartWidth.current + delta,
           availableWidth: panes.contentPaneWidth,
+          minMainWidth,
         }),
       );
     },
@@ -119,17 +129,30 @@ export function WorkspaceInspectorPane(props: {
     setResizing(false);
   }, []);
 
+  const hingeGap = panes.auxiliaryPaneGap ?? 0;
+  const hingeAligned = panes.hingeAligned === true;
+
   return (
     <>
       {inspectorVisible ? (
-        <WorkspacePaneDivider
-          accessibilityLabel="Resize detail pane"
-          currentWidth={inspectorWidth ?? 0}
-          resizeDirection={-1}
-          onResizeStart={beginResize}
-          onResizeBy={resizeBy}
-          onResizeEnd={endResize}
-        />
+        hingeGap > 0 ? (
+          <View
+            accessibilityLabel="Foldable hinge gap"
+            className="shrink-0 bg-header"
+            style={{ width: hingeGap }}
+          />
+        ) : hingeAligned ? (
+          <View accessibilityLabel="Foldable crease seam" className="w-[1px] shrink-0 bg-border" />
+        ) : (
+          <WorkspacePaneDivider
+            accessibilityLabel="Resize detail pane"
+            currentWidth={inspectorWidth ?? 0}
+            resizeDirection={-1}
+            onResizeStart={beginResize}
+            onResizeBy={resizeBy}
+            onResizeEnd={endResize}
+          />
+        )
       ) : null}
       {inspectorSupported ? (
         <Animated.View

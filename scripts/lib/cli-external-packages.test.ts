@@ -34,7 +34,7 @@ const decodeManifest = Schema.decodeUnknownSync(Schema.fromJsonString(PackageMan
 
 describe("shouldBundleCliDependency", () => {
   it("bundles ordinary runtime dependencies", () => {
-    for (const id of ["effect", "@effect/platform", "hono", "@t3tools/shared/HostProcess"]) {
+    for (const id of ["effect", "@effect/platform", "hono", "@alstead/shared/HostProcess"]) {
       assert.strictEqual(shouldBundleCliDependency(id), true, id);
     }
   });
@@ -285,6 +285,34 @@ var x = 1;
     const result = findInlinedExternalPackages("var x = 1; // node_modules/node-pty/lib.js");
     assert.strictEqual(result.regionCount, 0);
     assert.deepStrictEqual(result.inlined, []);
+  });
+
+  it("falls back to sourcemap sources when Rolldown 8.4+ omits region comments", () => {
+    const cleanSourceMap = JSON.stringify({
+      sources: [
+        "../../../node_modules/.pnpm/effect@4.0.2/node_modules/effect/dist/index.js",
+        "../../src/bin.ts",
+      ],
+    });
+    const clean = findInlinedExternalPackages("export const ok = 1;", cleanSourceMap);
+    assert.strictEqual(clean.regionCount, 2);
+    assert.deepStrictEqual(clean.inlinedPackages, ["effect"]);
+    assert.deepStrictEqual(clean.inlined, []);
+
+    const badSourceMap = JSON.stringify({
+      sources: [
+        "../../../node_modules/.pnpm/effect@4.0.2/node_modules/effect/dist/index.js",
+        "../../../node_modules/.pnpm/node-pty@1.2.0/node_modules/node-pty/lib/index.js",
+        "../../node_modules/@ff-labs/fff-node/dist/src/index.js",
+      ],
+    });
+    const bad = findInlinedExternalPackages("export const bad = 1;", badSourceMap);
+    assert.strictEqual(bad.regionCount, 3);
+    assert.deepStrictEqual(bad.inlined, ["@ff-labs/fff-node", "node-pty"]);
+
+    const invalid = findInlinedExternalPackages("export const x = 1;", "{not-json");
+    assert.strictEqual(invalid.regionCount, 0);
+    assert.deepStrictEqual(invalid.inlined, []);
   });
 });
 

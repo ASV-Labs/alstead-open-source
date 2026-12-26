@@ -11,8 +11,8 @@ import {
   type MorningBriefStateResponse,
   type MorningBriefTeamworkReport,
   type TaskLane,
-} from "@t3tools/contracts";
-import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/contracts";
+import { createEnvironmentRpcCommand } from "@alstead/client-runtime/state/runtime";
 import {
   ArrowUpRightIcon,
   CpuIcon,
@@ -771,7 +771,7 @@ export const MorningDeskBriefCardView = memo(function MorningDeskBriefCardView({
             <div className="space-y-1">
               <p
                 data-morning-brief-summary="true"
-                className="font-sans text-xs leading-relaxed text-card-foreground/85"
+                className="whitespace-pre-line font-sans text-xs leading-relaxed text-card-foreground/85"
               >
                 {activeBrief.summary}
               </p>

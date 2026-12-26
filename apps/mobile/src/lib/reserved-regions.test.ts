@@ -196,3 +196,106 @@ describe("Galaxy Z Fold 8, Fold 8 Ultra & tabletop posture", () => {
     expect(deriveTabletopSplit({ ...tabletop, posture: "flat" })).toBeNull();
   });
 });
+
+describe("iPhone Duo full posture lock-in", () => {
+  it("keeps iPhone Duo cover screen (466pt) in compact single-column mode", () => {
+    const duoCover: NativeLayoutMetrics = {
+      width: 466,
+      height: 932,
+      hasHinge: true,
+      posture: "flat",
+      horizontalSizeClass: "compact",
+      verticalBarEdge: "none",
+      safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+      reservedRegions: [],
+    };
+    const layout = deriveLayout({ ...duoCover, nativeMetrics: duoCover });
+    expect(layout.usesSplitView).toBe(false);
+    expect(deriveTabletopSplit(duoCover)).toBeNull();
+  });
+
+  it("opens split and Dual-Canvas inspector cleanly on iPhone Duo inner portrait (626pt)", () => {
+    const duoPortrait: NativeLayoutMetrics = {
+      width: 626,
+      height: 834,
+      hasHinge: true,
+      posture: "book",
+      horizontalSizeClass: "regular",
+      verticalBarEdge: "none",
+      safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+      reservedRegions: [{ kind: "division", x: 308, y: 0, width: 10, height: 834 }],
+    };
+    const layout = deriveLayout({ ...duoPortrait, nativeMetrics: duoPortrait });
+    expect(layout.usesSplitView).toBe(true);
+    expect(layout.hasHinge).toBe(true);
+    expect(layout.listPaneWidth).toBe(308);
+    expect(layout.listPaneGap).toBe(10);
+
+    const panes = deriveWorkspacePaneLayout({
+      layout,
+      viewportWidth: duoPortrait.width,
+      primarySidebarPreferredVisible: true,
+      auxiliaryPanePreferredVisible: true,
+      auxiliaryPaneRole: "inspector",
+    });
+    expect(panes).toEqual({
+      primarySidebarVisible: false,
+      primarySidebarSuppressedByAuxiliary: true,
+      contentPaneWidth: 626,
+      supportsAuxiliaryPane: true,
+      auxiliaryPaneVisible: true,
+      auxiliaryPaneWidth: 308,
+      auxiliaryPaneGap: 10,
+      hingeAligned: true,
+    });
+  });
+
+  it("aligns Dual-Canvas to the book hinge on iPhone Duo landscape (960x560) with verticalBarEdge", () => {
+    const duoBook: NativeLayoutMetrics = {
+      ...innerDisplay,
+      hasHinge: true,
+      posture: "book",
+      reservedRegions: [{ kind: "division", x: 456, y: 0, width: 48, height: 560 }],
+    };
+    const layout = deriveLayout({ ...duoBook, nativeMetrics: duoBook });
+    const panes = deriveWorkspacePaneLayout({
+      layout,
+      viewportWidth: duoBook.width,
+      primarySidebarPreferredVisible: true,
+      auxiliaryPanePreferredVisible: true,
+      auxiliaryPaneRole: "inspector",
+    });
+    expect(panes.primarySidebarSuppressedByAuxiliary).toBe(true);
+    expect(panes.primarySidebarVisible).toBe(false);
+    expect(panes.supportsAuxiliaryPane).toBe(true);
+    expect(panes.auxiliaryPaneVisible).toBe(true);
+    expect(panes.auxiliaryPaneWidth).toBe(456);
+    expect(panes.auxiliaryPaneGap).toBe(48);
+  });
+
+  it("activates Tabletop Flex Mode on iPhone Duo with horizontal division (explicit or inferred)", () => {
+    const duoTabletopExplicit: NativeLayoutMetrics = {
+      ...innerDisplay,
+      hasHinge: true,
+      posture: "tabletop",
+      reservedRegions: [{ kind: "division", x: 0, y: 260, width: 960, height: 40 }],
+    };
+    expect(deriveTabletopSplit(duoTabletopExplicit)).toEqual({
+      upperHeight: 260,
+      hingeHeight: 40,
+      lowerHeight: 260,
+    });
+
+    // Backwards-compatible inference when iOS UIKit emits horizontal division with hasHinge=true
+    const duoTabletopInferred: NativeLayoutMetrics = {
+      ...innerDisplay,
+      hasHinge: true,
+      reservedRegions: [{ kind: "division", x: 0, y: 260, width: 960, height: 40 }],
+    };
+    expect(deriveTabletopSplit(duoTabletopInferred)).toEqual({
+      upperHeight: 260,
+      hingeHeight: 40,
+      lowerHeight: 260,
+    });
+  });
+});

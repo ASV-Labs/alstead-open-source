@@ -1,5 +1,7 @@
-import { AcpRegistryOperationError, ProviderInstanceId } from "@t3tools/contracts";
+import { AcpRegistryOperationError, ProviderInstanceId } from "@alstead/contracts";
 import { AcpRegistrySettings } from "../settings.ts";
+import * as EffectAcpErrors from "effect-acp/errors";
+import { acpRegistryPromptFailure } from "./adapter.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -453,4 +455,49 @@ describe("acpRegistrySnapshotReadiness", () => {
       });
     }),
   );
+
+  it("classifies ACP registry prompt failures cleanly across rate limits, auth, and validation", () => {
+    const authFailure = acpRegistryPromptFailure(
+      "test-agent",
+      new EffectAcpErrors.AcpRequestError({
+        code: -32000,
+        errorMessage: "Authentication required",
+      }),
+    );
+    expect(authFailure.class).toBe("permission_error");
+    expect(authFailure.retryable).toBe(false);
+    expect(authFailure.code).toBe("-32000");
+
+    const invalidModel = acpRegistryPromptFailure(
+      "test-agent",
+      new EffectAcpErrors.AcpRequestError({
+        code: -32602,
+        errorMessage: "Unsupported model 'missing-model'",
+      }),
+    );
+    expect(invalidModel.class).toBe("validation_error");
+    expect(invalidModel.retryable).toBe(false);
+
+    const rateLimit = acpRegistryPromptFailure(
+      "test-agent",
+      new EffectAcpErrors.AcpRequestError({
+        code: -32603,
+        errorMessage: "Internal error",
+        data: { http_status: 429, message: "Rate limit exceeded", retry_after: 60 },
+      }),
+    );
+    expect(rateLimit.class).toBe("usage_limit");
+    expect(rateLimit.retryable).toBe(true);
+    expect(rateLimit.resetAt).toBeDefined();
+
+    const mistralRateLimit = acpRegistryPromptFailure(
+      "mistral-vibe",
+      new EffectAcpErrors.AcpRequestError({
+        code: -31001,
+        errorMessage: "Too many requests",
+      }),
+    );
+    expect(mistralRateLimit.class).toBe("usage_limit");
+    expect(mistralRateLimit.retryable).toBe(true);
+  });
 });

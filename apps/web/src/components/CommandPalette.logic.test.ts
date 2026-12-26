@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@alstead/contracts";
 import type { Project, Thread } from "../types";
 import { makeThreadFixture } from "../test-fixtures";
 import {
@@ -9,6 +9,7 @@ import {
   buildProjectActionItems,
   buildThreadActionItems,
   buildLinkedThreadActionItems,
+  buildWorkbenchCommandSpecs,
   enumerateCommandPaletteItems,
   filterPinnedBrowseEntries,
   filterCommandPaletteGroups,
@@ -890,5 +891,100 @@ describe("virtualized command palette rows", () => {
     expect(findHighlightedCommandPaletteItem(groups, "thread-b")?.value).toBe("thread-b");
     expect(findHighlightedCommandPaletteItem(groups, "offline")).toBeNull();
     expect(findHighlightedCommandPaletteItem(groups, null)).toBeNull();
+  });
+});
+
+describe("buildWorkbenchCommandSpecs", () => {
+  const fullContext = {
+    hasActiveThread: true,
+    isGitRepo: true,
+    diffLayout: "stacked" as const,
+    canToggleTerminal: true,
+    canOperateTerminal: true,
+    canOperateActiveThread: true,
+    activeThreadPinned: false,
+    canPinActiveThread: true,
+    activeThreadSettled: false,
+    canSettleActiveThread: true,
+    activeThreadSnoozed: false,
+    canSnoozeActiveThread: true,
+    canArchiveActiveThread: true,
+  };
+
+  it("always registers Toggle sidebar even without an active thread", () => {
+    const specs = buildWorkbenchCommandSpecs({
+      ...fullContext,
+      hasActiveThread: false,
+    });
+    expect(specs.map((spec) => [spec.id, spec.shortcutCommand])).toEqual([
+      ["toggle-sidebar", "sidebar.toggle"],
+    ]);
+  });
+
+  it("registers full Linear/Cursor workbench commands for a fully permitted git thread", () => {
+    const specs = buildWorkbenchCommandSpecs(fullContext);
+    expect(specs.map((spec) => [spec.id, spec.title, spec.shortcutCommand])).toEqual([
+      ["toggle-sidebar", "Toggle sidebar", "sidebar.toggle"],
+      ["toggle-terminal", "Toggle terminal", "terminal.toggle"],
+      ["new-terminal", "New terminal", "terminal.new"],
+      ["split-terminal", "Split terminal", "terminal.split"],
+      ["toggle-diff-panel", "Toggle diff panel", "diff.toggle"],
+      ["toggle-diff-layout", "Switch diff to split view", undefined],
+      ["toggle-collapse-all-diff-files", "Collapse or expand all diff files", undefined],
+      ["rename-thread", "Rename thread", undefined],
+      ["toggle-pin-thread", "Pin thread", undefined],
+      ["toggle-settle-thread", "Settle thread", undefined],
+      ["toggle-snooze-thread", "Snooze thread...", undefined],
+      ["archive-thread", "Archive thread", undefined],
+    ]);
+
+    const toggled = buildWorkbenchCommandSpecs({
+      ...fullContext,
+      diffLayout: "split",
+      activeThreadPinned: true,
+      activeThreadSettled: true,
+      activeThreadSnoozed: true,
+      canSnoozeActiveThread: false,
+      canArchiveActiveThread: false,
+    });
+    expect(toggled.find((spec) => spec.id === "toggle-diff-layout")?.title).toBe(
+      "Switch diff to stacked view",
+    );
+    expect(toggled.find((spec) => spec.id === "toggle-pin-thread")?.title).toBe("Unpin thread");
+    expect(toggled.find((spec) => spec.id === "toggle-settle-thread")?.title).toBe(
+      "Un-settle thread",
+    );
+    expect(toggled.find((spec) => spec.id === "toggle-snooze-thread")?.title).toBe(
+      "Wake snoozed thread",
+    );
+    expect(toggled.find((spec) => spec.id === "archive-thread")).toBeUndefined();
+  });
+
+  it("gates diff commands on isGitRepo, terminal commands on terminal scopes, and thread mutations on orchestration operate scope", () => {
+    const nonGitReadOnly = buildWorkbenchCommandSpecs({
+      ...fullContext,
+      isGitRepo: false,
+      canToggleTerminal: true,
+      canOperateTerminal: false,
+      canOperateActiveThread: false,
+    });
+    expect(nonGitReadOnly.map((spec) => spec.id)).toEqual(["toggle-sidebar", "toggle-terminal"]);
+
+    const noTerminalAccess = buildWorkbenchCommandSpecs({
+      ...fullContext,
+      canToggleTerminal: false,
+      canOperateTerminal: false,
+      canPinActiveThread: false,
+      canSettleActiveThread: false,
+      canSnoozeActiveThread: false,
+    });
+    expect(noTerminalAccess.map((spec) => spec.id)).toEqual([
+      "toggle-sidebar",
+      "toggle-diff-panel",
+      "toggle-diff-layout",
+      "toggle-collapse-all-diff-files",
+      "rename-thread",
+      "archive-thread",
+    ]);
   });
 });

@@ -3,6 +3,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   DEFAULT_TASK_ROUTING_POLICY,
+  isPrivateNetworkAddress,
   type ActiveLocalModelSelection,
   type BenchmarkLocalModelsInput,
   type BenchmarkLocalModelsResult,
@@ -14,14 +15,14 @@ import {
   type TaskLane,
   type TaskRoutingPolicy,
   type TaskRoutingPolicyPatch,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   buildAutoTunePolicyPatch,
   deriveAvailableLocalModelsFromServers,
   mergeTaskRoutingPolicyPatch,
   previewJevRouteLocally,
-} from "@t3tools/client-runtime/task-routing";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/task-routing";
+import { squashAtomCommandFailure } from "@alstead/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -61,6 +62,9 @@ export interface LocalComputeController {
   readonly canRead: boolean;
   readonly canOperate: boolean;
   readonly hasLocalInference: boolean;
+  readonly inferenceServersById: Readonly<
+    Record<string, { readonly enabled: boolean; readonly baseUrl: string }>
+  >;
   readonly snapshot: LocalComputeTelemetrySnapshot;
   readonly loading: boolean;
   readonly busy: boolean;
@@ -255,11 +259,21 @@ export function useLocalComputeController(
     ],
   );
 
+  const inferenceServersById = useMemo(() => {
+    const map: Record<string, { readonly enabled: boolean; readonly baseUrl: string }> = {};
+    for (const server of serverSnapshots) {
+      map[server.id] = { enabled: server.enabled, baseUrl: server.baseUrl };
+    }
+    return map;
+  }, [serverSnapshots]);
+
   const hasLocalInference =
     snapshot.isLocal ||
     snapshot.availableModels.length > 0 ||
     snapshot.loadedModels.length > 0 ||
-    serverSnapshots.some((s) => s.enabled && s.status === "ready");
+    serverSnapshots.some(
+      (s) => s.enabled && s.status === "ready" && isPrivateNetworkAddress(s.baseUrl),
+    );
 
   const switchModel = useCallback(
     async (serverId: InferenceServerId, modelId: string, lane?: TaskLane) => {
@@ -526,6 +540,7 @@ export function useLocalComputeController(
     canRead,
     canOperate,
     hasLocalInference,
+    inferenceServersById,
     snapshot,
     loading,
     busy,

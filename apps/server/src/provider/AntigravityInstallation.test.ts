@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Crypto from "effect/Crypto";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -128,6 +128,7 @@ interface HarnessOptions {
   readonly contentEncoding?: string;
   readonly platform?: NodeJS.Platform;
   readonly path?: string;
+  readonly environment?: NodeJS.ProcessEnv;
   readonly previous?: boolean;
   readonly fileSystem?: FileSystem.FileSystem;
   readonly validate?: AntigravityInstallation.AntigravityInstallationOptions["validate"];
@@ -186,7 +187,10 @@ const makeHarness = Effect.fn("test.makeAntigravityInstallation")(function* (
     Effect.provideService(FileSystem.FileSystem, trackedFs),
     Effect.provideService(HostProcess.Platform, platform),
     Effect.provideService(HostProcess.Architecture, "x64"),
-    Effect.provideService(HostProcess.Environment, { PATH: options.path ?? "" }),
+    Effect.provideService(
+      HostProcess.Environment,
+      options.environment ?? { PATH: options.path ?? "" },
+    ),
     Effect.provideService(
       HttpClient.HttpClient,
       HttpClient.make((request) =>
@@ -449,6 +453,110 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
         yield* expectPreviousRelease(installation);
       }
     }),
+  );
+
+  it.effect(
+    "scrubs ambient cross-provider API keys and host tokens when spawning the validation runtime",
+    () =>
+      Effect.gen(function* () {
+        const encoder = new TextEncoder();
+        const decodeRequest = Schema.decodeUnknownEffect(
+          Schema.fromJsonString(
+            Schema.Struct({
+              id: Schema.Union([Schema.String, Schema.Number]),
+              method: Schema.String,
+            }),
+          ),
+        );
+        const capturedEnvs: Array<Record<string, string | undefined>> = [];
+        const spawner = ChildProcessSpawner.make(
+          Effect.fn("test.spawnAntigravityValidatorEnvCheck")(function* (command) {
+            if (command._tag !== "StandardCommand") {
+              return yield* Effect.die("Expected StandardCommand.");
+            }
+            capturedEnvs.push({ ...command.options.env });
+            const helper = command.args[0] === "-e";
+            const output = yield* Queue.unbounded<Uint8Array>();
+            const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+            const terminate = Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)).pipe(
+              Effect.asVoid,
+            );
+            yield* Effect.addFinalizer(() =>
+              terminate.pipe(Effect.andThen(Queue.shutdown(output))),
+            );
+            return ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(helper ? 1 : 2),
+              exitCode: helper
+                ? Effect.succeed(ChildProcessSpawner.ExitCode(0))
+                : Deferred.await(exited),
+              isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
+              kill: () => terminate,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.forEach((bytes: Uint8Array) =>
+                Effect.gen(function* () {
+                  const request = yield* decodeRequest(new TextDecoder().decode(bytes)).pipe(
+                    Effect.orDie,
+                  );
+                  yield* Queue.offer(
+                    output,
+                    encoder.encode(
+                      `${encodeJsonString({
+                        jsonrpc: "2.0",
+                        id: request.id,
+                        result: {
+                          ...antigravityInitialize,
+                          protocolVersion: 2,
+                          agentInfo: { name: "antigravity-acp", version: "fixture-new" },
+                        },
+                      })}\n`,
+                    ),
+                  );
+                }),
+              ),
+              stdout: helper ? Stream.empty : Stream.fromQueue(output),
+              stderr: helper
+                ? Stream.make(
+                    encoder.encode(
+                      `${ANTIGRAVITY_AUTH_BROWSER_MARKER}${encodeJsonString(command.args.at(-1))}\n`,
+                    ),
+                  )
+                : Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            });
+          }),
+        );
+        const { installation } = yield* makeHarness({
+          previous: true,
+          useDefaultValidation: true,
+          environment: {
+            PATH: "/usr/bin",
+            ANTHROPIC_API_KEY: "sk-ant-leak",
+            OPENAI_API_KEY: "sk-openai-leak",
+            XAI_API_KEY: "xai-leak",
+            AWS_SECRET_ACCESS_KEY: "aws-leak",
+            GITHUB_TOKEN: "ghp-leak",
+            ALSTEAD_INTERNAL_TOKEN: "alstead-leak",
+            GEMINI_API_KEY: "gemini-leak",
+            GOOGLE_API_KEY: "google-leak",
+          },
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+        yield* installation.start;
+        expect((yield* terminalState(installation)).phase).toBe("succeeded");
+        expect(capturedEnvs.length).toBeGreaterThanOrEqual(2);
+        for (const env of capturedEnvs) {
+          expect(env.PATH).toBe("/usr/bin");
+          expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+          expect(env.OPENAI_API_KEY).toBeUndefined();
+          expect(env.XAI_API_KEY).toBeUndefined();
+          expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+          expect(env.GITHUB_TOKEN).toBeUndefined();
+          expect(env.ALSTEAD_INTERNAL_TOKEN).toBeUndefined();
+          expect(env.GEMINI_API_KEY).toBeUndefined();
+          expect(env.GOOGLE_API_KEY).toBeUndefined();
+        }
+      }),
   );
 
   it.effect("accepts an encoded Content-Length when the body is compressed", () =>

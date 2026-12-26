@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -61,6 +61,12 @@ export const layer = McpToolAccess.toLayer(CoworkToolkit, {
             Effect.orElseSucceed(() => []),
           )
         : [];
+      const hopToken =
+        CoworkService.extractHopTokenFromCallerAgentId(input.callerAgentId) ??
+        cowork.resolveActiveHopToken?.(
+          trustedCaller.authenticatedCallerId,
+          trustedCaller.authenticatedCallerLabel,
+        );
       return yield* cowork
         .query(
           {
@@ -73,7 +79,10 @@ export const layer = McpToolAccess.toLayer(CoworkToolkit, {
             ...(input.visitedAgents !== undefined ? { visitedAgents: input.visitedAgents } : {}),
             ...(serverWatchlist.length > 0 ? { customWatchlist: serverWatchlist } : {}),
           },
-          trustedCaller,
+          {
+            ...trustedCaller,
+            ...(hopToken !== undefined ? { hopToken } : {}),
+          },
         )
         .pipe(
           Effect.mapError(

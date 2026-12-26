@@ -1048,7 +1048,7 @@ export type ResponseStreamingMode = typeof ResponseStreamingMode.Type;
 /**
  * Which of Workshop's MCP tools a new provider session gets. `lean` lists only the orchestration,
  * thread, project, worktree, secret and scheduling tools, so the agent gets no browser or device
- * tools (the user's own Browser and Device panels are unaffected); `full` lists every tool. See `@t3tools/provider-core/server/mcpToolProfile`.
+ * tools (the user's own Browser and Device panels are unaffected); `full` lists every tool. See `@alstead/provider-core/server/mcpToolProfile`.
  */
 export const AgentToolProfile = Schema.Literals(["full", "lean"]);
 export type AgentToolProfile = typeof AgentToolProfile.Type;
@@ -1274,7 +1274,7 @@ export const ServerSettings = Schema.Struct({
   ),
   /**
    * Whether agents may drive the in-app preview browser. Turning this off
-   * withholds the MCP credential, so the `t3-code` server (and with it every
+   * withholds the MCP credential, so the `alstead` server (and with it every
    * `preview_*` tool) is never attached to a provider session, and the prompt
    * text describing those tools is dropped along with them. The user's own
    * browser panel is unaffected — this gates agent access only.
@@ -1409,10 +1409,10 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   /**
-   * Null means inherit: the repository's t3.json, then "local". The old
+   * Null means inherit: the repository's alstead.json, then "local". The old
    * default "local" was never persisted (defaults are stripped on write), so
    * it now decodes as inherit, which resolves the same way because the old
-   * chain also let t3.json outrank the environment. Null stays off the wire
+   * chain also let alstead.json outrank the environment. Null stays off the wire
    * so older clients, which require a literal here, keep decoding.
    */
   defaultThreadEnvMode: OmittedWhenNull(ThreadEnvMode),
@@ -1420,7 +1420,7 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
   /**
-   * Null defers to the repository's t3.json, then to recursive. A value
+   * Null defers to the repository's alstead.json, then to recursive. A value
    * picked on a newer server decodes as null here rather than failing the
    * whole settings snapshot for an older client.
    */
@@ -1874,13 +1874,23 @@ export function requiredScopesForServerSettingsPatch(
 
 /**
  * Project scripts run on the host when a worktree is created or a thread
- * settles, so a project mutation that carries them needs the same grant as
- * saving project scripts through settings, on top of `orchestration:operate`.
+ * settles, creating or repointing a project controls which host directory is
+ * treated as a trusted workspace, and deleting a project is destructive. Those
+ * mutations need `settings:write` (matching host-configuration policy) on top
+ * of `orchestration:operate`; ordinary metadata updates need only
+ * `orchestration:operate`.
  */
 export function requiredScopesForProjectMutation(
   mutation: ProjectMutation,
 ): ReadonlyArray<AuthEnvironmentScope> {
-  if (mutation.type === "project.delete" || mutation.scripts === undefined) {
+  if (
+    mutation.type === "project.create" ||
+    mutation.type === "project.delete" ||
+    mutation.workspaceRoot !== undefined
+  ) {
+    return [AuthOrchestrationOperateScope, AuthSettingsWriteScope];
+  }
+  if (mutation.scripts === undefined) {
     return [AuthOrchestrationOperateScope];
   }
   return [

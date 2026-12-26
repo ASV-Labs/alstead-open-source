@@ -203,5 +203,33 @@ it.layer(layerTest)("WorkspacePathsLive", (it) => {
         );
       }),
     );
+
+    it.effect("rejects NUL bytes in workspace roots and relative paths", () =>
+      Effect.gen(function* () {
+        const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
+        const cwd = yield* makeTempDir();
+
+        const rootErr = yield* workspacePaths
+          .normalizeWorkspaceRoot(`${cwd}\0/evil`)
+          .pipe(Effect.flip);
+        expect(rootErr).toBeInstanceOf(WorkspacePaths.WorkspaceRootNotExistsError);
+
+        const relErr = yield* workspacePaths
+          .resolveRelativePathWithinRoot({
+            workspaceRoot: cwd,
+            relativePath: "src/index.ts\0.txt",
+          })
+          .pipe(Effect.flip);
+        expect(relErr).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+
+        const cwdNulErr = yield* workspacePaths
+          .resolveRelativePathWithinRoot({
+            workspaceRoot: `${cwd}\0`,
+            relativePath: "src/index.ts",
+          })
+          .pipe(Effect.flip);
+        expect(cwdNulErr).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+      }),
+    );
   });
 });

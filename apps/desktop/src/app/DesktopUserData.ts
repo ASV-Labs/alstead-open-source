@@ -4,8 +4,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
-/** T3 Code profiles, newest first, whose Windows `Local State` seeds Haven's. */
-const LEGACY_WINDOWS_PROFILES = ["t3code-v2", "T3 Code (Alpha)", "t3code"] as const;
+const LEGACY_WINDOWS_PROFILES: ReadonlyArray<string> = [];
 
 export class DesktopUserDataInitializationError extends Schema.TaggedError<DesktopUserDataInitializationError>()(
   "DesktopUserDataInitializationError",

@@ -13,16 +13,16 @@ import {
   ProviderInstanceId,
   type ModelSelection,
   type ServerProvider,
-} from "@t3tools/contracts";
-import { createModelCapabilities, createModelSelection } from "@t3tools/shared/model";
+} from "@alstead/contracts";
+import { createModelCapabilities, createModelSelection } from "@alstead/shared/model";
 
-import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import type { ProviderInstance } from "@alstead/provider-core/server/driver";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "./TextGeneration.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as Layer from "effect/Layer";
-import { buildThreadTitlePrompt } from "@t3tools/provider-core/server/textGenerationPrompts";
+import { buildThreadTitlePrompt } from "@alstead/provider-core/server/textGenerationPrompts";
 
 const makeStubTextGeneration = (
   overrides: Partial<TextGeneration.TextGeneration["Service"]>,
@@ -246,6 +246,7 @@ describe("TextGeneration local-first background writing", () => {
     readonly selection?: ModelSelection;
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
     readonly projectId?: ProjectId;
+    readonly requireLocalOnly?: boolean;
   }) =>
     Effect.gen(function* () {
       const calls: Array<ModelSelection> = [];
@@ -281,6 +282,9 @@ describe("TextGeneration local-first background writing", () => {
           message: "Add the local model switch",
           modelSelection: input.selection ?? DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
           ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+          ...(input.requireLocalOnly === undefined
+            ? {}
+            : { requireLocalOnly: input.requireLocalOnly }),
         })
         .pipe(Effect.result);
       return { calls, result };
@@ -405,6 +409,23 @@ describe("TextGeneration local-first background writing", () => {
       });
       expect(calls.map((selection) => selection.instanceId)).toEqual([codexId]);
     }),
+  );
+
+  it.effect(
+    "refuses cloud fallback when requireLocalOnly is true even if textGenerationFallback is any",
+    () =>
+      Effect.gen(function* () {
+        const { calls, result } = yield* run({
+          local: { status: "error" },
+          settings: { textGenerationFallback: "any" },
+          requireLocalOnly: true,
+        });
+        expect(calls).toEqual([]);
+        expect(Result.isFailure(result)).toBe(true);
+        if (Result.isFailure(result)) {
+          expect(result.failure.detail).toContain("Local-only execution policy");
+        }
+      }),
   );
 
   it.effect("leaves a picked model in place when fallback is off", () =>

@@ -14,8 +14,10 @@ import {
 } from "./auth.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { MORNING_BRIEF_WS_METHODS } from "./morningBrief.ts";
+import { PERSISTENT_WS_METHODS } from "./persistentMode.ts";
 import { SECURITY_SCAN_WS_METHODS } from "./securityScan.ts";
 import { COWORK_WS_METHODS } from "./cowork.ts";
+import { HALO_WS_METHODS } from "./halo.ts";
 import { WS_METHODS } from "./rpc.ts";
 import { TASK_ROUTING_WS_METHODS } from "./taskRouting.ts";
 
@@ -25,6 +27,20 @@ export const MORNING_BRIEF_RPC_SCOPES = {
   [MORNING_BRIEF_WS_METHODS.morningBriefGenerateNow]: AuthOrchestrationOperateScope,
   [MORNING_BRIEF_WS_METHODS.morningBriefUpdatePolicy]: AuthOrchestrationOperateScope,
   [MORNING_BRIEF_WS_METHODS.morningBriefDismiss]: AuthOrchestrationOperateScope,
+} as const;
+
+/** Scopes for `persistent.*` endpoints in `WsWorkshopRpcGroup`. */
+export const PERSISTENT_RPC_SCOPES = {
+  [PERSISTENT_WS_METHODS.persistentListSessions]: AuthOrchestrationReadScope,
+  [PERSISTENT_WS_METHODS.persistentGetSession]: AuthOrchestrationReadScope,
+  [PERSISTENT_WS_METHODS.persistentReadArtifact]: AuthOrchestrationReadScope,
+  [PERSISTENT_WS_METHODS.persistentGetCapabilities]: AuthOrchestrationReadScope,
+  [PERSISTENT_WS_METHODS.persistentCreateSession]: AuthOrchestrationOperateScope,
+  [PERSISTENT_WS_METHODS.persistentPauseSession]: AuthOrchestrationOperateScope,
+  [PERSISTENT_WS_METHODS.persistentResumeSession]: AuthOrchestrationOperateScope,
+  [PERSISTENT_WS_METHODS.persistentCancelSession]: AuthOrchestrationOperateScope,
+  [PERSISTENT_WS_METHODS.persistentSteerSession]: AuthOrchestrationOperateScope,
+  [PERSISTENT_WS_METHODS.persistentExtendDeadline]: AuthOrchestrationOperateScope,
 } as const;
 
 /** Scopes for `securityScan.*` endpoints in `WsWorkshopRpcGroup`. */
@@ -45,6 +61,28 @@ export const COWORK_RPC_SCOPES = {
   [COWORK_WS_METHODS.coworkQuery]: AuthOrchestrationOperateScope,
   [COWORK_WS_METHODS.coworkListEscalations]: AuthOrchestrationReadScope,
   [COWORK_WS_METHODS.coworkResolveEscalation]: AuthAccessWriteScope,
+} as const;
+
+/** Scopes for `halo.*` endpoints in `WsWorkshopRpcGroup`. */
+export const HALO_RPC_SCOPES = {
+  [HALO_WS_METHODS.haloGetState]: AuthOrchestrationReadScope,
+  [HALO_WS_METHODS.haloSetArmed]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloKill]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloUpdateSettings]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloCheckPermissions]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloRequestPermission]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloRestartHelpers]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloResolveApproval]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloRevokeGrant]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloClearAnnotations]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloTestScreenshot]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloTestLocate]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloLiveContext]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloRunLocalProcedure]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloSaveWorkflow]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloDeleteWorkflow]: AuthAccessWriteScope,
+  [HALO_WS_METHODS.haloSubscribeState]: AuthOrchestrationReadScope,
+  [HALO_WS_METHODS.haloSubscribeOverlay]: AuthAccessWriteScope,
 } as const;
 
 /** Incremental client enforcement; the server still authorizes every request. */
@@ -110,8 +148,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.localModelsCheck]: AuthOrchestrationOperateScope,
   [TASK_ROUTING_WS_METHODS.localComputeBenchmarkModels]: AuthOrchestrationOperateScope,
   ...MORNING_BRIEF_RPC_SCOPES,
+  ...PERSISTENT_RPC_SCOPES,
   ...SECURITY_SCAN_RPC_SCOPES,
   ...COWORK_RPC_SCOPES,
+  ...HALO_RPC_SCOPES,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag =
@@ -178,6 +218,9 @@ export function clientRpcRequiredScopes(
           AuthTerminalOperateScope,
         ]
       : [AuthAccessWriteScope, AuthOrchestrationOperateScope, AuthSourceControlWriteScope];
+  }
+  if (Object.hasOwn(PERSISTENT_RPC_SCOPES, method)) {
+    return [PERSISTENT_RPC_SCOPES[method as keyof typeof PERSISTENT_RPC_SCOPES]];
   }
   if (Object.hasOwn(TASK_ROUTING_RPC_SCOPES, method)) {
     return [TASK_ROUTING_RPC_SCOPES[method as keyof typeof TASK_ROUTING_RPC_SCOPES]];

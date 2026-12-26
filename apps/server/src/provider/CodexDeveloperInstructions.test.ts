@@ -76,7 +76,7 @@ describe("Alstead Workshop browser developer instructions", () => {
   it("prefers the product-native preview tools in both collaboration modes", () => {
     {
       const instructions = toolInstructions(runtime, true);
-      NodeAssert.match(instructions, /t3-code/);
+      NodeAssert.match(instructions, /alstead/);
       NodeAssert.match(instructions, /preview_status/);
       NodeAssert.match(instructions, /preview_open/);
       NodeAssert.match(instructions, /Do not switch to global browser skills/);
@@ -105,7 +105,7 @@ describe("Alstead Workshop browser developer instructions", () => {
   it("gives a lean session the orchestration text without the visuals it cannot render", () => {
     const orchestration = (toolProfile?: "full" | "lean") =>
       buildCodexAdditionalContext(runtime, { browser: false, device: false, toolProfile })
-        .t3_code_orchestration!.value;
+        .alstead_orchestration!.value;
     NodeAssert.match(orchestration(), /html_render/);
     NodeAssert.equal(orchestration("full"), orchestration());
     NodeAssert.doesNotMatch(orchestration("lean"), /html_render/);
@@ -114,11 +114,11 @@ describe("Alstead Workshop browser developer instructions", () => {
 });
 
 function runtimeInstructions(runtime: Parameters<typeof buildCodexAdditionalContext>[0]) {
-  return buildCodexAdditionalContext(runtime).t3_code_runtime!.value;
+  return buildCodexAdditionalContext(runtime).alstead_runtime!.value;
 }
 function toolInstructions(
   runtime: Parameters<typeof buildCodexAdditionalContext>[0],
   available: boolean,
 ) {
-  return buildCodexAdditionalContext(runtime, available).t3_code_tools?.value ?? "";
+  return buildCodexAdditionalContext(runtime, available).alstead_tools?.value ?? "";
 }

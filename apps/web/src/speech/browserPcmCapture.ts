@@ -3,7 +3,7 @@ import type {
   VoiceRecorder,
   VoiceStreamingSession,
   VoiceTranscriptionOptions,
-} from "@t3tools/client-runtime/voice-input";
+} from "@alstead/client-runtime/voice-input";
 import workletUrl from "./pcmWorklet.ts?worker&url";
 
 type PreparedBrowserTranscription = PreparedVoiceTranscription & {
@@ -63,7 +63,7 @@ export function createBrowserPcmCapture(
       const captured = await new Promise<MediaStream>((resolve, reject) => {
         const onAbort = () => reject(captureSignal.reason);
         const permission = navigator.mediaDevices.getUserMedia({
-          audio: microphoneId ? { deviceId: { exact: microphoneId } } : true,
+          audio: microphoneId ? { deviceId: { ideal: microphoneId } } : true,
         });
         captureSignal.addEventListener("abort", onAbort, { once: true });
         void permission.then(

@@ -1,4 +1,4 @@
-import { AuthRelayWriteScope } from "@t3tools/contracts";
+import { AuthRelayWriteScope } from "@alstead/contracts";
 import { useState } from "react";
 
 import { useAlsteadAuth } from "../../cloud/AlsteadAuthContext";

@@ -496,4 +496,68 @@ class WatchAmbientStoreTest {
     assertEquals(20, snapshot.messages.map { it.text }.toSet().size)
     assertEquals(2, snapshot.projects.size)
   }
+
+  @Test
+  fun resolveProjectReturnsNullWhenPinnedProjectIsMissingInsteadOfFallingBack() {
+    val prefs = FakeWatchPrefsStore()
+    WatchAmbientStore.pinProjectWithStore(prefs, "env1::missing")
+    WatchAmbientStore.saveAmbientStateJsonWithStore(prefs, stateJsonWithTone("idle", "Idle"))
+
+    val projects = WatchAmbientStore.state.value.projects
+    assertEquals(2, projects.size)
+    assertNull(WatchAmbientStore.resolveProject(projects, "env1::missing"))
+    assertNull(WatchAmbientStore.state.value.activeProject)
+    // Unpinned watches still default to the first synced project.
+    assertEquals("env1::p1", WatchAmbientStore.resolveProject(projects, null)?.key)
+  }
+
+  @Test
+  fun transitionIfCurrentMoodDoesNotOverwriteAckReplyOrNewerPrompt() {
+    val prefs = FakeWatchPrefsStore()
+    WatchAmbientStore.hydrateWithStore(prefs)
+
+    // Delayed THINKING -> WORKING transition must not overwrite TARGET_OFFLINE ack.
+    WatchAmbientStore.beginPromptDispatch("w_1", "Thinking…")
+    WatchAmbientStore.applyPromptAckIfNotReplied(
+      clientMessageId = "w_1",
+      statusLine = "Selected computer is offline — nothing was sent.",
+      mood = AgentMood.FAILED
+    )
+    assertFalse(
+      WatchAmbientStore.transitionIfCurrentMood(
+        expectedMood = AgentMood.THINKING,
+        nextMood = AgentMood.WORKING,
+        nextStatusLine = "Working on Alstead",
+        clientMessageId = "w_1"
+      )
+    )
+    assertFalse(WatchAmbientStore.updateStatusLineIfCurrentPrompt("w_1", "Sent to Alstead"))
+    assertEquals(AgentMood.FAILED, WatchAmbientStore.state.value.transientMood)
+    assertEquals(
+      "Selected computer is offline — nothing was sent.",
+      WatchAmbientStore.state.value.lastStatusLine
+    )
+
+    // Delayed transition from an earlier prompt must not touch a newer prompt.
+    WatchAmbientStore.beginPromptDispatch("w_2", "Thinking…")
+    WatchAmbientStore.beginPromptDispatch("w_3", "Thinking…")
+    assertFalse(
+      WatchAmbientStore.transitionIfCurrentMood(
+        expectedMood = AgentMood.THINKING,
+        nextMood = AgentMood.WORKING,
+        nextStatusLine = "Working on Old",
+        clientMessageId = "w_2"
+      )
+    )
+    assertTrue(
+      WatchAmbientStore.transitionIfCurrentMood(
+        expectedMood = AgentMood.THINKING,
+        nextMood = AgentMood.WORKING,
+        nextStatusLine = "Working on New",
+        clientMessageId = "w_3"
+      )
+    )
+    assertEquals(AgentMood.WORKING, WatchAmbientStore.state.value.transientMood)
+    assertEquals("Working on New", WatchAmbientStore.state.value.lastStatusLine)
+  }
 }

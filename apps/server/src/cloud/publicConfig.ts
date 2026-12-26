@@ -3,20 +3,20 @@ import {
   CLI_RELEASE_SIGNING_PUBLIC_KEY_ENV,
   normalizeCliReleaseBaseUrl,
   normalizeCliReleaseSigningPublicKeys,
-} from "@t3tools/shared/cliRelease";
-import { connectLoopbackRedirectUri } from "@t3tools/shared/connectAuth";
-import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+} from "@alstead/shared/cliRelease";
+import { connectLoopbackRedirectUri } from "@alstead/shared/connectAuth";
+import { normalizeSecureRelayUrl } from "@alstead/shared/relayUrl";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 
-declare const __T3CODE_BUILD_RELAY_URL__: string | undefined;
-declare const __T3CODE_BUILD_ALSTEAD_AUTH_URL__: string | undefined;
-declare const __T3CODE_BUILD_ALSTEAD_CLI_CLIENT_ID__: string | undefined;
-declare const __T3CODE_BUILD_RELEASE_BASE_URL__: string | undefined;
-declare const __T3CODE_BUILD_RELEASE_SIGNING_PUBLIC_KEY__: string | undefined;
+declare const __ALSTEAD_BUILD_RELAY_URL__: string | undefined;
+declare const __ALSTEAD_BUILD_ALSTEAD_AUTH_URL__: string | undefined;
+declare const __ALSTEAD_BUILD_ALSTEAD_CLI_CLIENT_ID__: string | undefined;
+declare const __ALSTEAD_BUILD_RELEASE_BASE_URL__: string | undefined;
+declare const __ALSTEAD_BUILD_RELEASE_SIGNING_PUBLIC_KEY__: string | undefined;
 
 const CLOUD_CLI_OAUTH_LOOPBACK_PORT = 34338;
 
@@ -40,28 +40,28 @@ function readBuildTimeValue(value: string | undefined): string {
 }
 
 const buildTimeRelayUrl =
-  typeof __T3CODE_BUILD_RELAY_URL__ === "undefined"
+  typeof __ALSTEAD_BUILD_RELAY_URL__ === "undefined"
     ? ""
-    : (normalizeSecureRelayUrl(__T3CODE_BUILD_RELAY_URL__) ?? "");
+    : (normalizeSecureRelayUrl(__ALSTEAD_BUILD_RELAY_URL__) ?? "");
 const buildTimeAlsteadAuthUrl = readBuildTimeValue(
-  typeof __T3CODE_BUILD_ALSTEAD_AUTH_URL__ === "undefined"
+  typeof __ALSTEAD_BUILD_ALSTEAD_AUTH_URL__ === "undefined"
     ? undefined
-    : __T3CODE_BUILD_ALSTEAD_AUTH_URL__,
+    : __ALSTEAD_BUILD_ALSTEAD_AUTH_URL__,
 );
 const buildTimeAlsteadCliClientId = readBuildTimeValue(
-  typeof __T3CODE_BUILD_ALSTEAD_CLI_CLIENT_ID__ === "undefined"
+  typeof __ALSTEAD_BUILD_ALSTEAD_CLI_CLIENT_ID__ === "undefined"
     ? undefined
-    : __T3CODE_BUILD_ALSTEAD_CLI_CLIENT_ID__,
+    : __ALSTEAD_BUILD_ALSTEAD_CLI_CLIENT_ID__,
 );
 const buildTimeReleaseBaseUrl =
-  typeof __T3CODE_BUILD_RELEASE_BASE_URL__ === "undefined"
+  typeof __ALSTEAD_BUILD_RELEASE_BASE_URL__ === "undefined"
     ? ""
-    : (normalizeCliReleaseBaseUrl(__T3CODE_BUILD_RELEASE_BASE_URL__) ?? "");
+    : (normalizeCliReleaseBaseUrl(__ALSTEAD_BUILD_RELEASE_BASE_URL__) ?? "");
 
 const buildTimeReleaseSigningPublicKeys =
-  typeof __T3CODE_BUILD_RELEASE_SIGNING_PUBLIC_KEY__ === "undefined"
+  typeof __ALSTEAD_BUILD_RELEASE_SIGNING_PUBLIC_KEY__ === "undefined"
     ? ""
-    : (normalizeCliReleaseSigningPublicKeys(__T3CODE_BUILD_RELEASE_SIGNING_PUBLIC_KEY__) ?? "");
+    : (normalizeCliReleaseSigningPublicKeys(__ALSTEAD_BUILD_RELEASE_SIGNING_PUBLIC_KEY__) ?? "");
 
 /**
  * Where runtimes are downloaded from, and how a download's `SHA256SUMS` must be
@@ -84,9 +84,9 @@ export interface ReleaseSource {
  * One answer for `alstead update`, `alstead service install`, and service
  * self-update, so they never disagree about whether a source exists:
  *
- * - `T3CODE_RELEASE_BASE_URL` at run time wins. It must be https (no
+ * - `ALSTEAD_RELEASE_BASE_URL` at run time wins. It must be https (no
  *   credentials, query or fragment); anything else means no source at all.
- *   Its `SHA256SUMS` must be signed by `T3CODE_RELEASE_SIGNING_PUBLIC_KEY`, or
+ *   Its `SHA256SUMS` must be signed by `ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY`, or
  *   by the baked key when that is unset. With neither key, its sums are
  *   trusted as served, as before signing existed.
  * - Otherwise the source a release build was baked with, which is always
@@ -151,7 +151,7 @@ export const releaseSourceConfig = Config.all({
 );
 
 export function makeRelayUrlConfig(fallback = buildTimeRelayUrl) {
-  const runtimeConfig = Config.NonEmptyString("T3CODE_RELAY_URL");
+  const runtimeConfig = Config.NonEmptyString("ALSTEAD_RELAY_URL");
   return (fallback ? runtimeConfig.pipe(Config.withDefault(fallback)) : runtimeConfig).pipe(
     Config.mapEffect(validateRelayUrl),
   );
@@ -218,10 +218,10 @@ export function makeCloudCliOAuthConfig({
   readonly alsteadCliClientIdFallback?: string;
 } = {}) {
   return Config.all({
-    issuer: makePublicValueConfig("T3CODE_ALSTEAD_AUTH_URL", alsteadAuthUrlFallback).pipe(
+    issuer: makePublicValueConfig("ALSTEAD_AUTH_URL", alsteadAuthUrlFallback).pipe(
       Config.mapEffect(validateAlsteadOrigin),
     ),
-    clientId: makePublicValueConfig("T3CODE_ALSTEAD_CLI_CLIENT_ID", alsteadCliClientIdFallback),
+    clientId: makePublicValueConfig("ALSTEAD_CLI_CLIENT_ID", alsteadCliClientIdFallback),
   }).pipe(
     Config.map(({ issuer, clientId }): CloudCliOAuthConfig => ({
       authorizationEndpoint: `${issuer}/connect/authorize`,
@@ -239,12 +239,12 @@ export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
 
 /** Sign in with Alstead needs only the issuer and the CLI client id; no relay. */
 export const hasAlsteadSignInConfig = Boolean(
-  (process.env.T3CODE_ALSTEAD_AUTH_URL?.trim() || buildTimeAlsteadAuthUrl) &&
-  (process.env.T3CODE_ALSTEAD_CLI_CLIENT_ID?.trim() || buildTimeAlsteadCliClientId),
+  (process.env.ALSTEAD_AUTH_URL?.trim() || buildTimeAlsteadAuthUrl) &&
+  (process.env.ALSTEAD_CLI_CLIENT_ID?.trim() || buildTimeAlsteadCliClientId),
 );
 
 /** Managed remote access needs a relay as well as Sign in with Alstead. */
 export const hasCloudPublicConfig = Boolean(
-  (normalizeSecureRelayUrl(process.env.T3CODE_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
+  (normalizeSecureRelayUrl(process.env.ALSTEAD_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
   hasAlsteadSignInConfig,
 );

@@ -1,6 +1,16 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { CodexSettings } from "@alstead/contracts";
 import { assert, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
-import { applyPreferredCodexDefaultModel, mapCodexModelCapabilities } from "./CodexProvider.ts";
+import {
+  applyPreferredCodexDefaultModel,
+  checkCodexProviderStatus,
+  mapCodexModelCapabilities,
+} from "./CodexProvider.ts";
+
+const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 
 it("maps current Codex model capability fields", () => {
   const capabilities = mapCodexModelCapabilities({
@@ -170,4 +180,44 @@ it("ignores custom models that shadow a preferred slug", () => {
   ]);
 
   assert.deepStrictEqual(models.find((model) => model.isDefault)?.slug, "gpt-5.4");
+});
+
+it.layer(NodeServices.layer)("checkCodexProviderStatus environment sanitization", (it) => {
+  it.effect("sanitizes ambient secrets when environment argument is omitted", () =>
+    Effect.gen(function* () {
+      const previous = {
+        ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+        XAI_API_KEY: process.env.XAI_API_KEY,
+        GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+        ALSTEAD_TEST_TOKEN: process.env.ALSTEAD_TEST_TOKEN,
+      };
+      process.env.ANTHROPIC_API_KEY = "sk-ant-ambient";
+      process.env.XAI_API_KEY = "xai-ambient";
+      process.env.GITHUB_TOKEN = "ghp-ambient";
+      process.env.ALSTEAD_TEST_TOKEN = "alstead-ambient";
+      let capturedEnv: NodeJS.ProcessEnv | undefined;
+      try {
+        const settings = decodeCodexSettings({});
+        yield* checkCodexProviderStatus(settings, (input) => {
+          capturedEnv = input.environment;
+          return Effect.succeed({
+            account: { account: null, requiresOpenaiAuth: false },
+            version: "0.0.0",
+            models: [],
+            skills: [],
+          });
+        });
+      } finally {
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+      assert.isDefined(capturedEnv);
+      assert.isUndefined(capturedEnv?.ANTHROPIC_API_KEY);
+      assert.isUndefined(capturedEnv?.XAI_API_KEY);
+      assert.isUndefined(capturedEnv?.GITHUB_TOKEN);
+      assert.isUndefined(capturedEnv?.ALSTEAD_TEST_TOKEN);
+    }),
+  );
 });

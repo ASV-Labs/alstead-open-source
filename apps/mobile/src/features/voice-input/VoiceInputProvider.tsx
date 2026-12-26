@@ -1,4 +1,12 @@
-import { RegistryContext, useAtomMount } from "@effect/atom-react";
+import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@alstead/contracts";
+import { resolveSpeechPostProcessingAvailability } from "@alstead/shared/serverSettings";
+import {
+  postProcessEnvironmentTranscript,
+  VOICE_RECORDING_LIMIT_SECONDS,
+  voiceInputBlocksSubmission,
+  type VoiceInputState,
+} from "@alstead/client-runtime/voice-input";
 import {
   AudioModule,
   RecordingPresets,
@@ -20,7 +28,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { AppState, Platform } from "react-native";
+import { Alert, AppState, Platform } from "react-native";
+import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { useSharedValue } from "react-native-reanimated";
 
@@ -29,14 +38,12 @@ import {
   preferredMicrophoneInput,
   rememberMicrophones,
 } from "../../lib/microphonePriority";
+import * as Runtime from "../../lib/runtime";
 import { getLocalVoiceTranscriber } from "../../native/voiceTranscription";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
+import { serverEnvironment } from "../../state/server";
+import { environmentSession } from "../../state/session";
 import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
-import {
-  VOICE_RECORDING_LIMIT_SECONDS,
-  voiceInputBlocksSubmission,
-  type VoiceInputState,
-} from "@t3tools/client-runtime/voice-input";
 import { createLazyVoiceRecorder, type LazyVoiceRecorder } from "./lazyVoiceRecorder";
 import { normalizeVoiceInputDecibels, VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 import { VoiceInputSession } from "./voiceInputSession";
@@ -98,11 +105,80 @@ export function useGlobalVoiceInput() {
   return context;
 }
 
+function cleanupContext(draft: {
+  readonly text: string;
+  readonly selection: { readonly start: number; readonly end: number };
+}) {
+  const limit = 1_024;
+  const start = Math.max(0, Math.min(draft.selection.start, draft.text.length));
+  const end = Math.max(start, Math.min(draft.selection.end, draft.text.length));
+  const before = draft.text.slice(Math.max(0, start - limit), start);
+  const selected = draft.text.slice(start, Math.min(end, start + limit));
+  return {
+    text: before + selected + draft.text.slice(end, end + limit),
+    selection: { start: before.length, end: before.length + selected.length },
+  };
+}
+
+export type MobilePromptModeAvailability = {
+  readonly ready: boolean;
+  readonly unavailableReason: string | null;
+};
+
 function useVoiceInputRuntime() {
   const registry = use(RegistryContext);
   // Dictation reads and records microphones without subscribing the provider to preferences.
   useAtomMount(mobilePreferencesAtom);
   useAtomMount(updateMobilePreferencesAtom);
+  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const promptModeEnabled =
+    AsyncResult.isSuccess(preferencesResult) &&
+    preferencesResult.value.dictationPromptMode === true;
+
+  const inspectPromptMode = useCallback(
+    (environmentId: EnvironmentId | null) => {
+      if (!environmentId) {
+        return {
+          ready: false,
+          prepared: null,
+          unavailableReason: "Connect a computer to use Slop-to-Prompt.",
+        };
+      }
+      const prepared = Option.getOrNull(
+        registry.get(environmentSession.preparedConnectionValueAtom(environmentId)),
+      );
+      const serverConfig = registry.get(serverEnvironment.configValueAtom(environmentId));
+      if (!prepared || !serverConfig) {
+        return {
+          ready: false,
+          prepared: null,
+          unavailableReason: "Connect this computer to use Slop-to-Prompt.",
+        };
+      }
+      if (serverConfig.environment.capabilities.voiceTranscription !== true) {
+        return {
+          ready: false,
+          prepared: null,
+          unavailableReason: "This computer does not support voice post-processing.",
+        };
+      }
+      const availability = resolveSpeechPostProcessingAvailability(
+        serverConfig.settings,
+        serverConfig.providers,
+      );
+      if (!availability.ready) {
+        const unavailableReason =
+          availability.reason === "no-local-model"
+            ? "Start your local model or choose a post-processing model on your computer's Voice settings."
+            : availability.reason === "selected-model-unavailable"
+              ? "Your configured post-processing model is unavailable. Pick an available model in Voice settings."
+              : "Configure a local or API provider and select a post-processing model in Voice settings.";
+        return { ready: false, prepared, unavailableReason };
+      }
+      return { ready: true, prepared, unavailableReason: null };
+    },
+    [registry],
+  );
   const [{ state, ownerKey, label }, setState] = useState({
     state: INITIAL_STATE,
     ownerKey: null as string | null,
@@ -165,6 +241,48 @@ function useVoiceInputRuntime() {
       configureRecording: configureVoiceRecordingAudio,
       releaseRecording: releaseVoiceRecordingAudio,
       deleteRecording: (uri) => new File(uri).delete(),
+      postProcess: (transcript, options) => {
+        const currentPrefs = registry.get(mobilePreferencesAtom);
+        const promptModeOn =
+          AsyncResult.isSuccess(currentPrefs) && currentPrefs.value.dictationPromptMode === true;
+        if (!promptModeOn) return null;
+        const targetEnvironmentId = sessionRef.current?.environmentId ?? null;
+        const status = inspectPromptMode(targetEnvironmentId);
+        if (!status.ready || !status.prepared) {
+          return Promise.reject(
+            new Error(
+              status.unavailableReason ??
+                "Select a local or API post-processing model in Voice settings to use Slop-to-Prompt.",
+            ),
+          );
+        }
+        return Runtime.runtime
+          .runPromise(
+            postProcessEnvironmentTranscript(
+              status.prepared,
+              transcript,
+              cleanupContext(options.draft),
+              {
+                speechCustomWords: [],
+                speechPostProcessingPrompt: { mode: "default", customInstructions: "" },
+                intent: "prompt",
+              },
+              () => {
+                const latest = registry.get(mobilePreferencesAtom);
+                return AsyncResult.isSuccess(latest) && latest.value.dictationPromptMode === true;
+              },
+            ),
+            { signal: options.signal },
+          )
+          .then((result) => result.text);
+      },
+      onPostProcessingError: (error) => {
+        const detail =
+          error instanceof Error && error.message
+            ? `${error.message} The original transcript was added.`
+            : "The original transcript was added.";
+        Alert.alert("Slop-to-Prompt failed", detail);
+      },
       onStateChange: (nextState) =>
         setState({
           state: nextState,
@@ -252,6 +370,39 @@ function useVoiceInputRuntime() {
 
   const stop = useCallback(() => controller.stop(), [controller]);
   const cancel = useCallback(() => controller.cancel(), [controller]);
+  const skipPostProcessing = useCallback(() => controller.skipPostProcessing(), [controller]);
+
+  const getPromptModeAvailability = useCallback(
+    (environmentId: EnvironmentId | null): MobilePromptModeAvailability => {
+      const status = inspectPromptMode(environmentId);
+      return { ready: status.ready, unavailableReason: status.unavailableReason };
+    },
+    [inspectPromptMode],
+  );
+
+  const togglePromptMode = useCallback(
+    (environmentId: EnvironmentId | null): boolean => {
+      const current = registry.get(mobilePreferencesAtom);
+      const currentlyEnabled =
+        AsyncResult.isSuccess(current) && current.value.dictationPromptMode === true;
+      if (currentlyEnabled) {
+        registry.set(updateMobilePreferencesAtom, { dictationPromptMode: false });
+        return false;
+      }
+      const status = inspectPromptMode(environmentId);
+      if (!status.ready) {
+        Alert.alert(
+          "Select a model for Slop-to-Prompt",
+          status.unavailableReason ??
+            "Configure a local or API post-processing model in Voice settings before enabling Slop-to-Prompt.",
+        );
+        return false;
+      }
+      registry.set(updateMobilePreferencesAtom, { dictationPromptMode: true });
+      return true;
+    },
+    [inspectPromptMode, registry],
+  );
 
   return {
     // Store screenshots show the dictation button even on simulators, whose
@@ -266,7 +417,11 @@ function useVoiceInputRuntime() {
     focusedOwners,
     setOwnerFocused,
     session,
+    promptModeEnabled,
+    getPromptModeAvailability,
+    togglePromptMode,
     stop,
     cancel,
+    skipPostProcessing,
   };
 }

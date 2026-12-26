@@ -7,43 +7,46 @@ import { dual } from "effect/Function";
 
 import { compactMetricAttributes, outcomeFromExit } from "./Attributes.ts";
 
-export const rpcRequestsTotal = Metric.counter("t3_rpc_requests_total", {
+export const rpcRequestsTotal = Metric.counter("alstead_rpc_requests_total", {
   description: "Total RPC requests handled by the websocket RPC server.",
 });
 
-export const rpcRequestDuration = Metric.timer("t3_rpc_request_duration", {
+export const rpcRequestDuration = Metric.timer("alstead_rpc_request_duration", {
   description: "RPC request handling duration.",
 });
 
 export const orchestrationEffectClaimsTotal = Metric.counter(
-  "t3_orchestration_effect_claims_total",
+  "alstead_orchestration_effect_claims_total",
   {
     description: "Total completed orchestration effect outbox claim attempts by result.",
   },
 );
 
-export const orchestrationEffectQueueWait = Metric.timer("t3_orchestration_effect_queue_wait", {
-  description:
-    "Time from an orchestration effect's temporal availability until claim, including same-thread blocking.",
-});
+export const orchestrationEffectQueueWait = Metric.timer(
+  "alstead_orchestration_effect_queue_wait",
+  {
+    description:
+      "Time from an orchestration effect's temporal availability until claim, including same-thread blocking.",
+  },
+);
 
-export const providerSessionsTotal = Metric.counter("t3_provider_sessions_total", {
+export const providerSessionsTotal = Metric.counter("alstead_provider_sessions_total", {
   description: "Total provider session lifecycle operations.",
 });
 
-export const providerTurnsTotal = Metric.counter("t3_provider_turns_total", {
+export const providerTurnsTotal = Metric.counter("alstead_provider_turns_total", {
   description: "Total provider turn lifecycle operations.",
 });
 
-export const providerTurnDuration = Metric.timer("t3_provider_turn_duration", {
+export const providerTurnDuration = Metric.timer("alstead_provider_turn_duration", {
   description: "Time for the provider adapter to start a turn, not how long the turn runs.",
 });
 
-export const gitCommandsTotal = Metric.counter("t3_git_commands_total", {
+export const gitCommandsTotal = Metric.counter("alstead_git_commands_total", {
   description: "Total git commands executed by the server runtime.",
 });
 
-export const gitCommandDuration = Metric.timer("t3_git_command_duration", {
+export const gitCommandDuration = Metric.timer("alstead_git_command_duration", {
   description: "Git command execution duration.",
 });
 

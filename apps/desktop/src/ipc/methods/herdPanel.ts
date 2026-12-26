@@ -1,4 +1,4 @@
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Electron from "electron";
@@ -90,6 +90,7 @@ function applyShortcut(shortcut: string | null): boolean {
  */
 export const configureHerd = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.HERD_CONFIGURE_CHANNEL,
+  requireMainWindow: true,
   payload: HerdConfiguration,
   result: HerdConfigurationResult,
   handler: Effect.fn("desktop.ipc.herd.configure")(function* (configuration) {
@@ -107,6 +108,7 @@ export const configureHerd = DesktopIpc.makeIpcMethod({
 /** The panel asks for a thread in the main window: hide, reveal, navigate. */
 export const openHerdThread = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.HERD_OPEN_THREAD_CHANNEL,
+  requireMainWindow: false,
   payload: HerdThreadTarget,
   result: Schema.Void,
   handler: Effect.fn("desktop.ipc.herd.openThread")(function* (target) {
@@ -127,6 +129,7 @@ export const openHerdThread = DesktopIpc.makeIpcMethod({
 
 export const hideHerd = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.HERD_HIDE_CHANNEL,
+  requireMainWindow: false,
   payload: Schema.Void,
   result: Schema.Void,
   handler: () => Effect.sync(hideHerdPanel),

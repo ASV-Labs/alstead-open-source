@@ -1,10 +1,10 @@
-import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
-import type { Discovery } from "@t3tools/client-runtime/relay";
+import type { RelayEnvironmentStatusResponse } from "@alstead/contracts/relay";
+import type { Discovery } from "@alstead/client-runtime/relay";
 import {
   orchestrationProtocolCompatibilityError,
   type EnvironmentConnectionPhase,
-} from "@t3tools/client-runtime/connection";
-import { relayOfflineReasonMessage } from "@t3tools/client-runtime/relay";
+} from "@alstead/client-runtime/connection";
+import { relayOfflineReasonMessage } from "@alstead/client-runtime/relay";
 
 import { computerStatusText, relayComputerStatus, type ComputerStatus } from "./computerStatus";
 

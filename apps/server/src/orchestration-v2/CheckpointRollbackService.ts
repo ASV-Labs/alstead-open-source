@@ -5,12 +5,13 @@ import {
   type OrchestrationV2DomainEvent,
   ProviderThreadId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -20,10 +21,10 @@ import {
 } from "./CheckpointRestoreSafety.ts";
 import { CheckpointServiceV2 } from "./CheckpointService.ts";
 import { EventSinkV2 } from "./EventSink.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -78,7 +79,7 @@ export interface CheckpointRollbackServiceV2Shape {
 export class CheckpointRollbackServiceV2 extends Context.Service<
   CheckpointRollbackServiceV2,
   CheckpointRollbackServiceV2Shape
->()("t3/orchestration-v2/CheckpointRollbackService/CheckpointRollbackServiceV2") {}
+>()("@alstead/server/orchestration-v2/CheckpointRollbackService/CheckpointRollbackServiceV2") {}
 
 export const layer: Layer.Layer<
   CheckpointRollbackServiceV2,
@@ -257,15 +258,6 @@ export const layer: Layer.Layer<
               };
             });
 
-      const snapshot =
-        runsToRollback.length === 0
-          ? { providerThread }
-          : yield* session.rollbackThread({
-              providerThread,
-              target: rollbackTarget,
-              providerThreadTurns,
-            });
-      if (input.restoreFiles !== false) yield* checkpoints.restore({ scope, checkpoint });
       const staleCheckpoints = projection.checkpoints.filter(
         (candidate) =>
           candidate.scopeId === scope.id &&
@@ -273,84 +265,179 @@ export const layer: Layer.Layer<
           candidate.appRunOrdinal > targetOrdinal &&
           candidate.status === "ready",
       );
-      if (staleCheckpoints.length > 0) {
-        yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleCheckpoints });
+
+      // Restore files BEFORE mutating the provider conversation or SQLite
+      // projection so a workspace rejection (e.g. HEAD drift) leaves the
+      // conversation completely untouched. Also capture an ephemeral
+      // pre-rollback snapshot so that if conversation rollback or event
+      // persistence subsequently fails, the workspace is restored atomically
+      // with zero split-brain.
+      let preRollbackSnapshot: Option.Option<(typeof projection.checkpoints)[number]> =
+        Option.none();
+      if (input.restoreFiles !== false) {
+        const now = yield* DateTime.now;
+        const maxOrdinal = projection.checkpoints.reduce(
+          (max, candidate) => Math.max(max, candidate.ordinalWithinScope),
+          0,
+        );
+        const preRollbackOrdinal = maxOrdinal + 1_000_000;
+        const captured = yield* checkpoints
+          .capture({
+            scope,
+            runId: null,
+            nodeId: checkpoint.nodeId,
+            ordinalWithinScope: preRollbackOrdinal,
+            appRunOrdinal: null,
+            capturedAt: now,
+          })
+          .pipe(
+            Effect.map((capturedCheckpoint) =>
+              capturedCheckpoint.status === "ready"
+                ? Option.some(capturedCheckpoint)
+                : Option.none(),
+            ),
+            Effect.catchCause(() => Effect.succeed(Option.none())),
+          );
+        preRollbackSnapshot = captured;
+
+        yield* checkpoints
+          .restore({ scope, checkpoint })
+          .pipe(
+            Effect.onError(() =>
+              Option.isSome(preRollbackSnapshot)
+                ? checkpoints
+                    .deleteStaleRefs({ scope, checkpoints: [preRollbackSnapshot.value] })
+                    .pipe(Effect.ignoreCause)
+                : Effect.void,
+            ),
+          );
       }
 
-      // Thread commands write full provider thread rows under this lock. Without
-      // it, a message sent during the rollback can plan against the old native
-      // session and commit after this, undoing the provider's fork.
-      yield* threadCommands.withLock(
-        input.threadId,
-        Effect.gen(function* () {
-          const now = yield* DateTime.now;
-          const makeEvent = <Event extends OrchestrationV2DomainEvent>(event: Omit<Event, "id">) =>
-            Effect.map(
-              ids.allocate.event({ threadId: event.threadId }),
-              (id) =>
-                ({
-                  ...event,
-                  id,
-                }) as Event,
-            );
-          const events: Array<OrchestrationV2DomainEvent> = [];
-          events.push(
-            yield* makeEvent({
-              type: "provider-thread.updated",
-              threadId: input.threadId,
-              driver: providerThread.driver,
-              providerInstanceId: providerThread.providerInstanceId,
-              occurredAt: now,
-              payload: {
-                ...snapshot.providerThread,
-                lastRunOrdinal: targetOrdinal === 0 ? null : targetOrdinal,
-                updatedAt: now,
-              },
-            }),
-          );
-          for (const staleCheckpoint of staleCheckpoints) {
+      const compensateWorkspaceOnError = () =>
+        Option.isSome(preRollbackSnapshot)
+          ? checkpoints.restore({ scope, checkpoint: preRollbackSnapshot.value }).pipe(
+              Effect.tapError((compensationError) =>
+                Effect.logWarning(
+                  "Failed to restore pre-rollback workspace snapshot after rollback error",
+                  {
+                    threadId: input.threadId,
+                    checkpointId: input.checkpointId,
+                    preRollbackCheckpointId: preRollbackSnapshot.value.id,
+                    compensationError,
+                  },
+                ),
+              ),
+              Effect.ignoreCause,
+              Effect.andThen(
+                checkpoints
+                  .deleteStaleRefs({ scope, checkpoints: [preRollbackSnapshot.value] })
+                  .pipe(Effect.ignoreCause),
+              ),
+            )
+          : Effect.void;
+
+      yield* Effect.gen(function* () {
+        const snapshot =
+          runsToRollback.length === 0
+            ? { providerThread }
+            : yield* session.rollbackThread({
+                providerThread,
+                target: rollbackTarget,
+                providerThreadTurns,
+              });
+
+        // Thread commands write full provider thread rows under this lock. Without
+        // it, a message sent during the rollback can plan against the old native
+        // session and commit after this, undoing the provider's fork.
+        yield* threadCommands.withLock(
+          input.threadId,
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            const makeEvent = <Event extends OrchestrationV2DomainEvent>(
+              event: Omit<Event, "id">,
+            ) =>
+              Effect.map(
+                ids.allocate.event({ threadId: event.threadId }),
+                (id) =>
+                  ({
+                    ...event,
+                    id,
+                  }) as Event,
+              );
+            const events: Array<OrchestrationV2DomainEvent> = [];
             events.push(
               yield* makeEvent({
-                type: "checkpoint.captured",
+                type: "provider-thread.updated",
                 threadId: input.threadId,
-                ...(staleCheckpoint.runId === null ? {} : { runId: staleCheckpoint.runId }),
-                nodeId: staleCheckpoint.nodeId,
+                driver: providerThread.driver,
                 providerInstanceId: providerThread.providerInstanceId,
                 occurredAt: now,
-                payload: { ...staleCheckpoint, status: "stale" },
+                payload: {
+                  ...snapshot.providerThread,
+                  lastRunOrdinal: targetOrdinal === 0 ? null : targetOrdinal,
+                  updatedAt: now,
+                },
               }),
             );
-          }
-          for (const run of runsToRollback) {
-            const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
-            events.push(
-              yield* makeEvent({
-                type: "run.updated",
-                threadId: input.threadId,
-                runId: run.id,
-                ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
-                providerInstanceId: run.providerInstanceId,
-                occurredAt: now,
-                payload: { ...run, status: "rolled_back", completedAt: now },
-              }),
-            );
-            if (rootNode !== undefined) {
+            for (const staleCheckpoint of staleCheckpoints) {
               events.push(
                 yield* makeEvent({
-                  type: "node.updated",
+                  type: "checkpoint.captured",
                   threadId: input.threadId,
-                  runId: run.id,
-                  nodeId: rootNode.id,
-                  providerInstanceId: run.providerInstanceId,
+                  ...(staleCheckpoint.runId === null ? {} : { runId: staleCheckpoint.runId }),
+                  nodeId: staleCheckpoint.nodeId,
+                  providerInstanceId: providerThread.providerInstanceId,
                   occurredAt: now,
-                  payload: { ...rootNode, status: "rolled_back", completedAt: now },
+                  payload: { ...staleCheckpoint, status: "stale" },
                 }),
               );
             }
-          }
-          yield* eventSink.write({ events });
-        }),
-      );
+            for (const run of runsToRollback) {
+              const rootNode = projection.nodes.find(
+                (candidate) => candidate.id === run.rootNodeId,
+              );
+              events.push(
+                yield* makeEvent({
+                  type: "run.updated",
+                  threadId: input.threadId,
+                  runId: run.id,
+                  ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
+                  providerInstanceId: run.providerInstanceId,
+                  occurredAt: now,
+                  payload: { ...run, status: "rolled_back", completedAt: now },
+                }),
+              );
+              if (rootNode !== undefined) {
+                events.push(
+                  yield* makeEvent({
+                    type: "node.updated",
+                    threadId: input.threadId,
+                    runId: run.id,
+                    nodeId: rootNode.id,
+                    providerInstanceId: run.providerInstanceId,
+                    occurredAt: now,
+                    payload: { ...rootNode, status: "rolled_back", completedAt: now },
+                  }),
+                );
+              }
+            }
+            yield* eventSink.write({ events });
+          }),
+        );
+      }).pipe(Effect.onError(compensateWorkspaceOnError));
+
+      const refsToDelete = Option.isSome(preRollbackSnapshot)
+        ? [...staleCheckpoints, preRollbackSnapshot.value]
+        : staleCheckpoints;
+      if (refsToDelete.length > 0) {
+        yield* checkpoints
+          .deleteStaleRefs({ scope, checkpoints: refsToDelete })
+          .pipe(
+            Effect.catchCause((cause) =>
+              staleCheckpoints.length > 0 ? Effect.failCause(cause) : Effect.void,
+            ),
+          );
+      }
     });
 
     return CheckpointRollbackServiceV2.of({

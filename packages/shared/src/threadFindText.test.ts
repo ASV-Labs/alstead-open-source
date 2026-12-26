@@ -1,4 +1,4 @@
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@alstead/contracts";
 import { expect, it } from "vite-plus/test";
 import { serializeAssistantCitation } from "./assistantCitations.ts";
 import { searchableMessageSegments } from "./threadFindText.ts";
@@ -30,7 +30,7 @@ it("excludes structured context chips without joining text across them", () => {
     searchableMessageSegments({
       role: "user",
       streaming: false,
-      text: "before[hidden label](t3-context://v1/terminal/terminal_1)after",
+      text: "before[hidden label](alstead-context://v1/terminal/terminal_1)after",
       context: { version: 1, records: [] },
     }),
   ).toEqual(["before", "after"]);
@@ -55,9 +55,9 @@ it("keeps context reference syntax inside code searchable", () => {
     searchableMessageSegments({
       role: "user",
       streaming: false,
-      text: "`[label](t3-context://v1/terminal/terminal_1)`",
+      text: "`[label](alstead-context://v1/terminal/terminal_1)`",
     }),
-  ).toEqual(["[label](t3-context://v1/terminal/terminal_1)"]);
+  ).toEqual(["[label](alstead-context://v1/terminal/terminal_1)"]);
 });
 
 it("excludes repeated legacy attachments containing literal context tags", () => {

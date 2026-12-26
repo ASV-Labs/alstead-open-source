@@ -1,7 +1,7 @@
 import type {
   EnvironmentCloudLinkStateResult,
   EnvironmentCloudManagedTunnelConnection,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 export type UseFromPhoneStatus =
   | { readonly kind: "checking" }

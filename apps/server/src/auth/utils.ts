@@ -2,14 +2,14 @@ import type {
   AuthClientMetadata,
   AuthClientMetadataDeviceType,
   AuthClientPresentationMetadata,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no createHmac or timingSafeEqual.
 import * as NodeCrypto from "node:crypto";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Result from "effect/Result";
 
-const SESSION_COOKIE_NAME = "t3_session";
+const SESSION_COOKIE_NAME = "alstead_session";
 
 /**
  * Cookies are scoped by host but *not* by port, so any two servers that can be
@@ -94,7 +94,16 @@ export function signPayload(payload: string, secret: Uint8Array): string {
   return NodeCrypto.createHmac("sha256", Buffer.from(secret)).update(payload).digest("base64url");
 }
 
+const CANONICAL_BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+export function isCanonicalBase64Url(value: string): boolean {
+  return value.length > 0 && CANONICAL_BASE64URL_PATTERN.test(value);
+}
+
 export function timingSafeEqualBase64Url(left: string, right: string): boolean {
+  if (left.length !== right.length || !isCanonicalBase64Url(left) || !isCanonicalBase64Url(right)) {
+    return false;
+  }
   const leftBuffer = Buffer.from(left, "base64url");
   const rightBuffer = Buffer.from(right, "base64url");
   if (leftBuffer.length !== rightBuffer.length) {

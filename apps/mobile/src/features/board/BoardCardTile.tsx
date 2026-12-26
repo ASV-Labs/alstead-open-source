@@ -1,4 +1,4 @@
-import type { Agent, AgentBoardSnapshot, AlsteadBoardCard, BoardCard } from "@t3tools/contracts";
+import type { Agent, AgentBoardSnapshot, AlsteadBoardCard, BoardCard } from "@alstead/contracts";
 import { Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/AppText";

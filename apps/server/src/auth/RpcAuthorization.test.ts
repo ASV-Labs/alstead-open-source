@@ -26,7 +26,7 @@ import {
   WS_METHODS,
   WsRpcGroup,
   clientRpcRequiredScopes,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

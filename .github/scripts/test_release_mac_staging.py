@@ -194,7 +194,7 @@ class DraftReleaseChannelTest(unittest.TestCase):
             "GITHUB_REF_TYPE": "tag",
             "GITHUB_REF": "refs/tags/workshop-v%s" % VERSION,
             "GITHUB_REF_NAME": "workshop-v%s" % VERSION,
-            "T3CODE_RELEASE_SIGNING_PUBLIC_KEY": SIGNING_PUBLIC_KEY,
+            "ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY": SIGNING_PUBLIC_KEY,
         }
         # A production draft without the server runtime archives is refused.
         self.assertEqual(self.draft(**env), 1)
@@ -213,9 +213,9 @@ class DraftReleaseChannelTest(unittest.TestCase):
         }
         # No key to check the signature with.
         self.assertEqual(self.draft(runtime_dir=self.runtime, **env), 1)
-        env["T3CODE_RELEASE_SIGNING_PUBLIC_KEY"] = OTHER_PUBLIC_KEY
+        env["ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY"] = OTHER_PUBLIC_KEY
         self.assertEqual(self.draft(runtime_dir=self.runtime, **env), 1)
-        env["T3CODE_RELEASE_SIGNING_PUBLIC_KEY"] = SIGNING_PUBLIC_KEY
+        env["ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY"] = SIGNING_PUBLIC_KEY
         os.remove(os.path.join(self.runtime, "SHA256SUMS.sig"))
         self.assertEqual(self.draft(runtime_dir=self.runtime, **env), 1)
 

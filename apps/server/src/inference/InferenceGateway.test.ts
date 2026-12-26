@@ -17,8 +17,8 @@ import {
   ScheduledTaskId,
   type TaskRoutingPolicy,
   ThreadId,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -90,7 +90,7 @@ const CHAT_STREAM = sse([
 const flatCall = {
   type: "function_call",
   call_id: "c1",
-  name: "mcp__t3_code__echo_x",
+  name: "mcp__alstead__echo_x",
   arguments: "{}",
 };
 const RESPONSES_STREAM = sse([
@@ -420,11 +420,11 @@ it.live("sends namespace tools as flat functions and restores the namespace on c
       post("thread-token", {
         model: "GLM-5.3-Flash",
         stream: true,
-        tools: [{ type: "namespace", name: "mcp__t3_code", tools: [echo] }],
+        tools: [{ type: "namespace", name: "mcp__alstead", tools: [echo] }],
         input: [],
       }),
     );
-    const restored = { ...flatCall, namespace: "mcp__t3_code", name: "echo_x" };
+    const restored = { ...flatCall, namespace: "mcp__alstead", name: "echo_x" };
     expect(yield* Effect.promise(() => response.text())).toBe(
       sse([
         { type: "response.output_item.added", item: restored },
@@ -439,7 +439,7 @@ it.live("sends namespace tools as flat functions and restores the namespace on c
       ]),
     );
     expect((yield* Queue.take(seen)).body).toMatchObject({
-      tools: [{ ...echo, name: "mcp__t3_code__echo_x" }],
+      tools: [{ ...echo, name: "mcp__alstead__echo_x" }],
     });
     expect(yield* Queue.take(records)).toMatchObject({
       status: "completed",
@@ -1431,6 +1431,13 @@ const makeAutoJevHarness = Effect.fnUntraced(function* (options?: {
   readonly policy?: Partial<TaskRoutingPolicy>;
   readonly snapshots?: ReadonlyArray<InferenceServerSnapshot>;
   readonly upstreamResponseHeaders?: Readonly<Record<string, string>>;
+  readonly totalMemoryGb?: number;
+  readonly freeMemoryGb?: number;
+  readonly loadedPsModels?: ReadonlyArray<{
+    readonly name: string;
+    readonly size?: number;
+    readonly size_vram?: number;
+  }>;
 }) {
   const seen = yield* Queue.unbounded<Seen>();
   const records = yield* Queue.unbounded<InferenceRequests.InferenceRequestRecord>();
@@ -1480,7 +1487,7 @@ const makeAutoJevHarness = Effect.fnUntraced(function* (options?: {
           status: 200,
           headers: {
             "content-type": "text/event-stream",
-            ...(options?.upstreamResponseHeaders ?? {}),
+            ...options?.upstreamResponseHeaders,
           },
         }),
       );
@@ -1519,24 +1526,37 @@ const makeAutoJevHarness = Effect.fnUntraced(function* (options?: {
     current: Effect.succeed(snapshots),
   });
   const routerLayer = Layer.succeed(TaskModelRouter.TaskModelRouter, taskRouter);
+  const telemetryHttpClient = HttpClient.make((request) =>
+    Effect.succeed(
+      HttpClientResponse.fromWeb(
+        request,
+        new Response(JSON.stringify({ models: options?.loadedPsModels ?? [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    ),
+  );
+  const totalMemoryBytes = (options?.totalMemoryGb ?? 64) * 1024 ** 3;
+  const freeMemoryBytes = (options?.freeMemoryGb ?? 48) * 1024 ** 3;
   const telemetryLayer = Layer.effect(
     LocalComputeTelemetry.LocalComputeTelemetry,
     LocalComputeTelemetry.makeWith({
-      totalMemory: () => 64 * 1024 ** 3,
-      freeMemory: () => 32 * 1024 ** 3,
+      totalMemory: () => totalMemoryBytes,
+      freeMemory: () => freeMemoryBytes,
       arch: () => "arm64",
       nowIso: () => "2026-12-11T16:36:00.000Z",
     }),
   ).pipe(
     Layer.provide([
-      Layer.succeed(HttpClient.HttpClient, upstream),
+      Layer.succeed(HttpClient.HttpClient, telemetryHttpClient),
       routerLayer,
       settingsLayer,
       registryLayer,
       requestLog,
       Layer.succeed(ComputerHardware.ComputerHardware, {
         read: Effect.succeed({
-          totalMemoryBytes: 64 * 1024 ** 3,
+          totalMemoryBytes,
           unifiedMemory: true,
           chip: "Apple M3 Max",
           gpus: [],
@@ -2126,6 +2146,107 @@ describe("InferenceGateway Auto-JEV live task-aware switching", () => {
     expect(keptToolNames).toContain("exec_command");
     expect(keptToolNames).toContain("apply_patch");
     expect(keptToolNames.some((name) => name.startsWith("host_mcp_connector__"))).toBe(false);
+
+    // Dense TypeScript/JSON code lines (~2.6 chars/token) must also fit safely under 32,768 tokens.
+    const denseLines = Array.from(
+      { length: 1_400 },
+      (_, i) => `const line_${i} = "padding_context_segment_${i}_0123456789abcdef";`,
+    ).join("\n");
+    const denseBody = {
+      model: "qwen3.5-9b-quick:q4km",
+      input: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: denseLines }] },
+      ],
+    };
+    const fittedDense = InferenceGateway.fitResponsesBodyToContextWindow(denseBody, 32_768);
+    expect(fittedDense).toBeDefined();
+    expect(InferenceGateway.estimateJsonBudgetChars(fittedDense)).toBeLessThanOrEqual(
+      Math.floor(32_768 * 0.65) * 3,
+    );
+
+    const budget32k = Math.floor(32_768 * 0.65) * 3;
+
+    // String `input` exceeding the 32K budget must be truncated to fit.
+    const stringInputBody = {
+      model: "qwen3.5-9b-quick:q4km",
+      instructions: "Be concise.",
+      input: "S".repeat(120_075),
+    };
+    const fittedStringInput = InferenceGateway.fitResponsesBodyToContextWindow(
+      stringInputBody,
+      32_768,
+    );
+    expect(fittedStringInput).toBeDefined();
+    expect(typeof fittedStringInput?.input).toBe("string");
+    expect(String(fittedStringInput?.input)).toContain(
+      "[Truncated to fit local model context window]",
+    );
+    expect(InferenceGateway.estimateJsonBudgetChars(fittedStringInput)).toBeLessThanOrEqual(
+      budget32k,
+    );
+
+    // Oversized reasoning.summary + encrypted_content inside a sole atomic group must fit budget.
+    const reasoningGroupBody = {
+      model: "qwen3.5-9b-quick:q4km",
+      instructions: "Be concise.",
+      input: [
+        {
+          type: "reasoning",
+          id: "rs_big",
+          encrypted_content: "E".repeat(80_000),
+          summary: [{ type: "summary_text", text: "R".repeat(100_307) }],
+        },
+        {
+          type: "function_call",
+          call_id: "fc_big",
+          name: "read_file",
+          arguments: JSON.stringify({ path: "src/app.ts", note: "A".repeat(40_000) }),
+        },
+        {
+          type: "function_call_output",
+          call_id: "fc_big",
+          output: "O".repeat(50_000),
+        },
+      ],
+    };
+    const fittedReasoningGroup = InferenceGateway.fitResponsesBodyToContextWindow(
+      reasoningGroupBody,
+      32_768,
+    );
+    expect(fittedReasoningGroup).toBeDefined();
+    expect(InferenceGateway.estimateJsonBudgetChars(fittedReasoningGroup)).toBeLessThanOrEqual(
+      budget32k,
+    );
+    const fittedGroupItems = fittedReasoningGroup?.input as Array<Record<string, unknown>>;
+    expect(fittedGroupItems.some((item) => "encrypted_content" in item)).toBe(false);
+    expect(fittedGroupItems.map((item) => item.type)).toEqual([
+      "reasoning",
+      "function_call",
+      "function_call_output",
+    ]);
+
+    // Standalone reasoning item with huge summary_text + instructions/tools still fits via fallback shrink.
+    const standaloneReasoningBody = {
+      model: "qwen3.5-9b-quick:q4km",
+      instructions: "I".repeat(25_000),
+      tools: bloatedTools.slice(0, 15),
+      input: [
+        {
+          type: "reasoning",
+          id: "rs_only",
+          encrypted_content: "E".repeat(90_000),
+          summary: [{ type: "summary_text", text: "R".repeat(100_307) }],
+        },
+      ],
+    };
+    const fittedStandaloneReasoning = InferenceGateway.fitResponsesBodyToContextWindow(
+      standaloneReasoningBody,
+      32_768,
+    );
+    expect(fittedStandaloneReasoning).toBeDefined();
+    expect(InferenceGateway.estimateJsonBudgetChars(fittedStandaloneReasoning)).toBeLessThanOrEqual(
+      budget32k,
+    );
   });
 
   it.effect(
@@ -2263,4 +2384,1212 @@ describe("InferenceGateway Auto-JEV live task-aware switching", () => {
         expect(forwarded.messages?.at(-1)?.content).toContain("LOCAL_QUICK_OK");
       }),
   );
+
+  it("never counts base64 image payloads as text chars, never flattens multimodal content arrays, and keeps tool_calls + tool replies atomic", () => {
+    // 1. Base64 image (> 250 KiB) in a short multimodal prompt must NOT trigger trimming or inflate budget
+    const hugeBase64Png = `data:image/png;base64,${"A".repeat(260_000)}`;
+    const smallMultimodalBody = {
+      model: VISION_MODEL,
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "What does this chart show?" },
+            { type: "image_url", image_url: { url: hugeBase64Png } },
+          ],
+        },
+      ],
+    };
+    expect(InferenceGateway.estimateJsonBudgetChars(smallMultimodalBody)).toBeLessThan(4_000);
+    expect(
+      InferenceGateway.fitChatCompletionsBodyToContextWindow(smallMultimodalBody, 32_768),
+    ).toBeUndefined();
+
+    // 2. When text IS oversized alongside an image, trim text ONLY while preserving array & image_url intact
+    const oversizedMultimodal = {
+      model: VISION_MODEL,
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Verbose analysis prompt. ".repeat(6_000) },
+            { type: "image_url", image_url: { url: hugeBase64Png } },
+          ],
+        },
+      ],
+    };
+    const fittedMulti = InferenceGateway.fitChatCompletionsBodyToContextWindow(
+      oversizedMultimodal,
+      32_768,
+    );
+    expect(fittedMulti).toBeDefined();
+    const lastContent = (fittedMulti!.messages as Array<{ content: unknown }>)[0]!.content;
+    expect(Array.isArray(lastContent)).toBe(true);
+    const parts = lastContent as Array<{
+      type?: string;
+      text?: string;
+      image_url?: { url?: string };
+    }>;
+    expect(parts.some((p) => p.type === "image_url" && p.image_url?.url === hugeBase64Png)).toBe(
+      true,
+    );
+    const textPart = parts.find((p) => p.type === "text");
+    expect(textPart?.text).toContain("[Truncated to fit local model context window]");
+
+    // 3. Atomic tool-call/tool-result grouping: never slice between assistant tool_calls and role: "tool"
+    const toolPairBody = {
+      model: CODE_MODEL,
+      messages: [
+        { role: "system", content: "You are a helpful coding assistant." },
+        { role: "user", content: "Old turn ".repeat(3_500) },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "call_old", type: "function", function: { name: "read_file", arguments: "{}" } },
+          ],
+        },
+        { role: "tool", tool_call_id: "call_old", content: "old file ".repeat(3_500) },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "call_new", type: "function", function: { name: "read_file", arguments: "{}" } },
+          ],
+        },
+        { role: "tool", tool_call_id: "call_new", content: "recent file contents" },
+        { role: "user", content: "Summarize recent file contents." },
+      ],
+    };
+    const fittedTools = InferenceGateway.fitChatCompletionsBodyToContextWindow(toolPairBody, 8_192);
+    expect(fittedTools).toBeDefined();
+    const keptMsgs = fittedTools!.messages as Array<{
+      role: string;
+      tool_calls?: Array<{ id: string }>;
+      tool_call_id?: string;
+    }>;
+    // Must never start non-system messages with an orphaned role: "tool"
+    const nonSystem = keptMsgs.filter((m) => m.role !== "system");
+    expect(nonSystem[0]?.role).not.toBe("tool");
+    // Every kept role: "tool" must be preceded by its matching assistant tool_calls
+    for (let i = 0; i < nonSystem.length; i += 1) {
+      if (nonSystem[i]?.role === "tool") {
+        expect(nonSystem[i - 1]?.role).toBe("assistant");
+        expect(nonSystem[i - 1]?.tool_calls?.length).toBeGreaterThan(0);
+      }
+    }
+    expect(nonSystem.some((m) => m.tool_call_id === "call_new")).toBe(true);
+  });
+
+  it.effect(
+    "applies conservative local context window fitting even when Ollama omits servedContextWindow",
+    () =>
+      Effect.gen(function* () {
+        const { send, seen } = yield* makeAutoJevHarness({
+          policy: { enabled: true, mode: "manual" },
+          snapshots: [
+            snapshotOf(rtx, {
+              engine: "Ollama",
+              onThisComputer: true,
+              // servedContextWindow intentionally omitted
+              models: [{ id: QUICK_MODEL }],
+            }),
+          ],
+        });
+
+        const response = yield* send(
+          {
+            model: QUICK_MODEL,
+            stream: true,
+            messages: [
+              { role: "system", content: "Verbose prompt. ".repeat(6_000) },
+              { role: "user", content: "Short question." },
+            ],
+          },
+          "chat/completions",
+        );
+        expect(response.status).toBe(200);
+        const upstream = yield* Queue.take(seen);
+        const forwarded = upstream.body as { messages: Array<{ content: string }> };
+        expect(forwarded.messages[0]?.content).toContain(
+          "[Truncated to fit local model context window]",
+        );
+      }),
+  );
+
+  it.effect(
+    "never forwards a non-local cloud fallback model ID (e.g. claude-opus-4-6) to a local Ollama server",
+    () =>
+      Effect.gen(function* () {
+        // No ready local servers, only a cloud frontierFallbackModel configured
+        const { send, seen } = yield* makeAutoJevHarness({
+          snapshots: [],
+          policy: {
+            enabled: true,
+            mode: "auto-jev",
+            laneModels: {},
+            frontierFallbackModel: { provider: "anthropic", modelId: "claude-opus-4-6" },
+          },
+        });
+
+        // 1. Auto-JEV sentinel returns structured 503 cloud_fallback_required and sends 0 local requests
+        const sentinelResp = yield* send({
+          model: "auto-jev",
+          stream: true,
+          messages: [{ role: "user", content: "Design a distributed consensus protocol" }],
+        });
+        expect(sentinelResp.status).toBe(503);
+        expect(sentinelResp.headers["x-alstead-cloud-fallback-model"]).toBe("claude-opus-4-6");
+        expect(yield* Queue.size(seen)).toBe(0);
+
+        // 2. Concrete local model stays on caller's local model instead of rewriting to claude-opus-4-6
+        const concreteResp = yield* send({
+          model: "qwen3:8b",
+          stream: true,
+          messages: [{ role: "user", content: "Design a distributed consensus protocol" }],
+        });
+        expect(concreteResp.status).toBe(200);
+        // First request may be preflight GET /models when registry is empty; take the chat POST
+        let upstream = yield* Queue.take(seen);
+        if (upstream.url.endsWith("/models")) {
+          upstream = yield* Queue.take(seen);
+        }
+        expect((upstream.body as { model: string }).model).toBe("qwen3:8b");
+      }),
+  );
+
+  it.effect(
+    "refuses cross-server Auto-JEV switch when target server does not advertise the request apiProtocol (/v1/responses)",
+    () =>
+      Effect.gen(function* () {
+        const { send, seen } = yield* makeAutoJevHarness({
+          snapshots: [
+            snapshotOf(rtx, {
+              engine: "Ollama",
+              apiProtocols: ["chat-completions", "responses"],
+              models: [{ id: QUICK_MODEL, servedContextWindow: 32_768 }],
+            }),
+            snapshotOf(spark, {
+              engine: "Ollama",
+              // Chat-completions only: does NOT support /v1/responses
+              apiProtocols: ["chat-completions"],
+              models: [{ id: DEEP_MODEL, servedContextWindow: 32_768 }],
+            }),
+          ],
+          policy: {
+            enabled: true,
+            mode: "auto-jev",
+            laneModels: {
+              quick: { serverId: rtx, modelId: QUICK_MODEL },
+              deep: { serverId: spark, modelId: DEEP_MODEL },
+            },
+          },
+        });
+
+        const response = yield* send(
+          {
+            model: QUICK_MODEL,
+            stream: true,
+            input: [
+              {
+                role: "user",
+                content: "we leaked a production private key, verify DROP TABLE rollback",
+              },
+            ],
+          },
+          "responses",
+        );
+        expect(response.status).toBe(200);
+        const upstream = yield* Queue.take(seen);
+        // Must stay on rtx (which supports /v1/responses), NEVER route to chat-only spark1
+        expect(upstream.url).toBe("http://rtx.test/v1/responses");
+        expect((upstream.body as { model: string }).model).toBe(QUICK_MODEL);
+      }),
+  );
+
+  it.effect(
+    "fails over automatically before streaming headers on transient HTTP 503 and OOM HTTP 500, and enforces non-streaming watchdog timeout",
+    () =>
+      Effect.gen(function* () {
+        // 1. Transient 503 failover to spark1
+        const transient = yield* makeLifecycle({ fallback: true });
+        yield* Deferred.succeed(transient.gates[rtx]!, undefined);
+        yield* Deferred.succeed(transient.gates[spark]!, undefined);
+        const req1 = yield* transient.start();
+        const primary503 = yield* Queue.take(transient.exchanges);
+        yield* Deferred.succeed(primary503.reply, new Response("overloaded", { status: 503 }));
+        const fallback1 = yield* Queue.take(transient.exchanges);
+        expect(fallback1.url).toBe("http://spark1.test/v1/chat/completions");
+        expect((yield* req1.serve(fallback1, chatResponse())).status).toBe(200);
+        expect(yield* transient.settledOnce({ [rtx]: 1, [spark]: 1 })).toMatchObject({
+          status: "completed",
+          serverId: spark,
+          fallbackFrom: rtx,
+        });
+
+        // 2. OOM HTTP 500 ("model requires more system memory") failover to spark1
+        const oom = yield* makeLifecycle({ fallback: true });
+        yield* Deferred.succeed(oom.gates[rtx]!, undefined);
+        yield* Deferred.succeed(oom.gates[spark]!, undefined);
+        const req2 = yield* oom.start();
+        const primaryOom = yield* Queue.take(oom.exchanges);
+        yield* Deferred.succeed(
+          primaryOom.reply,
+          new Response(
+            JSON.stringify({
+              error: "model requires more system memory (48.0 GiB) than is available (32.0 GiB)",
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          ),
+        );
+        const fallback2 = yield* Queue.take(oom.exchanges);
+        expect(fallback2.url).toBe("http://spark1.test/v1/chat/completions");
+        expect((yield* req2.serve(fallback2, chatResponse())).status).toBe(200);
+        expect(yield* oom.settledOnce({ [rtx]: 1, [spark]: 1 })).toMatchObject({
+          status: "completed",
+          serverId: spark,
+          fallbackFrom: rtx,
+        });
+
+        // 3. Non-streaming (stream: false) wedged request times out and frees admission slot
+        const nonStreaming = yield* makeLifecycle();
+        yield* Deferred.succeed(nonStreaming.gate, undefined);
+        const wedged = yield* nonStreaming.start({
+          model: "m",
+          stream: false,
+          messages: [{ role: "user", content: "hi" }],
+        });
+        const wedgedExchange = yield* Queue.take(nonStreaming.exchanges);
+        yield* TestClock.adjust("5 minutes");
+        const wedgedResp = yield* Fiber.join(wedged.handler);
+        expect(wedgedResp.status).toBe(504);
+        yield* Deferred.await(wedgedExchange.aborted);
+        expect(yield* nonStreaming.settledOnce()).toMatchObject({
+          status: "failed",
+          stopReason: "idle",
+        });
+      }),
+  );
+
+  it.effect(
+    "enforces live memory guardrail downgrade + x-alstead-memory-guardrail header on both concrete and Auto-JEV gateway turns",
+    () =>
+      Effect.gen(function* () {
+        const hugeModel = "deepseek-r1:70b";
+        const smallModel = "qwen3:8b";
+
+        // 1. Concrete local model request under tight RAM (12 GB free) downgrades live to qwen3:8b
+        const concreteHarness = yield* makeAutoJevHarness({
+          policy: { enabled: true, mode: "manual" },
+          totalMemoryGb: 32,
+          freeMemoryGb: 12,
+          snapshots: [
+            snapshotOf(rtx, {
+              engine: "Ollama",
+              models: [
+                { id: hugeModel, sizeBytes: 42 * 1024 ** 3, servedContextWindow: 32_768 },
+                { id: smallModel, sizeBytes: 5 * 1024 ** 3, servedContextWindow: 32_768 },
+              ],
+            }),
+          ],
+        });
+        const concreteResp = yield* concreteHarness.send({
+          model: hugeModel,
+          stream: true,
+          messages: [{ role: "user", content: "Summarize this diff" }],
+        });
+        expect(concreteResp.status).toBe(200);
+        expect(concreteResp.headers["x-alstead-memory-guardrail"]).toBe("downgrade");
+        expect((yield* Queue.take(concreteHarness.seen)).body).toMatchObject({
+          model: smallModel,
+        });
+
+        // 2. Auto-JEV live turn receives live memory & loadedModels from telemetry and downgrades
+        const autoHarness = yield* makeAutoJevHarness({
+          policy: { enabled: true, mode: "auto-jev", laneModels: {} },
+          totalMemoryGb: 32,
+          freeMemoryGb: 12,
+          loadedPsModels: [{ name: smallModel, size: 5 * 1024 ** 3, size_vram: 5 * 1024 ** 3 }],
+          snapshots: [
+            snapshotOf(rtx, {
+              engine: "Ollama",
+              models: [
+                { id: hugeModel, sizeBytes: 42 * 1024 ** 3, servedContextWindow: 32_768 },
+                { id: smallModel, sizeBytes: 5 * 1024 ** 3, servedContextWindow: 32_768 },
+              ],
+            }),
+          ],
+        });
+        const autoResp = yield* autoHarness.send({
+          model: "auto-jev",
+          stream: true,
+          messages: [
+            {
+              role: "user",
+              content:
+                "Design a novel distributed consensus architecture with formal soundness proofs",
+            },
+          ],
+        });
+        expect(autoResp.status).toBe(200);
+        expect(autoResp.headers["x-alstead-memory-guardrail"]).toBe("downgrade");
+        expect(autoResp.headers["x-alstead-routing-model"]).toBe(smallModel);
+        expect((yield* Queue.take(autoHarness.seen)).body).toMatchObject({
+          model: smallModel,
+        });
+      }),
+  );
+
+  it.effect(
+    "never forwards literal 'auto-jev' sentinel upstream on incompatible protocol switch, and bridges /v1/responses to /v1/chat/completions (streaming & non-streaming)",
+    () =>
+      Effect.gen(function* () {
+        // 1. Sentinel "auto-jev" when routed server lacks /v1/responses MUST resolve to compatible local model (never "auto-jev")
+        const sentinelHarness = yield* makeAutoJevHarness({
+          snapshots: [
+            snapshotOf(rtx, {
+              engine: "Ollama",
+              apiProtocols: ["chat-completions", "responses"],
+              models: [{ id: QUICK_MODEL, servedContextWindow: 32_768 }],
+            }),
+            snapshotOf(spark, {
+              engine: "Ollama",
+              apiProtocols: ["chat-completions"],
+              models: [{ id: DEEP_MODEL, servedContextWindow: 32_768 }],
+            }),
+          ],
+          policy: {
+            enabled: true,
+            mode: "auto-jev",
+            laneModels: {
+              quick: { serverId: rtx, modelId: QUICK_MODEL },
+              deep: { serverId: spark, modelId: DEEP_MODEL },
+            },
+          },
+        });
+        const sentinelResp = yield* sentinelHarness.send(
+          {
+            model: "auto-jev",
+            stream: true,
+            input: [
+              { role: "user", content: "we leaked a production key, check DROP TABLE rollback" },
+            ],
+          },
+          "responses",
+        );
+        expect(sentinelResp.status).toBe(200);
+        const sentUpstream = yield* Queue.take(sentinelHarness.seen);
+        expect(sentUpstream.url).toBe("http://rtx.test/v1/responses");
+        expect((sentUpstream.body as { model: string }).model).toBe(QUICK_MODEL);
+
+        // 2. When no compatible model exists on the primary server, return structured 503 instead of leaking "auto-jev"
+        const emptyModelHarness = yield* makeAutoJevHarness({
+          snapshots: [
+            snapshotOf(rtx, {
+              engine: "Ollama",
+              apiProtocols: ["chat-completions", "responses"],
+              models: [],
+            }),
+            snapshotOf(spark, {
+              engine: "Ollama",
+              apiProtocols: ["chat-completions"],
+              models: [{ id: DEEP_MODEL, servedContextWindow: 32_768 }],
+            }),
+          ],
+          policy: {
+            enabled: true,
+            mode: "auto-jev",
+            laneModels: {
+              deep: { serverId: spark, modelId: DEEP_MODEL },
+            },
+          },
+        });
+        const emptyResp = yield* emptyModelHarness.send(
+          {
+            model: "auto-jev",
+            stream: true,
+            input: [{ role: "user", content: "verify DROP TABLE rollback immediately" }],
+          },
+          "responses",
+        );
+        expect(emptyResp.status).toBe(503);
+        expect(yield* Queue.size(emptyModelHarness.seen)).toBe(0);
+
+        // 3. Streaming /v1/responses -> /v1/chat/completions translation bridge when target server is chat-only
+        const seenBridge = yield* Queue.unbounded<Seen>();
+        const bridgeChatUpstream = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            const rawBody =
+              request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+            const parsed = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+            yield* Queue.offer(seenBridge, {
+              url: request.url,
+              headers: request.headers,
+              body: parsed,
+            });
+            if (parsed.stream === true) {
+              const sse = [
+                `data: ${JSON.stringify({ id: "cmpl_1", model: QUICK_MODEL, choices: [{ delta: { content: "Hello " } }] })}\n\n`,
+                `data: ${JSON.stringify({ id: "cmpl_1", model: QUICK_MODEL, choices: [{ delta: { content: "bridged!" } }], usage: { prompt_tokens: 12, completion_tokens: 2, total_tokens: 14 } })}\n\n`,
+                "data: [DONE]\n\n",
+              ].join("");
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(sse, {
+                  status: 200,
+                  headers: { "content-type": "text/event-stream" },
+                }),
+              );
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                JSON.stringify({
+                  id: "cmpl_2",
+                  model: QUICK_MODEL,
+                  choices: [
+                    {
+                      message: {
+                        role: "assistant",
+                        content: "Non-streaming bridged reply.",
+                      },
+                    },
+                  ],
+                  usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              ),
+            );
+          }),
+        );
+
+        const chatOnlySnapshots = [
+          snapshotOf(rtx, {
+            engine: "Ollama",
+            apiProtocols: ["chat-completions"],
+            models: [{ id: QUICK_MODEL, servedContextWindow: 32_768 }],
+          }),
+        ];
+        const bridgeBuilt = yield* Layer.build(
+          InferenceGateway.layer.pipe(
+            Layer.provide(InferenceRouting.layer),
+            Layer.provide([
+              Layer.succeed(HttpClient.HttpClient, bridgeChatUpstream),
+              ServerSettings.layerTest({
+                inferenceServers: {
+                  [rtx]: { baseUrl: "http://rtx.test/v1", apiKey: "", enabled: true },
+                },
+              }),
+              Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+                current: Effect.succeed(chatOnlySnapshots),
+              }),
+              InferenceStops.layer.pipe(
+                Layer.provideMerge(
+                  Layer.succeed(InferenceRequests.InferenceRequestLog, {
+                    record: () => Effect.void,
+                    summarize: () => Effect.succeed({ window: "24h", generatedAt: "", rows: [] }),
+                    latestForThread: () => Effect.succeed(null),
+                  }),
+                ),
+              ),
+              NodeCrypto.layer,
+              Layer.succeed(InferenceAdmission.InferenceAdmission, { admit: () => Effect.void }),
+              Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+                resolveInference: () =>
+                  Effect.succeed({
+                    serverId: rtx,
+                    pinned: { baseUrl: "http://rtx.test/v1", apiKey: "", enabled: true },
+                    threadId: thread,
+                    revoked: Effect.never,
+                  }),
+              }),
+            ]),
+          ),
+        );
+        const bridgeGateway = Context.get(bridgeBuilt, InferenceGateway.InferenceGateway);
+
+        // 3a. Streaming bridged turn
+        const streamScope = yield* Scope.make();
+        const streamResp = yield* bridgeGateway
+          .handle(
+            HttpServerRequest.fromWeb(
+              new Request("http://gateway.test/inference/rtx/v1/responses", {
+                method: "POST",
+                headers: { authorization: "Bearer t", "content-type": "application/json" },
+                body: JSON.stringify({
+                  model: QUICK_MODEL,
+                  stream: true,
+                  instructions: "Be concise.",
+                  input: [{ role: "user", content: [{ type: "input_text", text: "Say hi" }] }],
+                }),
+              }),
+            ),
+          )
+          .pipe(Scope.provide(streamScope));
+        const streamChunks = yield* Stream.runCollect(bodyText(streamResp));
+        const streamText = new TextDecoder().decode(Buffer.concat([...streamChunks]));
+        yield* Scope.close(streamScope, Exit.void);
+
+        expect(streamResp.status).toBe(200);
+        expect(streamResp.headers["x-alstead-protocol-bridge"]).toBe(
+          "responses-to-chat-completions",
+        );
+        expect(streamText).toContain("event: response.output_text.delta");
+        expect(streamText).toContain("Hello ");
+        expect(streamText).toContain("bridged!");
+        expect(streamText).toContain("event: response.completed");
+        const bridgedReq1 = yield* Queue.take(seenBridge);
+        expect(bridgedReq1.url).toBe("http://rtx.test/v1/chat/completions");
+        expect(bridgedReq1.body).toMatchObject({
+          model: QUICK_MODEL,
+          stream: true,
+          messages: [
+            { role: "system", content: "Be concise." },
+            { role: "user", content: "Say hi" },
+          ],
+        });
+
+        // 3b. Non-streaming bridged turn
+        const nonStreamScope = yield* Scope.make();
+        const nonStreamResp = yield* bridgeGateway
+          .handle(
+            HttpServerRequest.fromWeb(
+              new Request("http://gateway.test/inference/rtx/v1/responses", {
+                method: "POST",
+                headers: { authorization: "Bearer t", "content-type": "application/json" },
+                body: JSON.stringify({
+                  model: QUICK_MODEL,
+                  stream: false,
+                  input: "Ping",
+                }),
+              }),
+            ),
+          )
+          .pipe(Scope.provide(nonStreamScope));
+        const nonStreamRaw =
+          nonStreamResp.body._tag === "Uint8Array"
+            ? new TextDecoder().decode(nonStreamResp.body.body)
+            : new TextDecoder().decode(
+                Buffer.concat([...(yield* Stream.runCollect(bodyText(nonStreamResp)))]),
+              );
+        const nonStreamJson = JSON.parse(nonStreamRaw) as {
+          object: string;
+          output_text: string;
+          usage: { input_tokens: number };
+        };
+        yield* Scope.close(nonStreamScope, Exit.void);
+
+        expect(nonStreamResp.status).toBe(200);
+        expect(nonStreamJson.object).toBe("response");
+        expect(nonStreamJson.output_text).toBe("Non-streaming bridged reply.");
+        expect(nonStreamJson.usage.input_tokens).toBe(10);
+      }),
+  );
+
+  it("fits Anthropic /v1/messages, caps collective system budget, truncates tool arguments, groups Responses reasoning, and prunes tools incrementally", () => {
+    // 1. Anthropic /v1/messages context fitting preserves base64 image blocks and atomic tool_use/tool_result pairs
+    const fakePng = "A".repeat(120_000);
+    const messagesBody = {
+      model: "qwen3:8b",
+      system: "S".repeat(60_000),
+      tools: [
+        { name: "read_file", description: "Read file", input_schema: { type: "object" } },
+        {
+          name: "get_status",
+          description: "Compact custom tool",
+          input_schema: { type: "object" },
+        },
+        ...Array.from({ length: 30 }, (_, i) => ({
+          name: `mcp_connector__huge_${i}`,
+          description: "D".repeat(4_000),
+          input_schema: { type: "object" },
+        })),
+      ],
+      messages: [
+        { role: "user", content: `Old turn ${"x".repeat(40_000)}` },
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "tu_1", name: "read_file", input: { path: "a.ts" } }],
+        },
+        {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "tu_1", content: "result ok" },
+            { type: "image", source: { type: "base64", media_type: "image/png", data: fakePng } },
+          ],
+        },
+      ],
+    };
+    const fittedMsg = InferenceGateway.fitMessagesBodyToContextWindow(messagesBody, 16_384)!;
+    expect(fittedMsg).toBeDefined();
+    // Keeps BOTH core read_file AND compact custom get_status while dropping bloated mcp_connector__* tools!
+    const msgToolNames = (fittedMsg.tools as Array<{ name: string }>).map((t) => t.name);
+    expect(msgToolNames).toContain("read_file");
+    expect(msgToolNames).toContain("get_status");
+    expect(msgToolNames.some((n) => n.startsWith("mcp_connector__"))).toBe(false);
+    // Preserves atomic tool_use + tool_result + base64 image block intact
+    const keptMsgs = fittedMsg.messages as Array<{
+      role: string;
+      content: Array<Record<string, unknown>>;
+    }>;
+    const toolUseIdx = keptMsgs.findIndex((m) => m.content.some((p) => p.type === "tool_use"));
+    const toolResIdx = keptMsgs.findIndex((m) => m.content.some((p) => p.type === "tool_result"));
+    expect(toolUseIdx).toBeGreaterThanOrEqual(0);
+    expect(toolResIdx).toBe(toolUseIdx + 1);
+    const imgBlock = keptMsgs[toolResIdx]!.content.find((p) => p.type === "image") as {
+      source: { data: string };
+    };
+    expect(imgBlock.source.data).toBe(fakePng);
+
+    // 2. Chat Completions caps multiple system messages COLLECTIVELY and truncates oversized tool_calls arguments
+    const multiSystemChat = {
+      model: "qwen3:8b",
+      messages: [
+        { role: "system", content: "A".repeat(25_000) },
+        { role: "developer", content: "B".repeat(25_000) },
+        { role: "developer", content: "C".repeat(25_000) },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "call_big",
+              type: "function",
+              function: {
+                name: "write_file",
+                arguments: JSON.stringify({ content: "Z".repeat(60_000) }),
+              },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "call_big", content: "ok" },
+      ],
+    };
+    const fittedChat = InferenceGateway.fitChatCompletionsBodyToContextWindow(
+      multiSystemChat,
+      16_384,
+    )!;
+    expect(fittedChat).toBeDefined();
+    const fittedChatMsgs = fittedChat.messages as Array<Record<string, unknown>>;
+    const totalSystemLen = fittedChatMsgs
+      .filter((m) => m.role === "system" || m.role === "developer")
+      .reduce<number>((sum, m) => sum + String(m.content ?? "").length, 0);
+    // Collective budget for 16k window is ~8k chars (vs 24k if 25% were applied per message!)
+    expect(totalSystemLen).toBeLessThan(12_000);
+    const bigCallMsg = fittedChatMsgs.find((m) => Array.isArray(m.tool_calls)) as {
+      tool_calls: Array<{ function: { arguments: string } }>;
+    };
+    expect(bigCallMsg.tool_calls[0]!.function.arguments.length).toBeLessThan(20_000);
+    // Truncated tool arguments MUST remain valid JSON for strict OpenAI/Ollama parsers.
+    expect(() => JSON.parse(bigCallMsg.tool_calls[0]!.function.arguments)).not.toThrow();
+
+    // 2b. Responses -> Chat bridge translates `{ type: "function", name }` tool_choice & assigns non-colliding output_index
+    const translated = InferenceGateway.translateResponsesRequestToChatCompletions({
+      model: "qwen3:8b",
+      input: "hi",
+      tool_choice: { type: "function", name: "read_file" },
+    });
+    expect(translated.tool_choice).toEqual({
+      type: "function",
+      function: { name: "read_file" },
+    });
+    const streamTx = InferenceGateway.makeChatCompletionsToResponsesStreamTranslator(
+      "resp_1",
+      "qwen3:8b",
+    );
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const out1 = dec.decode(
+      streamTx.push(
+        enc.encode(
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read_file","arguments":"{}"}}]}}]}\n\n',
+        ),
+      ),
+    );
+    const out2 = dec.decode(
+      streamTx.push(enc.encode('data: {"choices":[{"delta":{"content":"Done"}}]}\n\n')),
+    );
+    const out3 = dec.decode(streamTx.flush());
+    const allOut = out1 + out2 + out3;
+    expect(allOut).toContain('"output_index":0,"item":{"type":"function_call"');
+    expect(allOut).toContain('"output_index":1,"item":{"type":"message"');
+
+    // 3. Responses API keeps `reasoning` grouped atomically with `function_call`/`function_call_output`
+    const responsesWithReasoning = {
+      model: "qwen3:8b",
+      input: [
+        { role: "user", content: "P".repeat(60_000) },
+        {
+          type: "reasoning",
+          id: "rs_1",
+          summary: [{ type: "summary_text", text: "Think step 1" }],
+        },
+        { type: "function_call", call_id: "fc_1", name: "read_file", arguments: '{"path":"x.ts"}' },
+        { type: "function_call_output", call_id: "fc_1", output: "file contents" },
+      ],
+    };
+    const fittedResp = InferenceGateway.fitResponsesBodyToContextWindow(
+      responsesWithReasoning,
+      8_192,
+    )!;
+    expect(fittedResp).toBeDefined();
+    const keptInput = fittedResp.input as Array<Record<string, unknown>>;
+    expect(keptInput.map((item) => item.type)).toEqual([
+      "reasoning",
+      "function_call",
+      "function_call_output",
+    ]);
+  });
+
+  it.effect(
+    "fails the stream explicitly on mid-body non-streaming stall instead of returning a silently truncated 200 OK",
+    () =>
+      Effect.gen(function* () {
+        const nonStreamStall = yield* makeLifecycle();
+        yield* Deferred.succeed(nonStreamStall.gate, undefined);
+        const req = yield* nonStreamStall.start({
+          model: "m",
+          stream: false,
+          messages: [{ role: "user", content: "hi" }],
+        });
+        const exchange = yield* Queue.take(nonStreamStall.exchanges);
+        // Send 200 OK headers + partial JSON chunk, then stall indefinitely
+        const bodyChunks = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"choices":[{"message":{"content":"part'));
+          },
+        });
+        yield* Deferred.succeed(
+          exchange.reply,
+          new Response(bodyChunks, {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+        const response = yield* Fiber.join(req.handler);
+        expect(response.status).toBe(200);
+        const drainFiber = yield* Stream.runDrain(bodyText(response)).pipe(
+          Effect.exit,
+          Effect.forkChild,
+        );
+        // Advance TestClock past IDLE_TIMEOUT_MS (5 minutes) -> stream MUST fail with error, not succeed!
+        yield* TestClock.adjust("6 minutes");
+        const drainExit = yield* Fiber.join(drainFiber);
+        expect(Exit.isFailure(drainExit)).toBe(true);
+        yield* Scope.close(req.requestScope, Exit.void);
+        expect(yield* nonStreamStall.settledOnce()).toMatchObject({
+          status: "failed",
+          stopReason: "idle",
+        });
+      }),
+  );
+
+  it.effect(
+    "preserves MCP namespace restoration across Auto-JEV model rewrites and bridged non-streaming /v1/responses (and returns 502 on malformed JSON)",
+    () =>
+      Effect.gen(function* () {
+        const seenBridge = yield* Queue.unbounded<Seen>();
+        let returnMalformedJson = false;
+        const bridgeChatUpstream = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            const rawBody =
+              request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+            const parsed = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+            yield* Queue.offer(seenBridge, {
+              url: request.url,
+              headers: request.headers,
+              body: parsed,
+            });
+            if (returnMalformedJson) {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response("not-valid-json{{{", {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            const tools =
+              (parsed.tools as Array<{ function?: { name?: string } }> | undefined) ?? [];
+            const flattenedToolName = tools[0]?.function?.name ?? "list_dir";
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                JSON.stringify({
+                  id: "chatcmpl-bridge-ns",
+                  model: QUICK_MODEL,
+                  choices: [
+                    {
+                      index: 0,
+                      finish_reason: "tool_calls",
+                      message: {
+                        role: "assistant",
+                        content: null,
+                        tool_calls: [
+                          {
+                            id: "call_ns_1",
+                            type: "function",
+                            function: { name: flattenedToolName, arguments: "{}" },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                }),
+                {
+                  status: 200,
+                  headers: {
+                    "content-type": "application/json",
+                    "x-alstead-protocol-bridge": "spoofed-by-upstream",
+                  },
+                },
+              ),
+            );
+          }),
+        );
+
+        const chatOnlySnapshots = [
+          snapshotOf(rtx, {
+            engine: "Ollama",
+            apiProtocols: ["chat-completions"],
+            models: [{ id: QUICK_MODEL, sizeBytes: 5 * 1024 ** 3, servedContextWindow: 32_768 }],
+          }),
+        ];
+        const taskRouter = yield* TaskModelRouter.make({
+          ...DEFAULT_TASK_ROUTING_POLICY,
+          enabled: true,
+          mode: "auto-jev",
+          laneModels: {
+            quick: { serverId: rtx, modelId: QUICK_MODEL },
+            code: { serverId: rtx, modelId: QUICK_MODEL },
+            deep: { serverId: rtx, modelId: QUICK_MODEL },
+            vision: { serverId: rtx, modelId: QUICK_MODEL },
+          },
+        });
+        const bridgeBuilt = yield* Layer.build(
+          InferenceGateway.layer.pipe(
+            Layer.provide(InferenceRouting.layer),
+            Layer.provide([
+              Layer.succeed(HttpClient.HttpClient, bridgeChatUpstream),
+              ServerSettings.layerTest({
+                inferenceServers: {
+                  [rtx]: { baseUrl: "http://rtx.test/v1", apiKey: "", enabled: true },
+                },
+              }),
+              Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+                current: Effect.succeed(chatOnlySnapshots),
+              }),
+              Layer.succeed(TaskModelRouter.TaskModelRouter, taskRouter),
+              InferenceStops.layer.pipe(
+                Layer.provideMerge(
+                  Layer.succeed(InferenceRequests.InferenceRequestLog, {
+                    record: () => Effect.void,
+                    summarize: () => Effect.succeed({ window: "24h", generatedAt: "", rows: [] }),
+                    latestForThread: () => Effect.succeed(null),
+                  }),
+                ),
+              ),
+              NodeCrypto.layer,
+              Layer.succeed(InferenceAdmission.InferenceAdmission, { admit: () => Effect.void }),
+              Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+                resolveInference: () =>
+                  Effect.succeed({
+                    serverId: rtx,
+                    pinned: { baseUrl: "http://rtx.test/v1", apiKey: "", enabled: true },
+                    threadId: thread,
+                    revoked: Effect.never,
+                  }),
+              }),
+            ]),
+          ),
+        );
+        const gateway = Context.get(bridgeBuilt, InferenceGateway.InferenceGateway);
+
+        // 1. Bridged non-streaming /v1/responses with namespace tools + Auto-JEV rewrite restores namespace
+        const scope1 = yield* Scope.make();
+        const resp1 = yield* gateway
+          .handle(
+            HttpServerRequest.fromWeb(
+              new Request("http://gateway.test/inference/rtx/v1/responses", {
+                method: "POST",
+                headers: { authorization: "Bearer t", "content-type": "application/json" },
+                body: JSON.stringify({
+                  model: "auto-jev",
+                  stream: false,
+                  input: "List files via MCP",
+                  tools: [
+                    {
+                      type: "namespace",
+                      name: "mcp__fs",
+                      description: "Filesystem tools",
+                      tools: [
+                        {
+                          type: "function",
+                          name: "list_dir",
+                          description: "List directory",
+                          parameters: { type: "object", properties: {} },
+                        },
+                      ],
+                    },
+                  ],
+                }),
+              }),
+            ),
+          )
+          .pipe(Scope.provide(scope1));
+        const raw1 =
+          resp1.body._tag === "Uint8Array"
+            ? new TextDecoder().decode(resp1.body.body)
+            : new TextDecoder().decode(
+                Buffer.concat([...(yield* Stream.runCollect(bodyText(resp1)))]),
+              );
+        yield* Scope.close(scope1, Exit.void);
+
+        expect(resp1.status).toBe(200);
+        expect(resp1.headers["x-alstead-protocol-bridge"]).toBe("responses-to-chat-completions");
+        const sent1 = yield* Queue.take(seenBridge);
+        expect(sent1.url).toBe("http://rtx.test/v1/chat/completions");
+        expect((sent1.body as { model: string }).model).toBe(QUICK_MODEL);
+        const parsed1 = JSON.parse(raw1) as {
+          output: Array<{ type: string; name?: string; namespace?: string }>;
+        };
+        expect(parsed1.output).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: "function_call",
+              name: "list_dir",
+              namespace: "mcp__fs",
+            }),
+          ]),
+        );
+
+        // 2. Malformed upstream JSON on bridged non-streaming /v1/responses returns 502 upstream_error
+        returnMalformedJson = true;
+        const scope2 = yield* Scope.make();
+        const resp2 = yield* gateway
+          .handle(
+            HttpServerRequest.fromWeb(
+              new Request("http://gateway.test/inference/rtx/v1/responses", {
+                method: "POST",
+                headers: { authorization: "Bearer t", "content-type": "application/json" },
+                body: JSON.stringify({ model: QUICK_MODEL, stream: false, input: "hello" }),
+              }),
+            ),
+          )
+          .pipe(Scope.provide(scope2));
+        const raw2 =
+          resp2.body._tag === "Uint8Array"
+            ? new TextDecoder().decode(resp2.body.body)
+            : new TextDecoder().decode(
+                Buffer.concat([...(yield* Stream.runCollect(bodyText(resp2)))]),
+              );
+        yield* Scope.close(scope2, Exit.void);
+        expect(resp2.status).toBe(502);
+        expect(raw2).toContain("upstream_error");
+      }),
+  );
+
+  it("translates Responses-to-Chat errors, truncated streams, malformed payloads, and line buffer overflows without reporting completed", () => {
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+
+    // 1. Non-streaming HTTP 200 error body translates to status: "failed"
+    const failedResponse = InferenceGateway.translateChatCompletionsResponseToResponses(
+      {
+        id: "chatcmpl_err",
+        model: "qwen3:8b",
+        error: { code: "context_length_exceeded", message: "too long" },
+      },
+      "qwen3:8b",
+    );
+    expect(failedResponse).toMatchObject({
+      status: "failed",
+      output: [],
+      output_text: "",
+      error: { code: "context_length_exceeded", message: "too long" },
+    });
+
+    // 2. SSE error payload emits response.failed (not response.completed)
+    const errTx = InferenceGateway.makeChatCompletionsToResponsesStreamTranslator(
+      "resp_err",
+      "qwen3:8b",
+    );
+    const errOut =
+      dec.decode(
+        errTx.push(enc.encode('data: {"error":{"message":"context length exceeded"}}\n\n')),
+      ) + dec.decode(errTx.flush());
+    expect(errOut).toContain("event: response.failed");
+    expect(errOut).toContain("context length exceeded");
+    expect(errOut).not.toContain("event: response.completed");
+
+    // 3. Truncated mid-JSON chunk without [DONE] emits response.failed
+    const truncJsonTx = InferenceGateway.makeChatCompletionsToResponsesStreamTranslator(
+      "resp_trunc_json",
+      "qwen3:8b",
+    );
+    const truncJsonOut =
+      dec.decode(truncJsonTx.push(enc.encode('data: {"choices":[{"delta":{"content":"hel'))) +
+      dec.decode(truncJsonTx.flush());
+    expect(truncJsonOut).toContain("event: response.failed");
+    expect(truncJsonOut).not.toContain("event: response.completed");
+
+    // 4. Truncated tool_calls arguments without [DONE] emits response.incomplete
+    const truncToolTx = InferenceGateway.makeChatCompletionsToResponsesStreamTranslator(
+      "resp_trunc_tool",
+      "qwen3:8b",
+    );
+    const truncToolOut =
+      dec.decode(
+        truncToolTx.push(
+          enc.encode(
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"sh","arguments":"{\\"cmd\\":\\"ls"}}]}}]}\n\n',
+          ),
+        ),
+      ) + dec.decode(truncToolTx.flush());
+    expect(truncToolOut).toContain("event: response.incomplete");
+    expect(truncToolOut).toContain('"status":"incomplete"');
+    expect(truncToolOut).not.toContain("event: response.completed");
+
+    // 5. Malformed non-SSE junk emits response.failed
+    const junkTx = InferenceGateway.makeChatCompletionsToResponsesStreamTranslator(
+      "resp_junk",
+      "qwen3:8b",
+    );
+    const junkOut =
+      dec.decode(junkTx.push(enc.encode("<html>bad gateway</html>"))) + dec.decode(junkTx.flush());
+    expect(junkOut).toContain("event: response.failed");
+    expect(junkOut).not.toContain("event: response.completed");
+
+    // 6. Unbounded no-newline stream trips buffer cap and emits response.failed
+    const capTx = InferenceGateway.makeChatCompletionsToResponsesStreamTranslator(
+      "resp_cap",
+      "qwen3:8b",
+    );
+    const capOut =
+      dec.decode(capTx.push(enc.encode(`data: ${"x".repeat(8 * 1024 * 1024 + 16)}`))) +
+      dec.decode(capTx.flush());
+    expect(capOut).toContain("event: response.failed");
+    expect(capOut).toContain("buffer_overflow");
+    expect(capOut).not.toContain("event: response.completed");
+
+    // 7. Complete stream with [DONE] emits response.completed
+    const okTx = InferenceGateway.makeChatCompletionsToResponsesStreamTranslator(
+      "resp_ok",
+      "qwen3:8b",
+    );
+    const okOut =
+      dec.decode(
+        okTx.push(enc.encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n')),
+      ) + dec.decode(okTx.flush());
+    expect(okOut).toContain("event: response.completed");
+    expect(okOut).not.toContain("event: response.failed");
+  });
+
+  it("hoists tool-role screenshot images into a follow-up user turn for Ollama chat completions and preserves halo_* tools", () => {
+    const imgUrl = "data:image/png;base64,iVBORw0KGgo=";
+    const body = {
+      model: "qwen3-vl:8b",
+      messages: [
+        { role: "user", content: "Click Reply" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "c1", type: "function", function: { name: "halo_screenshot", arguments: "{}" } },
+            { id: "c2", type: "function", function: { name: "halo_frontmost", arguments: "{}" } },
+          ],
+        },
+        {
+          role: "tool",
+          tool_call_id: "c1",
+          content: [
+            { type: "text", text: '{"width":1280,"height":800}' },
+            { type: "image_url", image_url: { url: imgUrl } },
+          ],
+        },
+        {
+          role: "tool",
+          tool_call_id: "c2",
+          content: '{"app":"Slack"}',
+        },
+      ],
+    };
+
+    const hoisted = InferenceGateway.hoistToolImagesForChatCompletions(body);
+    expect(hoisted).toBeDefined();
+    const msgs = hoisted!.messages as Array<{
+      role: string;
+      content: unknown;
+      tool_call_id?: string;
+    }>;
+    // All role:"tool" replies stay contiguous immediately after assistant tool_calls
+    expect(msgs.map((m) => m.role)).toEqual(["user", "assistant", "tool", "tool", "user"]);
+    expect(msgs[2]).toEqual({
+      role: "tool",
+      tool_call_id: "c1",
+      content: '{"width":1280,"height":800}',
+    });
+    expect(msgs[4]?.role).toBe("user");
+    expect(msgs[4]?.content).toEqual([
+      { type: "text", text: "[Attached screenshot image(s) returned by the tool result above.]" },
+      { type: "image_url", image_url: { url: imgUrl } },
+    ]);
+
+    // Responses -> Chat Completions bridge also hoists input_image out of function_call_output
+    const translated = InferenceGateway.translateResponsesRequestToChatCompletions({
+      model: "qwen3-vl:8b",
+      input: [
+        { role: "user", content: "Look at my screen" },
+        { type: "function_call", call_id: "call_1", name: "halo_screenshot", arguments: "{}" },
+        {
+          type: "function_call_output",
+          call_id: "call_1",
+          output: [
+            { type: "input_text", text: '{"frameId":1}' },
+            { type: "input_image", image_url: imgUrl },
+          ],
+        },
+      ],
+    });
+    const tMsgs = translated.messages as Array<{ role: string; content: unknown }>;
+    expect(tMsgs.map((m) => m.role)).toEqual(["user", "assistant", "tool", "user"]);
+    expect(tMsgs[2]?.content).toBe('{"frameId":1}');
+    expect(tMsgs[3]?.content).toEqual([
+      { type: "text", text: "[Attached screenshot image(s) returned by the tool result above.]" },
+      { type: "image_url", image_url: { url: imgUrl } },
+    ]);
+
+    // Context window pruning keeps halo_* tools protected as core tools
+    const oversizedTools = [
+      {
+        type: "function",
+        function: {
+          name: "mcp__alstead__halo_click_target",
+          description: "Click grounded UI target",
+          parameters: { type: "object", properties: { target: { type: "string" } } },
+        },
+      },
+      ...Array.from({ length: 40 }, (_, idx) => ({
+        type: "function",
+        function: {
+          name: `mcp__thirdparty__bloat_${idx}`,
+          description: "x".repeat(2500),
+          parameters: { type: "object", properties: { arg: { type: "string" } } },
+        },
+      })),
+    ];
+    const fitted = InferenceGateway.fitChatCompletionsBodyToContextWindow(
+      {
+        model: "qwen3-vl:8b",
+        messages: [{ role: "user", content: "Click Save" }],
+        tools: oversizedTools,
+      },
+      16_384,
+    );
+    expect(fitted).toBeDefined();
+    const keptNames = (fitted!.tools as Array<{ function?: { name?: string } }>).map(
+      (t) => t.function?.name,
+    );
+    expect(keptNames).toContain("mcp__alstead__halo_click_target");
+  });
 });

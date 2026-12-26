@@ -2,7 +2,7 @@ import {
   decodeThirdPartyLicenseManifest,
   formatLicenseBundles,
   type ThirdPartyLicenseManifest,
-} from "@t3tools/shared/thirdPartyLicenses";
+} from "@alstead/shared/thirdPartyLicenses";
 
 /**
  * Files the desktop build places in the app's resources folder

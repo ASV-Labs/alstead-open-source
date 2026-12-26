@@ -1,5 +1,5 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
-import type { RepositoryIdentity, SourceControlProviderInfo } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@alstead/contracts";
+import type { RepositoryIdentity, SourceControlProviderInfo } from "@alstead/contracts";
 
 export interface ChangeRequestPresentation {
   readonly icon:

@@ -51,7 +51,7 @@ Anything else stays upstream, even when it is a good change.
 3. **Port each fix** on `claude/upstream-security-YYYYMM`, branched from the default branch:
    - Use `git cherry-pick -x <sha>` so each commit records its upstream source.
    - Where Workshop has diverged, re-implement the fix and cite the upstream sha in the message.
-   - Keep the code-internal upstream names (`@t3tools/*`, `T3CODE_*`).
+   - Keep the code-internal upstream names (`@alstead/*`, `T3CODE_*`).
    - Add or port the test that proves the fix.
    - Bump `UPSTREAM_T3_CODE_VERSION` only when a whole upstream release is ported, not for single fixes.
 

@@ -11,17 +11,20 @@ import type {
   ServerProviderUpdateRequiredModel,
   ServerProviderState,
   ServerProviderUsageLimits,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as PlatformError from "effect/PlatformError";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { readCustomModelEntries } from "@t3tools/shared/model";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import { readCustomModelEntries } from "@alstead/shared/model";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import { createProviderVersionAdvisory } from "./maintenanceResolver.ts";
 import { collectUint8StreamText } from "./collectStreamText.ts";
+import { terminateSpawnedProcessGroup } from "./processGroup.ts";
 
 // Localized cmd.exe "not recognized" messages for a missing executable.
 const WINDOWS_COMMAND_NOT_FOUND_PATTERNS = [
@@ -107,15 +110,56 @@ export function isCommandMissingCause(error: unknown): boolean {
   return error instanceof PlatformError.PlatformError && error.reason._tag === "NotFound";
 }
 
+function withDetachedProcessGroup(
+  command: ChildProcess.Command,
+  platform: NodeJS.Platform,
+): ChildProcess.Command {
+  if (platform === "win32" || !ChildProcess.isStandardCommand(command)) {
+    return command;
+  }
+  if (command.options.detached !== undefined) {
+    return command;
+  }
+  return ChildProcess.make(command.command, [...command.args], {
+    ...command.options,
+    detached: true,
+  });
+}
+
 export const spawnAndCollect = (binaryPath: string, command: ChildProcess.Command) =>
   Effect.gen(function* () {
+    const platform = yield* HostProcess.Platform;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const child = yield* spawner.spawn(command);
+    const child = yield* spawner.spawn(withDetachedProcessGroup(command, platform));
+    const exitedRef = yield* Ref.make(false);
+    const exitedDeferred = yield* Deferred.make<void>();
+    if (Number(child.pid) > 1) {
+      yield* Effect.addFinalizer(() =>
+        terminateSpawnedProcessGroup({
+          pid: Number(child.pid),
+          platform,
+          hasExited: () => Ref.get(exitedRef),
+          waitForExit: Deferred.await(exitedDeferred),
+          reapOrphanedGroup: true,
+          fallbackKill: (signal) =>
+            child.kill(signal ? { killSignal: signal } : undefined).pipe(Effect.ignore),
+          spawner,
+        }),
+      );
+    }
     const [stdout, stderr, exitCode] = yield* Effect.all(
       [
         collectStreamAsString(child.stdout),
         collectStreamAsString(child.stderr),
-        child.exitCode.pipe(Effect.map(Number)),
+        child.exitCode.pipe(
+          Effect.map(Number),
+          Effect.ensuring(
+            Ref.set(exitedRef, true).pipe(
+              Effect.andThen(Deferred.succeed(exitedDeferred, undefined)),
+              Effect.asVoid,
+            ),
+          ),
+        ),
       ],
       { concurrency: "unbounded" },
     );

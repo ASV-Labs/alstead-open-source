@@ -1,5 +1,5 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
-import { ProjectReadFileError } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@alstead/contracts";
+import { ProjectReadFileError } from "@alstead/contracts";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -9,8 +9,11 @@ import {
   remapFileCommentAnnotations,
 } from "./fileCommentAnnotations";
 import {
+  FILE_EDITOR_MIN_WIDTH,
+  FILE_EXPLORER_MIN_WIDTH,
   filePreviewReadErrorMessage,
   isMarkdownPreviewFile,
+  resolveFileExplorerLayout,
   resolveFilePreviewPath,
   setMarkdownTaskChecked,
   shouldShowFileExplorer,
@@ -153,6 +156,55 @@ describe("shouldShowFileExplorer", () => {
         attachmentOpen: false,
       }),
     ).toBe(false);
+  });
+});
+
+describe("resolveFileExplorerLayout", () => {
+  it("clamps side-by-side explorer width so the editor keeps its minimum width", () => {
+    expect(resolveFileExplorerLayout({ containerWidth: 800, previewOpen: true })).toEqual({
+      overlay: false,
+      maxWidthPx: 800 - FILE_EDITOR_MIN_WIDTH,
+    });
+    expect(resolveFileExplorerLayout({ containerWidth: 500, previewOpen: true })).toEqual({
+      overlay: false,
+      maxWidthPx: 500 - FILE_EDITOR_MIN_WIDTH,
+    });
+    expect(
+      resolveFileExplorerLayout({
+        containerWidth: FILE_EDITOR_MIN_WIDTH + FILE_EXPLORER_MIN_WIDTH,
+        previewOpen: true,
+      }),
+    ).toEqual({
+      overlay: false,
+      maxWidthPx: FILE_EXPLORER_MIN_WIDTH,
+    });
+  });
+
+  it("switches to an overlay drawer when the panel is too narrow to keep both panes readable", () => {
+    expect(
+      resolveFileExplorerLayout({
+        containerWidth: FILE_EDITOR_MIN_WIDTH + FILE_EXPLORER_MIN_WIDTH - 1,
+        previewOpen: true,
+      }),
+    ).toEqual({
+      overlay: true,
+      maxWidthPx: null,
+    });
+    expect(resolveFileExplorerLayout({ containerWidth: 360, previewOpen: true })).toEqual({
+      overlay: true,
+      maxWidthPx: null,
+    });
+  });
+
+  it("stays inline without a width cap when no file preview is open or before measurement", () => {
+    expect(resolveFileExplorerLayout({ containerWidth: 360, previewOpen: false })).toEqual({
+      overlay: false,
+      maxWidthPx: null,
+    });
+    expect(resolveFileExplorerLayout({ containerWidth: null, previewOpen: true })).toEqual({
+      overlay: false,
+      maxWidthPx: null,
+    });
   });
 });
 

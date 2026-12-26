@@ -16,7 +16,7 @@ export function SettingsScreen(
   const navigation = useNavigation();
 
   return (
-    <View collapsable={false} className="flex-1 bg-sheet">
+    <View collapsable={false} className="flex-1 bg-sheet-solid">
       <ScreenHeader
         title={props.title}
         actions={props.actions}

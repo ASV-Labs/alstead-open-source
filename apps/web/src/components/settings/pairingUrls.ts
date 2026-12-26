@@ -1,16 +1,26 @@
-import { PAIRING_PATH } from "@t3tools/contracts/alsteadContract";
+import { PAIRING_PATH } from "@alstead/contracts/alsteadContract";
 import { isLoopbackHostname } from "../../environments/primary/target";
 import { buildHostedPairingUrl } from "../../hostedPairing";
 import { setPairingTokenOnUrl } from "../../pairingUrl";
 
-export function resolveDesktopPairingUrl(endpointUrl: string, credential: string): string {
-  const url = new URL(endpointUrl);
+export function resolveDesktopPairingUrl(endpointUrl: string, credential: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(endpointUrl);
+  } catch {
+    return null;
+  }
   url.pathname = PAIRING_PATH;
   return setPairingTokenOnUrl(url, credential).toString();
 }
 
 export function resolveHostedPairingUrl(endpointUrl: string, credential: string): string | null {
-  const url = new URL(endpointUrl);
+  let url: URL;
+  try {
+    url = new URL(endpointUrl);
+  } catch {
+    return null;
+  }
   if (url.protocol !== "https:") {
     return null;
   }

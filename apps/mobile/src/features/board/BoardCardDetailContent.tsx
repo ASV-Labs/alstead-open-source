@@ -8,7 +8,7 @@ import type {
   BoardCard,
   EnvironmentId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Haptics from "expo-haptics";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
@@ -124,11 +124,7 @@ export function BoardCardDetailContent(props: {
             <Text className="text-xs font-t3-bold uppercase tracking-wide text-foreground-muted">
               Assigned bot
             </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: 8 }}
-            >
+            <View className="flex-row flex-wrap gap-2">
               <Pressable
                 accessibilityRole="button"
                 disabled={props.busy}
@@ -182,7 +178,7 @@ export function BoardCardDetailContent(props: {
                   </Pressable>
                 );
               })}
-            </ScrollView>
+            </View>
           </View>
 
           <View className="gap-1.5">
@@ -447,6 +443,7 @@ export function BoardCardModalSheet(props: {
   return (
     <AppSheet title="Card" onClose={props.onClose}>
       <ScrollView
+        nestedScrollEnabled
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{

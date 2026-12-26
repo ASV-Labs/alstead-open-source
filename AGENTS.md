@@ -50,8 +50,8 @@ For fast inner-loop verification during scoped edits, run targeted package tests
 
 ```bash
 # Server targeted tests & typecheck
-mise exec node@24.13.1 -- pnpm --filter t3 test <path-to-test>
-mise exec node@24.13.1 -- pnpm --filter t3 typecheck
+mise exec node@24.13.1 -- pnpm --filter @alstead/server test <path-to-test>
+mise exec node@24.13.1 -- pnpm --filter @alstead/server typecheck
 
 # Web targeted tests & typecheck
 mise exec node@24.13.1 -- pnpm --filter ./apps/web test <path-to-test>
@@ -83,7 +83,7 @@ mise exec node@24.13.1 -- pnpm --filter ./apps/web typecheck
 - **Client mutations:** Use `createEnvironmentRpcCommand`, register protected methods in `CLIENT_GUARDED_RPC_SCOPES`, and gate UI availability with `permissionAtom` while keeping server checks authoritative.
 - **UI primitives (`apps/web/src/components/ui`):** Pick an existing `variant` or `size`; never restyle primitives via `className` (`shadcn/no-restyle` enforces this). Layout classes (`flex`, `w-*`, `m-*`, `gap-*`) belong on parent containers.
 - **Type safety:** Prefer inferred types and strict schemas; avoid `any`.
-- **Attribution & legacy keys:** Keep MIT attribution to T3 Code in [LICENSE](./LICENSE). Maintain backward compatibility for legacy internal package names (`@t3tools/*`), `T3CODE_*` env vars, and `~/.haven` / `t3.json` storage keys when reading existing user installations.
+- **Attribution & legacy keys:** Keep MIT attribution to T3 Code in [LICENSE](./LICENSE). Maintain backward compatibility for legacy internal package names (`@alstead/*`), `T3CODE_*` env vars, and `~/.haven` / `t3.json` storage keys when reading existing user installations.
 
 ## Git & workflow hygiene
 

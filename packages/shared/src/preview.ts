@@ -57,6 +57,18 @@ function previewUrlProtocol(rawUrl: string): string | undefined {
   return /^([A-Za-z][A-Za-z\d+.-]*):/.exec(rawUrl)?.[1]?.toLowerCase().concat(":");
 }
 
+const EXPLICIT_SCHEME_PATTERN = /^[A-Za-z][A-Za-z\d+.-]*:\/\//;
+
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const SEARCH_URL = "https://duckduckgo.com/?q=";
 /** A bare host that is always an address: localhost, an IPv4 literal, or a bracketed IPv6 one. */
 const ADDRESS_HOST_PATTERN = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:.]+\])$/i;
@@ -77,6 +89,7 @@ const KNOWN_NON_WEB_SCHEMES: ReadonlySet<string> = new Set([
   "sms:",
   "ssh:",
   "tel:",
+  "vbscript:",
   "view-source:",
   "ws:",
   "wss:",
@@ -91,7 +104,10 @@ const KNOWN_NON_WEB_SCHEMES: ReadonlySet<string> = new Set([
  */
 export function resolveAddressBarInput(rawInput: string): string {
   const trimmed = rawInput.trim();
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(trimmed) || trimmed.length === 0)
+  if (hasAsciiControlChar(trimmed)) {
+    throw new PreviewUrlNormalizationError({ inputLength: rawInput.length, reason: "parse" });
+  }
+  if (EXPLICIT_SCHEME_PATTERN.test(trimmed) || trimmed.length === 0)
     return normalizePreviewUrl(trimmed);
   if (!/\s/.test(trimmed)) {
     // `mailto:x` or `data:...` is an explicit scheme; `example.com:8080` or
@@ -140,10 +156,25 @@ export function normalizePreviewUrl(rawUrl: string): string {
   if (trimmed.length === 0) {
     throw new PreviewUrlNormalizationError({ inputLength: rawUrl.length, reason: "empty" });
   }
+  if (hasAsciiControlChar(trimmed)) {
+    throw new PreviewUrlNormalizationError({ inputLength: rawUrl.length, reason: "parse" });
+  }
+  const hasExplicitScheme = EXPLICIT_SCHEME_PATTERN.test(trimmed);
+  if (!hasExplicitScheme) {
+    const protocol = previewUrlProtocol(trimmed);
+    if (
+      protocol !== undefined &&
+      (KNOWN_NON_WEB_SCHEMES.has(protocol) || !BARE_HOST_PORT_PATTERN.test(trimmed))
+    ) {
+      throw new PreviewUrlNormalizationError({
+        inputLength: rawUrl.length,
+        reason: protocol === "http:" || protocol === "https:" ? "parse" : "unsupported-protocol",
+        protocol,
+      });
+    }
+  }
   const useHttp = LOOPBACK_PREFIX_PATTERN.test(trimmed);
-  const candidate = trimmed.includes("://")
-    ? trimmed
-    : `${useHttp ? "http" : "https"}://${trimmed}`;
+  const candidate = hasExplicitScheme ? trimmed : `${useHttp ? "http" : "https"}://${trimmed}`;
   let parsed: URL;
   try {
     parsed = new URL(candidate);

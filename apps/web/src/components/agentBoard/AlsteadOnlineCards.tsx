@@ -1,8 +1,8 @@
-import type { AlsteadBoardCard, EnvironmentId } from "@t3tools/contracts";
+import type { AlsteadBoardCard, EnvironmentId } from "@alstead/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import { useEffect, useState } from "react";
 
 import { useEnvironmentQuery } from "../../state/query";

@@ -10,8 +10,8 @@ import type {
   ReviewDiffPreviewInput,
   ReviewDiffPreviewResult,
   VcsRepositoryIdentity,
-} from "@t3tools/contracts";
-import { CheckpointRef } from "@t3tools/contracts";
+} from "@alstead/contracts";
+import { CheckpointRef } from "@alstead/contracts";
 import * as VcsProcess from "./VcsProcess.ts";
 
 export interface VcsCaptureCheckpointInput {
@@ -23,6 +23,11 @@ export interface VcsRestoreCheckpointInput {
   readonly cwd: string;
   readonly checkpointRef: CheckpointRef;
   readonly fallbackToHead?: boolean;
+  /**
+   * Allow restoring a checkpoint whose parent HEAD has diverged from the
+   * current branch/HEAD (e.g. after switching branches). Defaults to false.
+   */
+  readonly allowHeadDrift?: boolean;
 }
 
 export interface VcsDiffCheckpointsInput {
@@ -89,4 +94,4 @@ export class VcsDriver extends Context.Service<
       input: ReviewDiffPreviewInput,
     ) => Effect.Effect<ReviewDiffPreviewResult, VcsError>;
   }
->()("t3/vcs/VcsDriver") {}
+>()("@alstead/server/vcs/VcsDriver") {}

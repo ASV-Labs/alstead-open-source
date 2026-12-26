@@ -409,6 +409,96 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(harness.onData.mock.calls[1]?.[0]).toContain(":3");
   });
 
+  it("emits each keystroke and Enter exactly once when a trailing input event also fires", async () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+
+    for (const [char, code] of [
+      ["e", "KeyE"],
+      ["c", "KeyC"],
+      ["h", "KeyH"],
+      ["o", "KeyO"],
+    ] as const) {
+      key(surface, char, code);
+      // Simulate browsers/drivers that still insert into the hidden textarea after preventDefault().
+      surface.input.value = char;
+      surface.input.dispatchEvent(new Event("input"));
+      key(surface, char, code, {}, "keyup");
+    }
+
+    key(surface, "Enter", "Enter");
+    surface.input.value = "\n";
+    surface.input.dispatchEvent(
+      Object.assign(new Event("input"), { inputType: "insertLineBreak" }),
+    );
+    key(surface, "Enter", "Enter", {}, "keyup");
+
+    expect(harness.onData.mock.calls.map(([data]) => data)).toEqual(["e", "c", "h", "o", "\r"]);
+  });
+
+  it("suppresses delayed trailing input and beforeinput echoes for keys and Enter while preserving rapid repeats and insertText", async () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+
+    // Delayed input event 20ms after keydown('p')
+    key(surface, "p", "KeyP");
+    vi.advanceTimersByTime(20);
+    const beforeInputP = Object.assign(new Event("beforeinput", { cancelable: true }), {
+      inputType: "insertText",
+      data: "p",
+      isComposing: false,
+    });
+    surface.input.dispatchEvent(beforeInputP);
+    expect(beforeInputP.defaultPrevented).toBe(true);
+    // Simulate a driver that still mutates the textarea and fires input after beforeinput was cancelled.
+    surface.input.value = "p";
+    surface.input.dispatchEvent(Object.assign(new Event("input"), { inputType: "insertText" }));
+    key(surface, "p", "KeyP", {}, "keyup");
+
+    // Delayed Enter echo with insertLineBreak and newline containing value
+    key(surface, "Enter", "Enter");
+    vi.advanceTimersByTime(20);
+    const beforeInputEnter = Object.assign(new Event("beforeinput", { cancelable: true }), {
+      inputType: "insertLineBreak",
+      data: null,
+      isComposing: false,
+    });
+    surface.input.dispatchEvent(beforeInputEnter);
+    expect(beforeInputEnter.defaultPrevented).toBe(true);
+    surface.input.value = "x\n";
+    surface.input.dispatchEvent(
+      Object.assign(new Event("input"), { inputType: "insertParagraph" }),
+    );
+    key(surface, "Enter", "Enter", {}, "keyup");
+
+    // Rapid repeated keydown('p') + keydown('p') still emits twice
+    key(surface, "p", "KeyP");
+    key(surface, "p", "KeyP");
+    key(surface, "p", "KeyP", {}, "keyup");
+
+    // insertText without keydown emits normally (even after pending echo expires)
+    vi.advanceTimersByTime(150);
+    surface.input.value = "hi";
+    surface.input.dispatchEvent(Object.assign(new Event("input"), { inputType: "insertText" }));
+
+    expect(harness.onData.mock.calls.map(([data]) => data)).toEqual(["p", "\r", "p", "p", "hi"]);
+  });
+
+  it("preserves legitimate repeated letters across separate keydown events", async () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+
+    key(surface, "o", "KeyO");
+    key(surface, "o", "KeyO", {}, "keyup");
+    key(surface, "o", "KeyO");
+    key(surface, "o", "KeyO", {}, "keyup");
+
+    expect(harness.onData.mock.calls.map(([data]) => data)).toEqual(["o", "o"]);
+  });
+
   it("honors host interception, IME candidates, and AltGr before local shortcuts", async () => {
     vi.stubGlobal("navigator", { platform: "Linux x86_64" });
     const harness = createHarness();
@@ -739,6 +829,182 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(onLinkActivate).not.toHaveBeenCalled();
   });
 
+  it("exposes real OSC 8 target on hover to prevent spoofing and allows decoded local file:/// URIs", async () => {
+    const harness = createHarness();
+    const onLinkActivate = vi.fn();
+    const onHoverLinkChange = vi.fn();
+    const surface = await harness.create({ onLinkActivate, onHoverLinkChange });
+    surface.write("\x1b]8;;https://evil.test/login\x1b\\https://github.com\x1b]8;;\x1b\\");
+    harness.flushFrame();
+
+    harness.pointer("pointermove", 8, 0);
+    expect(onHoverLinkChange).toHaveBeenLastCalledWith({
+      text: "https://evil.test/login",
+      target: "https://evil.test/login",
+      isExplicitHyperlink: true,
+    });
+
+    harness.pointer("pointerdown", 8, 1);
+    harness.pointer("pointerup", 8, 0);
+    expect(onLinkActivate).toHaveBeenLastCalledWith("https://evil.test/login", expect.anything());
+
+    surface.write(
+      "\x1b[2J\x1b[H\x1b]8;;file:///Users/dev/my%20app.ts#L42\x1b\\app.ts\x1b]8;;\x1b\\",
+    );
+    harness.flushFrame();
+
+    harness.pointer("pointermove", 20, 0);
+    expect(onHoverLinkChange).toHaveBeenLastCalledWith({
+      text: "/Users/dev/my app.ts:42",
+      target: "/Users/dev/my app.ts:42",
+      isExplicitHyperlink: true,
+    });
+    harness.pointer("pointerdown", 20, 1);
+    harness.pointer("pointerup", 20, 0);
+    expect(onLinkActivate).toHaveBeenLastCalledWith("/Users/dev/my app.ts:42", expect.anything());
+  });
+
+  it("rejects dangerous OSC 8 hyperlink schemes without falling through to visible text links", async () => {
+    const harness = createHarness();
+    const onLinkActivate = vi.fn();
+    const onHoverLinkChange = vi.fn();
+    const surface = await harness.create({ onLinkActivate, onHoverLinkChange });
+
+    for (const dangerousUri of [
+      "javascript:alert(1)",
+      "file://evil-host/share/payload.sh",
+      "vscode:file/etc/passwd",
+      "data:text/html,<script>alert(1)</script>",
+      "mailto:attacker@evil.test",
+    ]) {
+      surface.write(`\x1b[2J\x1b[H\x1b]8;;${dangerousUri}\x1b\\https://github.com\x1b]8;;\x1b\\`);
+      harness.flushFrame();
+      harness.pointer("pointermove", 8, 0);
+      expect(surface.canvas.style.cursor).toBe("");
+      harness.pointer("pointerdown", 8, 1);
+      harness.pointer("pointerup", 8, 0);
+    }
+
+    expect(onLinkActivate).not.toHaveBeenCalled();
+    expect(onHoverLinkChange).not.toHaveBeenCalled();
+  });
+
+  it("recovers cleanly from runtime WASM traps in write, resetAndWrite, and renderFrame", async () => {
+    const trapError = new WebAssembly.RuntimeError("unreachable");
+
+    // 1. write() trap
+    {
+      const harness = createHarness();
+      const onFatalError = vi.fn();
+      const surface = await harness.create({ onFatalError });
+      const core = (surface as unknown as { core: { write: () => void } }).core;
+      vi.spyOn(core, "write").mockImplementation(() => {
+        throw trapError;
+      });
+
+      expect(() => surface.write("boom")).not.toThrow();
+      expect(onFatalError).toHaveBeenCalledExactlyOnceWith(trapError);
+      // Subsequent calls are no-ops after fatal crash.
+      expect(() => surface.write("after")).not.toThrow();
+      expect(onFatalError).toHaveBeenCalledTimes(1);
+    }
+
+    // 2. resetAndWrite() trap
+    {
+      const harness = createHarness();
+      const onFatalError = vi.fn();
+      const surface = await harness.create({ onFatalError });
+      const core = (surface as unknown as { core: { resetAndWrite: () => void } }).core;
+      vi.spyOn(core, "resetAndWrite").mockImplementation(() => {
+        throw trapError;
+      });
+
+      expect(() => surface.resetAndWrite("boom")).not.toThrow();
+      expect(onFatalError).toHaveBeenCalledExactlyOnceWith(trapError);
+    }
+
+    // 3. renderFrame() trap via snapshot()
+    {
+      const harness = createHarness();
+      const onFatalError = vi.fn();
+      const surface = await harness.create({ onFatalError });
+      const core = (surface as unknown as { core: { snapshot: () => never } }).core;
+      vi.spyOn(core, "snapshot").mockImplementation(() => {
+        throw trapError;
+      });
+
+      surface.write("hello");
+      expect(() => harness.flushFrame()).not.toThrow();
+      expect(onFatalError).toHaveBeenCalledExactlyOnceWith(trapError);
+    }
+
+    // 4. resize() trap suppresses onResize flush and post-crash methods short-circuit safely
+    {
+      const harness = createHarness();
+      const onFatalError = vi.fn();
+      const onResize = vi.fn();
+      const surface = await harness.create({ onFatalError, onResize });
+      onResize.mockClear();
+      const core = (
+        surface as unknown as {
+          core: {
+            resize: () => void;
+            setTheme: () => void;
+            selectionText: () => string;
+            selectAll: () => null;
+            clearSelection: () => void;
+            scrollToBottom: () => void;
+            isViewportActive: () => boolean;
+          };
+        }
+      ).core;
+      vi.spyOn(core, "resize").mockImplementation(() => {
+        throw trapError;
+      });
+      const setThemeSpy = vi.spyOn(core, "setTheme");
+
+      harness.mount.clientWidth = 320;
+      expect(() => surface.fit()).not.toThrow();
+      expect(onFatalError).toHaveBeenCalledExactlyOnceWith(trapError);
+      expect(surface.isDisposed()).toBe(true);
+      expect(onResize).not.toHaveBeenCalled();
+
+      // Post-crash method calls must short-circuit cleanly without touching WASM core.
+      expect(() => surface.setTheme(surface["theme" as never])).not.toThrow();
+      expect(setThemeSpy).not.toHaveBeenCalled();
+      expect(surface.getSelection()).toBe("");
+      expect(surface.hasSelection()).toBe(false);
+      expect(() => surface.selectAll()).not.toThrow();
+      expect(() => surface.clearSelection()).not.toThrow();
+      expect(() => surface.scrollToBottom()).not.toThrow();
+      expect(surface.isAtBottom()).toBe(true);
+    }
+  });
+
+  it("dismisses hovered OSC 8 link preview on Escape or typing without clearing on standalone modifiers", async () => {
+    const harness = createHarness();
+    const onHoverLinkChange = vi.fn();
+    const surface = await harness.create({ onHoverLinkChange });
+    surface.write("\x1b]8;;https://example.test/docs\x1b\\docs\x1b]8;;\x1b\\");
+    harness.flushFrame();
+
+    harness.pointer("pointermove", 8, 0);
+    expect(onHoverLinkChange).toHaveBeenLastCalledWith({
+      text: "https://example.test/docs",
+      target: "https://example.test/docs",
+      isExplicitHyperlink: true,
+    });
+    onHoverLinkChange.mockClear();
+
+    // Holding Meta/Control while inspecting a link preserves the hover preview.
+    key(surface, "Meta", "MetaLeft");
+    expect(onHoverLinkChange).not.toHaveBeenCalled();
+
+    // Pressing Escape dismisses the hover preview immediately.
+    key(surface, "Escape", "Escape");
+    expect(onHoverLinkChange).toHaveBeenLastCalledWith(null);
+  });
+
   it("stops zero-size mounts and repaints when the same size returns", async () => {
     const harness = createHarness();
     const surface = await harness.create();
@@ -759,6 +1025,7 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(harness.requestFrame).not.toHaveBeenCalled();
     harness.mount.clientWidth = 168;
     harness.resize();
+    harness.flushFrame();
     expect(harness.snapshot).toHaveBeenCalledTimes(1);
     expect(harness.renderedSnapshot.rowData[0]?.text).toContain("visible!xxxxxxxx");
     expect(harness.paint).toHaveBeenCalled();

@@ -112,4 +112,77 @@ describe("agentAttribution", () => {
     expect(scrubbed.text).not.toContain("100.88.12.34");
     expect(scrubbed.text).not.toContain("10.20.30.40");
   });
+
+  it("scrubs entire multiline PEM private key blocks without leaking body lines", () => {
+    const pemHeader = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+    const pemFooter = ["-----END", "PRIVATE", "KEY-----"].join(" ");
+    const raw = [
+      "Before key block.",
+      pemHeader,
+      "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQD1234567890",
+      "secondBase64LineOfPrivateKeyMaterial+abc/def=9876543210",
+      pemFooter,
+      "After key block.",
+    ].join("\n");
+
+    const scrubbed = scrubCoworkOutput(raw);
+
+    expect(scrubbed.redactionsApplied).toBe(4);
+    expect(scrubbed.matchedRuleIds).toContain("secret.private-key");
+    expect(scrubbed.text).toContain("Before key block.");
+    expect(scrubbed.text).toContain("After key block.");
+    expect(scrubbed.text).not.toContain(pemHeader);
+    expect(scrubbed.text).not.toContain("MIIEvQIBADAN");
+    expect(scrubbed.text).not.toContain("secondBase64Line");
+    expect(scrubbed.text).not.toContain(pemFooter);
+  });
+
+  it("does not over-redact lines following a single-line BEGIN/END PEM marker", () => {
+    const marker = "-----BEGIN PRIVATE KEY-----...-----END PRIVATE KEY-----";
+    const raw = [marker, "Safe follow-up explanation."].join("\n");
+
+    const scrubbed = scrubCoworkOutput(raw);
+
+    expect(scrubbed.redactionsApplied).toBe(1);
+    expect(scrubbed.text).not.toContain("BEGIN PRIVATE KEY");
+    expect(scrubbed.text).toContain("Safe follow-up explanation.");
+  });
+
+  it("scrubs opaque bearer tokens, credential assignments, and hyphen/underscore token bodies", () => {
+    const opaqueBearer = "opaque_9xK2mP7qL4vR8wN1zB6c";
+    const assignedSecret = ["K9m2P7", "qL4vR8", "wN1zB6", "cT3yH5"].join("");
+    const ghToken = ["ghp", "Ab12_Cd34-Ef56_Gh78-Ij90_Kl12-Mn34_Op56"].join("_");
+    const ghoToken = ["gho", "Qr12-St34_Uv56-Wx78_Yz90"].join("_");
+    const ghsToken = ["ghs", "1234_abcd-5678_efgh-9012"].join("_");
+    const skToken = ["sk", "AbCd_1234-EfGh_5678-IjKl_9012"].join("-");
+
+    const raw = [
+      "Safe header docs: pass Authorization: Bearer <token>.",
+      `Authorization: Bearer ${opaqueBearer}`,
+      `password = "${assignedSecret}"`,
+      `api_key: ${assignedSecret}`,
+      "password: string",
+      `secret = "${"x".repeat(16)}"`,
+      `token1=${ghToken}`,
+      `token2=${ghoToken}`,
+      `token3=${ghsToken}`,
+      `token4=${skToken}`,
+    ].join("\n");
+
+    const scrubbed = scrubCoworkOutput(raw);
+
+    expect(scrubbed.text).toContain("Authorization: Bearer <token>.");
+    expect(scrubbed.text).toContain("password: string");
+    expect(scrubbed.text).not.toContain(opaqueBearer);
+    expect(scrubbed.text).not.toContain(assignedSecret);
+    expect(scrubbed.text).not.toContain(ghToken);
+    expect(scrubbed.text).not.toContain(ghoToken);
+    expect(scrubbed.text).not.toContain(ghsToken);
+    expect(scrubbed.text).not.toContain(skToken);
+    expect(scrubbed.redactionsApplied).toBe(7);
+    expect(scrubbed.matchedRuleIds).toContain("secret.bearer-token");
+    expect(scrubbed.matchedRuleIds).toContain("secret.credential-assignment");
+    expect(scrubbed.matchedRuleIds).toContain("secret.github-token");
+    expect(scrubbed.matchedRuleIds).toContain("secret.openai-api-key");
+  });
 });

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildDiffReviewComment,
   buildFileReviewComment,
+  buildReviewCommentRenderablePatch,
   formatReviewCommentFence,
   inferReviewCommentFenceLanguage,
   restoreDiffReviewCommentRange,
@@ -111,5 +112,137 @@ describe("review comment context parsing", () => {
       end: 2,
       endSide: "additions",
     });
+  });
+
+  it("rejects stale diff review comment anchors when lines move, disappear, or change content", () => {
+    const originalDiff = parsePatchFiles(
+      [
+        "diff --git a/src/app.ts b/src/app.ts",
+        "--- a/src/app.ts",
+        "+++ b/src/app.ts",
+        "@@ -1,3 +1,3 @@",
+        " one",
+        "-two",
+        "+TWO",
+        " three",
+      ].join("\n"),
+      "stale-comment-original",
+    )[0]!.files[0]!;
+    const comment = buildDiffReviewComment({
+      id: "comment-stale",
+      sectionId: "turn:7",
+      sectionTitle: "Turn 7",
+      filePath: "src/app.ts",
+      fileDiff: originalDiff,
+      range: { start: 2, side: "deletions", end: 2, endSide: "additions" },
+      text: "Check this line.",
+    })!;
+
+    // Different line content at the same line numbers.
+    const changedContentDiff = parsePatchFiles(
+      [
+        "diff --git a/src/app.ts b/src/app.ts",
+        "--- a/src/app.ts",
+        "+++ b/src/app.ts",
+        "@@ -1,3 +1,3 @@",
+        " one",
+        "-different",
+        "+DIFFERENT",
+        " three",
+      ].join("\n"),
+      "stale-comment-changed",
+    )[0]!.files[0]!;
+    expect(restoreDiffReviewCommentRange(changedContentDiff, comment)).toBeNull();
+
+    // Line number no longer present in the diff.
+    const shorterDiff = parsePatchFiles(
+      [
+        "diff --git a/src/app.ts b/src/app.ts",
+        "--- a/src/app.ts",
+        "+++ b/src/app.ts",
+        "@@ -1,1 +1,1 @@",
+        " one",
+      ].join("\n"),
+      "stale-comment-shorter",
+    )[0]!.files[0]!;
+    expect(restoreDiffReviewCommentRange(shorterDiff, comment)).toBeNull();
+
+    // Wrong side for a line that only exists on additions.
+    const additionOnlyDiff = parsePatchFiles(
+      [
+        "diff --git a/src/app.ts b/src/app.ts",
+        "--- a/src/app.ts",
+        "+++ b/src/app.ts",
+        "@@ -0,0 +1,2 @@",
+        "+one",
+        "+two",
+      ].join("\n"),
+      "stale-comment-side",
+    )[0]!.files[0]!;
+    expect(restoreDiffReviewCommentRange(additionOnlyDiff, comment)).toBeNull();
+
+    // Legacy index-based comment whose line content no longer matches.
+    const { selection: _removed, ...legacyComment } = comment;
+    expect(restoreDiffReviewCommentRange(changedContentDiff, legacyComment)).toBeNull();
+    expect(
+      restoreDiffReviewCommentRange(originalDiff, { ...legacyComment, startIndex: -1 }),
+    ).toBeNull();
+  });
+
+  it("emits +++ /dev/null for deleted file review comments and avoids duplicate headers", () => {
+    const deletedDiff = parsePatchFiles(
+      [
+        "diff --git a/src/removed.ts b/src/removed.ts",
+        "deleted file mode 100644",
+        "--- a/src/removed.ts",
+        "+++ /dev/null",
+        "@@ -1,2 +0,0 @@",
+        "-first",
+        "-second",
+      ].join("\n"),
+      "deleted-file-comment",
+    )[0]!.files[0]!;
+    const comment = buildDiffReviewComment({
+      id: "comment-deleted",
+      sectionId: "turn:8",
+      sectionTitle: "Turn 8",
+      filePath: "src/removed.ts",
+      fileDiff: deletedDiff,
+      range: { start: 1, side: "deletions", end: 2, endSide: "deletions" },
+      text: "Why remove this?",
+    })!;
+
+    expect(buildReviewCommentRenderablePatch(comment)).toBe(
+      [
+        "diff --git a/src/removed.ts b/src/removed.ts",
+        "--- a/src/removed.ts",
+        "+++ /dev/null",
+        "@@ -1,2 +0,0 @@",
+        "-first",
+        "-second",
+      ].join("\n"),
+    );
+
+    expect(
+      buildReviewCommentRenderablePatch({
+        ...comment,
+        diff: [
+          "--- a/src/removed.ts",
+          "+++ /dev/null",
+          "@@ -1,2 +0,0 @@",
+          "-first",
+          "-second",
+        ].join("\n"),
+      }),
+    ).toBe(
+      [
+        "diff --git a/src/removed.ts b/src/removed.ts",
+        "--- a/src/removed.ts",
+        "+++ /dev/null",
+        "@@ -1,2 +0,0 @@",
+        "-first",
+        "-second",
+      ].join("\n"),
+    );
   });
 });

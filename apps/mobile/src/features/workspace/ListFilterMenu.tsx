@@ -22,6 +22,7 @@ export function ListFilterMenu(props: {
   readonly accessibilityLabel: string;
   readonly active?: boolean;
   readonly icon?: boolean;
+  readonly compact?: boolean;
   readonly actions: ControlPillMenuProps["actions"];
   readonly onSelect: (id: string) => void;
 }) {
@@ -31,14 +32,16 @@ export function ListFilterMenu(props: {
       {props.icon ? (
         <SymbolView
           name="line.3.horizontal.decrease"
-          size={15}
+          size={14}
           tintColorClassName={props.active ? "accent-primary-foreground" : "accent-icon-muted"}
         />
       ) : null}
       <Text
         numberOfLines={1}
         className={cn(
-          "max-w-[180px] text-sm font-t3-medium",
+          props.compact
+            ? "max-w-[112px] text-xs font-t3-medium"
+            : "max-w-[180px] text-sm font-t3-medium",
           props.active ? "text-primary-foreground" : "text-foreground-muted",
         )}
       >
@@ -69,12 +72,20 @@ export function ListFilterMenu(props: {
             isInteractive
             colorScheme={themeAppearance}
             tintColorClassName={props.active ? "accent-primary" : undefined}
-            className={PILL}
+            className={cn(PILL, props.compact && "px-2.5")}
           >
             {content}
           </FilterGlass>
         ) : (
-          <View className={cn(PILL, props.active ? "bg-primary" : "bg-subtle")}>{content}</View>
+          <View
+            className={cn(
+              PILL,
+              props.compact && "px-2.5",
+              props.active ? "bg-primary" : "bg-subtle",
+            )}
+          >
+            {content}
+          </View>
         )}
       </Pressable>
     </ControlPillMenu>

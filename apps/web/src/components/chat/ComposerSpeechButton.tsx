@@ -1,4 +1,4 @@
-import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
+import type { VoiceInputState } from "@alstead/client-runtime/voice-input";
 import { CheckIcon, MicIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -20,6 +20,7 @@ type SpeechPresentation = {
 export function resolveSpeechPresentation(
   state: VoiceInputState,
   progress: { downloaded: number; total: number } | null,
+  promptMode = false,
 ): SpeechPresentation {
   switch (state.phase) {
     case "idle":
@@ -66,7 +67,7 @@ export function resolveSpeechPresentation(
       };
     case "post-processing":
       return {
-        status: "Post-processing",
+        status: promptMode ? "Shaping prompt" : "Post-processing",
         showsCancel: true,
         showsConfirm: true,
         confirmEnabled: false,
@@ -109,10 +110,11 @@ function RecordingStatus(props: { level: number; recordingLimitSeconds?: number 
 function ComposerSpeechStatus(props: {
   state: VoiceInputState;
   progress: { downloaded: number; total: number } | null;
+  promptMode?: boolean;
   level: number;
   recordingLimitSeconds?: number | undefined;
 }) {
-  const presentation = resolveSpeechPresentation(props.state, props.progress);
+  const presentation = resolveSpeechPresentation(props.state, props.progress, props.promptMode);
 
   if (!presentation.status) return null;
   const isRecording = props.state.phase === "recording";
@@ -219,6 +221,7 @@ export function ComposerSpeechButton(props: {
 export function ComposerSpeechRecordingPill(props: {
   state: VoiceInputState;
   progress: { downloaded: number; total: number } | null;
+  promptMode?: boolean;
   finishShortcutLabel?: string | null;
   cancelShortcutLabel?: string | null;
   level: number;
@@ -229,7 +232,7 @@ export function ComposerSpeechRecordingPill(props: {
   onCancel(): void;
   onSkipPostProcessing(): void;
 }) {
-  const presentation = resolveSpeechPresentation(props.state, props.progress);
+  const presentation = resolveSpeechPresentation(props.state, props.progress, props.promptMode);
   if (props.state.phase === "error") {
     return (
       <VoiceInputErrorPill
@@ -258,6 +261,7 @@ export function ComposerSpeechRecordingPill(props: {
       <ComposerSpeechStatus
         state={props.state}
         progress={props.progress}
+        promptMode={props.promptMode ?? false}
         level={props.level}
         recordingLimitSeconds={props.recordingLimitSeconds}
       />

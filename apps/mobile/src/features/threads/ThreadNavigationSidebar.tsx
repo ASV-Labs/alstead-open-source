@@ -1,21 +1,20 @@
-import { useAndroidControlSizing } from "../../components/useAndroidControlSizing";
-import { resolveScratchProjectScopeKey } from "@t3tools/client-runtime/state/project-grouping";
+import { resolveScratchProjectScopeKey } from "@alstead/client-runtime/state/project-grouping";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { computeThreadMoveAvailability } from "./threadOrder";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
+} from "@alstead/client-runtime/state/shell";
 import {
   threadSearchMatchKey,
   type EnvironmentThreadSearchMatch,
-} from "@t3tools/client-runtime/state/thread-search";
+} from "@alstead/client-runtime/state/thread-search";
 import { LegendList } from "@legendapp/list/react-native";
 import type { MenuAction } from "@react-native-menu/menu";
 import { useAtomValue } from "@effect/atom-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LayoutChangeEvent, TextInputInstance } from "react-native";
-import { Platform, StyleSheet, TextInput, View } from "react-native";
+import { Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
 import { GestureDetector, useNativeGesture } from "react-native-gesture-handler";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -53,8 +52,16 @@ import {
   getConnectionAwareBrandHeaderOptions,
   WorkspaceConnectionTitle,
 } from "../home/WorkspaceConnectionTitle";
+import { AndroidSidebarTabStrip } from "../workspace/AndroidSidebarTabStrip";
 import { SidebarHeaderActions } from "./sidebar-header-actions";
-import { HomeBotsStrip } from "../home/HomeBotsStrip";
+import {
+  HomeBotsListRow,
+  HomeBotsStrip,
+  homeBotsListItemsAreEqual,
+  isHomeBotsListItem,
+  useHomeBotsListItems,
+  type HomeBotsListItem,
+} from "../home/HomeBotsStrip";
 import { MaterialThreadListToolbar } from "../home/MaterialThreadListToolbar";
 import { useMaterialToolbarLayout } from "../../components/useMaterialToolbarLayout";
 import { useMaterialFabScroll } from "../home/MaterialFabScrollContext";
@@ -85,6 +92,7 @@ import {
 /** The sidebar list: flat v2 rows with queued tasks spliced in, plus a
     settled "Show more" pager row. */
 type SidebarListItem =
+  | HomeBotsListItem
   | ThreadListV2ListItem
   | { readonly type: "v2-show-more"; readonly key: string; readonly hiddenCount: number };
 
@@ -93,7 +101,9 @@ const SIDEBAR_STICKY_HEADER_HEIGHT = 106;
 interface ThreadNavigationSidebarProps {
   readonly width: number;
   readonly visible: boolean;
+  readonly embeddedWorkspaceTabs?: boolean;
   readonly selectedThreadKey: string | null;
+  readonly onStartNewTask?: () => void;
   readonly onOpenSettings: () => void;
   readonly onOpenEnvironmentSettings: () => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
@@ -141,7 +151,6 @@ function ThreadNavigationSidebarPane(
   const drawerColor = materialTheme["--color-drawer"];
 
   const insets = useSafeAreaInsets();
-  const { fabClearance } = useAndroidControlSizing();
   const projects = useProjects();
   const threads = useNavigationThreadShells();
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
@@ -428,6 +437,11 @@ function ThreadNavigationSidebarPane(
     // unchanged: after a clamped fire (wake beyond the 32-bit setTimeout
     // range) the boundary string is identical and the chain would die.
   }, [nextSnoozeWakeAt, snoozeWakeTick]);
+  const {
+    items: botListItems,
+    toggleExpanded: toggleBotsExpanded,
+    openBoard: openBotsBoard,
+  } = useHomeBotsListItems(props.searchQuery.trim().length === 0);
   const listItems = useMemo<readonly SidebarListItem[]>(() => {
     // Queued offline tasks are not thread shells, so the v2 item builder
     // never sees them; the shared splice puts them below the active block
@@ -448,7 +462,7 @@ function ThreadNavigationSidebarPane(
         (v2SearchQuery.length === 0 ||
           pendingTask.title.toLocaleLowerCase().includes(v2SearchQuery)),
     );
-    const items: SidebarListItem[] = buildThreadListV2ListItems({
+    const threadRows = buildThreadListV2ListItems({
       items: threadListV2Layout.items,
       pendingTasks: v2PendingTasks,
       workingCount: threadListV2Layout.workingCount,
@@ -466,6 +480,7 @@ function ThreadNavigationSidebarPane(
       moveAvailability: threadMoveAvailability,
       shelfPreferencesLoading: !shelfPreferencesLoaded,
     });
+    const items: SidebarListItem[] = threadRows.length > 0 ? [...botListItems, ...threadRows] : [];
     if (settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0) {
       items.push({
         type: "v2-show-more",
@@ -475,6 +490,7 @@ function ThreadNavigationSidebarPane(
     }
     return items;
   }, [
+    botListItems,
     nowMinute,
     options.needsAttentionOnly,
     options.selectedEnvironmentId,
@@ -649,9 +665,19 @@ function ThreadNavigationSidebarPane(
       workingShelfEnabled,
     ],
   );
-  useThreadJumpShortcuts(listItems, handleSelectThread);
+  const shortcutListItems = useMemo(
+    () =>
+      listItems.filter(
+        (item): item is Exclude<SidebarListItem, HomeBotsListItem> => !isHomeBotsListItem(item),
+      ),
+    [listItems],
+  );
+  useThreadJumpShortcuts(shortcutListItems, handleSelectThread);
   const sidebarItemsAreEqual = useCallback(
     (previous: SidebarListItem, item: SidebarListItem): boolean => {
+      if (isHomeBotsListItem(previous) && isHomeBotsListItem(item)) {
+        return homeBotsListItemsAreEqual(previous, item);
+      }
       if (isThreadListV2ListItem(previous) && isThreadListV2ListItem(item)) {
         return threadListV2ListItemsAreEqual(previous, item);
       }
@@ -682,6 +708,16 @@ function ThreadNavigationSidebarPane(
   useHardwareKeyboardCommand("focusSearch", focusSearch);
   const renderListItem = useCallback(
     ({ item }: { readonly item: SidebarListItem }) => {
+      if (isHomeBotsListItem(item)) {
+        return (
+          <HomeBotsListRow
+            item={item}
+            sidebar
+            onToggleExpanded={toggleBotsExpanded}
+            onOpenBoard={openBotsBoard}
+          />
+        );
+      }
       switch (item.type) {
         case "v2-pending": {
           const pendingScopeKey = scopedProjectKey(
@@ -831,6 +867,7 @@ function ThreadNavigationSidebarPane(
       handleSwipeableWillOpen,
       machineByEnvironmentId,
       moveThread,
+      openBotsBoard,
       openPendingTask,
       pinReorderEnvironmentIds,
       pinThread,
@@ -857,6 +894,7 @@ function ThreadNavigationSidebarPane(
       sidebarScrollGesture,
       snoozeEnvironmentIds,
       snoozeThread,
+      toggleBotsExpanded,
       toggleSettledShelf,
       toggleSnoozedShelf,
       toggleWorkingShelf,
@@ -998,9 +1036,6 @@ function ThreadNavigationSidebarPane(
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
-                ListHeaderComponent={
-                  props.searchQuery.trim().length === 0 ? <HomeBotsStrip sidebar /> : undefined
-                }
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>
@@ -1034,11 +1069,16 @@ function ThreadNavigationSidebarPane(
             : { paddingBottom: insets.bottom }
         }
       >
-        {Platform.OS === "android" && props.searchQuery.trim().length === 0 ? (
-          <HomeBotsStrip sidebar />
+        {Platform.OS === "android" && props.embeddedWorkspaceTabs ? (
+          <View className="bg-header pt-1">
+            <AndroidSidebarTabStrip onSelect={props.onRequestVisibility} />
+          </View>
         ) : null}
         {Platform.OS === "android" && listItems.length === 0 ? (
-          <View className="flex-1 items-center justify-center">{listEmpty}</View>
+          <View className="flex-1">
+            {props.searchQuery.trim().length === 0 ? <HomeBotsStrip sidebar /> : null}
+            <View className="flex-1 items-center justify-center">{listEmpty}</View>
+          </View>
         ) : (
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
             <GestureDetector gesture={sidebarScrollGesture}>
@@ -1057,7 +1097,7 @@ function ThreadNavigationSidebarPane(
                   {
                     paddingBottom:
                       Platform.OS === "android"
-                        ? Math.max(insets.bottom, 16) + fabClearance - insets.bottom
+                        ? Math.max(insets.bottom, 16) + 16
                         : 16 + insets.bottom,
                     paddingTop: Platform.OS === "android" ? 6 : topListInset,
                   },
@@ -1069,16 +1109,28 @@ function ThreadNavigationSidebarPane(
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
-                ListHeaderComponent={
-                  Platform.OS !== "android" && props.searchQuery.trim().length === 0 ? (
-                    <HomeBotsStrip sidebar />
-                  ) : undefined
-                }
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>
           </SwipeableScrollGateProvider>
         )}
+        {Platform.OS === "android" && props.onStartNewTask && catalogState.hasConnections ? (
+          <View className="border-t border-border-subtle px-3 py-2.5">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="New thread"
+              onPress={props.onStartNewTask}
+              className="min-h-11 flex-row items-center justify-center gap-2 rounded-full bg-primary px-4 active:opacity-80"
+            >
+              <SymbolView
+                name="square.and.pencil"
+                size={16}
+                tintColorClassName="accent-primary-foreground"
+              />
+              <Text className="text-sm font-t3-bold text-primary-foreground">New thread</Text>
+            </Pressable>
+          </View>
+        ) : null}
       </View>
 
       {Platform.OS === "android" ? (

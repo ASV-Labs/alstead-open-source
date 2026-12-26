@@ -1,7 +1,7 @@
 import type {
   ThreadRecovery,
   ThreadRecoveryPresentation,
-} from "@t3tools/client-runtime/state/threadRecovery";
+} from "@alstead/client-runtime/state/threadRecovery";
 import { CircleAlertIcon } from "lucide-react";
 import { useId, useState, type ReactElement } from "react";
 

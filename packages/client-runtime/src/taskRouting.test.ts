@@ -8,10 +8,11 @@ import {
   type InferenceServerSnapshot,
   type LoadedLocalModel,
   type ProviderOptionDescriptor,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import {
   buildAutoTunePolicyPatch,
+  deriveAvailableLocalModelsFromServers,
   evaluateQuickRunSelection,
   findReasoningEffortDescriptor,
   formatMorningBriefRunHourLabel,
@@ -81,8 +82,11 @@ describe("Quick Runs and F-04 zero-cloud-egress enforcement", () => {
     expect(evaluated.kind).toBe("blocked-no-local");
   });
 
-  it("allows private-local recipe and picks local target when enabled local provider exists", () => {
+  it("allows private-local recipe and picks local target when enabled private-network local provider exists", () => {
     const privateRecipe = QUICK_RUN_RECIPES.find((item) => item.localOnly)!;
+    const inferenceServersById = {
+      ollama: { enabled: true, baseUrl: "http://127.0.0.1:11434/v1" },
+    };
     const candidates = [
       {
         enabled: true,
@@ -100,12 +104,15 @@ describe("Quick Runs and F-04 zero-cloud-egress enforcement", () => {
       },
     ];
 
-    expect(resolveLocalQuickRunTarget(candidates)).toEqual({
+    expect(resolveLocalQuickRunTarget(candidates, { inferenceServersById })).toEqual({
       instanceId: "inference:ollama",
       model: "qwen3:8b",
     });
 
-    const evaluated = evaluateQuickRunSelection(privateRecipe, candidates, true);
+    const evaluated = evaluateQuickRunSelection(privateRecipe, candidates, true, {
+      inferenceServersById,
+      selectableTargets: [{ instanceId: "inference:ollama", model: "qwen3:8b" }],
+    });
     expect(evaluated.kind).toBe("apply");
     if (evaluated.kind === "apply") {
       expect(evaluated.localTarget).toEqual({
@@ -113,6 +120,91 @@ describe("Quick Runs and F-04 zero-cloud-egress enforcement", () => {
         model: "qwen3:8b",
       });
     }
+  });
+
+  it("blocks cloud-marked and public-host OpenAI-compatible inference servers (F-04 P0-3)", () => {
+    const privateRecipe = QUICK_RUN_RECIPES.find((item) => item.localOnly)!;
+    const inferenceServersById = {
+      "local-ollama": { enabled: true, baseUrl: "http://127.0.0.1:11434/v1" },
+      "public-gateway": { enabled: true, baseUrl: "https://api.together.xyz/v1" },
+    };
+
+    // 1. User explicitly marked provider as "cloud" even though linked to localhost server
+    const cloudMarked = evaluateQuickRunSelection(
+      privateRecipe,
+      [
+        {
+          enabled: true,
+          isAvailable: true,
+          instanceId: "inference:cloud-marked",
+          snapshot: { inference: "cloud", inferenceServerId: "local-ollama" },
+          models: [{ slug: "qwen3:8b", isDefault: true }],
+        },
+      ],
+      true,
+      { inferenceServersById },
+    );
+    expect(cloudMarked.kind).toBe("blocked-no-local");
+
+    // 2. Unmarked provider linked to a public internet host (cloud gateway)
+    const publicGateway = evaluateQuickRunSelection(
+      privateRecipe,
+      [
+        {
+          enabled: true,
+          isAvailable: true,
+          instanceId: "inference:public-gateway",
+          snapshot: { inferenceServerId: "public-gateway" },
+          models: [{ slug: "llama3.3:70b", isDefault: true }],
+        },
+      ],
+      false,
+      { inferenceServersById },
+    );
+    expect(publicGateway.kind).toBe("blocked-no-local");
+
+    // 3. Local model exists on provider but is NOT in the selectable model picker (P1-1)
+    const missingFromPicker = evaluateQuickRunSelection(
+      privateRecipe,
+      [
+        {
+          enabled: true,
+          isAvailable: true,
+          instanceId: "inference:ollama",
+          snapshot: { inferenceServerId: "local-ollama" },
+          models: [{ slug: "qwen3:8b", isDefault: true }],
+        },
+      ],
+      true,
+      {
+        inferenceServersById,
+        selectableTargets: [{ instanceId: "claude", model: "claude-sonnet-4-6" }],
+      },
+    );
+    expect(missingFromPicker.kind).toBe("blocked-no-local");
+
+    // 4. deriveAvailableLocalModelsFromServers ignores public internet gateways
+    const derived = deriveAvailableLocalModelsFromServers([
+      {
+        id: InferenceServerId.make("public-gw"),
+        displayName: "Public Gateway",
+        baseUrl: "https://openrouter.ai/api/v1",
+        enabled: true,
+        status: "ready",
+        models: [{ id: "deepseek-r1" }],
+        checkedAt: "2026-12-14T00:00:00.000Z",
+      } as InferenceServerSnapshot,
+      {
+        id: InferenceServerId.make("lan-ollama"),
+        displayName: "Studio M4 Max",
+        baseUrl: "http://192.168.1.42:11434/v1",
+        enabled: true,
+        status: "ready",
+        models: [{ id: "qwen3-coder:30b" }],
+        checkedAt: "2026-12-14T00:00:00.000Z",
+      } as InferenceServerSnapshot,
+    ]);
+    expect(derived.map((m) => m.modelId)).toEqual(["qwen3-coder:30b"]);
   });
 });
 

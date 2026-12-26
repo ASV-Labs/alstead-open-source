@@ -55,7 +55,7 @@ import {
   type ProviderInstanceId,
   type RunId,
   type RuntimeRequestId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -71,34 +71,37 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
-import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as InferenceGateway from "@alstead/provider-core/server/inferenceGateway";
+import * as ProviderHost from "@alstead/provider-core/server/ProviderHost";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
-import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { getModelSelectionStringOptionValue, modelSelectionsEqual } from "@t3tools/shared/model";
-import { causeErrorTag } from "@t3tools/shared/observability";
+import * as McpProviderSessions from "@alstead/provider-core/server/McpProviderSessions";
+import { buildRuntimeInstructions } from "@alstead/provider-core/server/runtimeInstructions";
+import { t3OrchestrationSystemPrompt } from "@alstead/provider-core/server/orchestrationInstructions";
+import { SKILL_MENTION_PATTERN } from "@alstead/shared/composerInlineTokens";
+import * as KeyedLock from "@alstead/shared/KeyedLock";
+import { getModelSelectionStringOptionValue, modelSelectionsEqual } from "@alstead/shared/model";
+import { causeErrorTag } from "@alstead/shared/observability";
 
-import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { providerMessageTextWithAttachmentPaths } from "@alstead/provider-core/server/attachmentPrompt";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
 import {
   backgroundWorkNotification,
   type BackgroundWorkReport,
-} from "@t3tools/provider-core/server/notification";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+} from "@alstead/provider-core/server/notification";
+import * as ProviderContinuationRequests from "@alstead/provider-core/server/ProviderContinuationRequests";
+import {
+  classifyProviderFailure,
+  makeProviderFailure,
+} from "@alstead/provider-core/server/failure";
 import {
   makeSubagentChildThread,
   makeSubagentConversationArtifacts,
   subagentThreadTitle,
-} from "@t3tools/provider-core/server/subagentProjection";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+} from "@alstead/provider-core/server/subagentProjection";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
+import { turnScopedSelectionTransition } from "@alstead/provider-core/server/selectionTransition";
 import { OPENCODE_PROVIDER, openCodePermissionRequestKind } from "../adapter.ts";
 import { openCodeToolTurnItem } from "../toolItems.ts";
 
@@ -467,20 +470,20 @@ const rule = (action: string, effect: Rule["effect"]): Rule => ({ action, resour
  */
 /**
  * Haven's MCP server is registered per directory, not per session, so each thread
- * gets its own `t3-code-<thread>` entry with its own credential. OpenCode names
+ * gets its own `alstead-<thread>` entry with its own credential. OpenCode names
  * an MCP tool's permission `<server>_<tool>` (non-alphanumerics become `_`).
  * OpenCode skips every tool of a server whose name is over 64 characters (its
  * tool namespace limit), and its router rejects adding one over 100, so a
  * thread id that does not fit is replaced by a digest of it.
  */
 export const t3McpServerName = Effect.fn("t3McpServerName")(function* (threadId: string) {
-  const name = `t3-code-${threadId.replaceAll(/[^a-zA-Z0-9_-]/g, "_")}`;
+  const name = `alstead-${threadId.replaceAll(/[^a-zA-Z0-9_-]/g, "_")}`;
   if (name.length <= 64) return name;
   const crypto = yield* Crypto.Crypto;
   const digest = yield* crypto
     .digest("SHA-256", new TextEncoder().encode(threadId))
     .pipe(Effect.orDie);
-  return `t3-code-${Hex.encode(digest).slice(0, 16)}`;
+  return `alstead-${Hex.encode(digest).slice(0, 16)}`;
 });
 
 /**
@@ -493,8 +496,12 @@ const mcpRules = (mcpServerName: string | null): ReadonlyArray<Rule> =>
   mcpServerName === null
     ? []
     : [
-        { action: "t3-code-*", resource: "*", effect: "deny" },
-        { action: `${mcpServerName}_*`, resource: "*", effect: "allow" },
+        { action: "alstead_*", resource: "*", effect: "deny" },
+        {
+          action: `${mcpServerName.replaceAll(/[^a-zA-Z0-9_]/g, "_")}_*`,
+          resource: "*",
+          effect: "allow",
+        },
       ];
 
 const sessionRules = (
@@ -674,7 +681,7 @@ const isWakeTurn = (turn: OrchestrationV2ProviderTurn) =>
 
 const INTERRUPT_TIMEOUT = "10 seconds";
 /** The session instructions entry Haven writes its per-turn system prompt to. */
-const INSTRUCTIONS_KEY = "t3-code";
+const INSTRUCTIONS_KEY = "alstead";
 /** A lost event stream is resubscribed this many times, this far apart, before the session breaks. */
 const RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY = "2 seconds";
@@ -4070,7 +4077,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                     if (!CLEAR_PROMPT_REJECTIONS.has(cause._tag)) markUnsettled(state);
                     yield* finishTurn(state, {
                       status: "failed",
-                      failure: makeProviderFailure({ cause, class: "provider_error" }),
+                      failure: classifyProviderFailure(cause, { class: "provider_error" }).failure,
                     });
                   })
                 : Effect.void,

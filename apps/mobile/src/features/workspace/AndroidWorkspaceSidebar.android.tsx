@@ -7,10 +7,12 @@ import { InboxScreen } from "../inbox/InboxScreen";
 import { MaterialInboxToolbar } from "../inbox/MaterialInboxToolbar.android";
 import { PullRequestsScreen } from "../pull-requests/PullRequestsScreen";
 import { MaterialPullRequestToolbar } from "../pull-requests/MaterialPullRequestToolbar.android";
+import { AndroidSidebarTabStrip } from "./AndroidSidebarTabStrip";
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
 
 export function AndroidWorkspaceSidebar(props: {
   readonly children: ReactNode;
+  readonly embeddedWorkspaceTabs?: boolean;
   readonly onRequestVisibility: () => void;
   readonly selectedPullRequestKey: string | null;
   readonly selectedThreadKey: string | null;
@@ -25,6 +27,9 @@ export function AndroidWorkspaceSidebar(props: {
         {workspace.state.selectedTab === "inbox" ? (
           <>
             <MaterialInboxToolbar />
+            {props.embeddedWorkspaceTabs ? (
+              <AndroidSidebarTabStrip onSelect={props.onRequestVisibility} />
+            ) : null}
             <MaterialScreenContent insetHorizontal>
               <InboxScreen
                 sidebar
@@ -36,6 +41,9 @@ export function AndroidWorkspaceSidebar(props: {
         ) : workspace.state.selectedTab === "board" ? (
           <>
             <AndroidScreenHeader title="Board" />
+            {props.embeddedWorkspaceTabs ? (
+              <AndroidSidebarTabStrip onSelect={props.onRequestVisibility} />
+            ) : null}
             <MaterialScreenContent insetHorizontal>
               <BoardScreen sidebar />
             </MaterialScreenContent>
@@ -43,6 +51,9 @@ export function AndroidWorkspaceSidebar(props: {
         ) : (
           <>
             <MaterialPullRequestToolbar onRequestVisibility={props.onRequestVisibility} />
+            {props.embeddedWorkspaceTabs ? (
+              <AndroidSidebarTabStrip onSelect={props.onRequestVisibility} />
+            ) : null}
             <MaterialScreenContent insetHorizontal>
               <PullRequestsScreen sidebar selectedPullRequestKey={props.selectedPullRequestKey} />
             </MaterialScreenContent>

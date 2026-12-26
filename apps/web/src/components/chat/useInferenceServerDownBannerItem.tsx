@@ -1,4 +1,4 @@
-import type { EnvironmentId, InferenceServerId } from "@t3tools/contracts";
+import type { EnvironmentId, InferenceServerId } from "@alstead/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";

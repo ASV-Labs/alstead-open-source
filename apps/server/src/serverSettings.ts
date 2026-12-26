@@ -27,9 +27,10 @@ import {
   ServerSettings,
   ServerSettingsError,
   type ServerSettingsPatch,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -48,17 +49,17 @@ import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
+import { writeFileStringAtomically } from "@alstead/shared/atomicWrite";
+import { resolveSymlinkTarget } from "@alstead/shared/symlink";
 import * as ServerConfig from "./config.ts";
-import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
-import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
+import { type DeepPartial, deepMerge } from "@alstead/shared/Struct";
+import { fromJsonStringPretty, fromLenientJson } from "@alstead/shared/schemaJson";
 import {
   applyServerSettingsPatch,
   deriveLegacyProjectOverrides,
   fallbackTextGenerationModelSelection,
   isModelSelectionProviderEnabled,
-} from "@t3tools/shared/serverSettings";
+} from "@alstead/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import {
   readSecretFieldValues,
@@ -70,7 +71,7 @@ import { mapSettingsSecrets, SECRET_REDACTED, type SettingsSecret } from "./sett
 export {
   resolveReviewGuideModelSelection,
   resolveSourceControlWriterModelSelection,
-} from "@t3tools/shared/serverSettings";
+} from "@alstead/shared/serverSettings";
 
 const encodeServerSettings = Schema.encodeEffect(ServerSettings);
 const encodeServerSettingsJson = Schema.encodeUnknownEffect(fromJsonStringPretty(ServerSettings));
@@ -270,7 +271,7 @@ export class ServerSettingsService extends Context.Service<
      */
     readonly subscribeChanges: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
   }
->()("t3/serverSettings/ServerSettingsService") {
+>()("@alstead/server/serverSettings/ServerSettingsService") {
   /** @deprecated Import and use `layerTest` from this module. */
   static readonly layerTest = (overrides: DeepPartial<ServerSettings> = {}) => layerTest(overrides);
 }
@@ -712,6 +713,7 @@ const make = Effect.gen(function* () {
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const startedRef = yield* Ref.make(false);
   const startedDeferred = yield* Deferred.make<void, ServerSettingsError>();
+  const untrustedSettingsRawRef = yield* Ref.make<string | null>(null);
   const watcherScope = yield* Scope.make("sequential");
   yield* Effect.addFinalizer(() => Scope.close(watcherScope, Exit.void));
 
@@ -824,7 +826,8 @@ const make = Effect.gen(function* () {
         settingsFileTrusted = false;
         // The file may hold an opt-out we can no longer read; never resume threads on a guess.
         settings = { ...DEFAULT_SERVER_SETTINGS, continueThreadsAfterServerUpdate: false };
-        if (failure._tag === "Failure") {
+        const previousUntrustedRaw = yield* Ref.getAndSet(untrustedSettingsRawRef, raw);
+        if (failure._tag === "Failure" && previousUntrustedRaw !== raw) {
           yield* Effect.logWarning("failed to parse settings.json, using defaults", {
             path: settingsPath,
             issues: Cause.pretty(failure.cause),
@@ -832,8 +835,11 @@ const make = Effect.gen(function* () {
           });
         }
       } else {
+        yield* Ref.set(untrustedSettingsRawRef, null);
         settings = withStoredTextGenerationIntent(decoded.value, legacySettings.value);
       }
+    } else {
+      yield* Ref.set(untrustedSettingsRawRef, null);
     }
 
     const providerHistory = yield* sql<{
@@ -1147,6 +1153,35 @@ const make = Effect.gen(function* () {
     );
   };
 
+  const backupCorruptSettingsIfNeeded = Effect.gen(function* () {
+    const untrustedRaw = yield* Ref.get(untrustedSettingsRawRef);
+    if (untrustedRaw === null) {
+      return;
+    }
+    const timestamp = yield* Clock.currentTimeMillis;
+    const backupPath = `${settingsPath}.corrupt-${timestamp}.bak`;
+    const contents = (yield* readConfigExists) ? yield* readRawConfig : untrustedRaw;
+    yield* writeFileStringAtomically({
+      filePath: backupPath,
+      contents,
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, pathService),
+      Effect.mapError(
+        (cause) =>
+          new ServerSettingsError({
+            settingsPath,
+            operation: "write-file",
+            cause,
+          }),
+      ),
+    );
+    yield* Effect.logWarning("backed up corrupt settings.json before overwriting", {
+      path: settingsPath,
+      backupPath,
+    });
+  });
+
   const updateAndPersistSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
@@ -1156,6 +1191,8 @@ const make = Effect.gen(function* () {
         const updated = dropInferenceKeysMovedToNewOrigin(current, yield* update(current));
         const persisted = yield* persistSettingsSecrets(current, updated);
         const next = yield* normalizeServerSettings(persisted.settings);
+        // Preserve any unreadable/corrupt settings.json before mutating secrets or overwriting.
+        yield* backupCorruptSettingsIfNeeded;
         const materialized = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
             const rollbackSecretChanges = yield* applySettingsSecretChanges(persisted.changes);
@@ -1172,6 +1209,7 @@ const make = Effect.gen(function* () {
             return materializedExit.value;
           }),
         );
+        yield* Ref.set(untrustedSettingsRawRef, null);
         yield* Cache.set(settingsCache, cacheKey, next);
         yield* emitChange(next);
         return resolveTextGenerationProvider(materialized);

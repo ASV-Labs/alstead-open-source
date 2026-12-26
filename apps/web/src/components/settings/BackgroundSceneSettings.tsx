@@ -5,7 +5,7 @@ import {
   MAX_BACKGROUND_PANEL_OPACITY,
   MIN_BACKGROUND_DIM,
   MIN_BACKGROUND_PANEL_OPACITY,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { CheckIcon, ImagePlusIcon } from "lucide-react";
 import { type CSSProperties, type ReactNode, useRef, useState } from "react";
 

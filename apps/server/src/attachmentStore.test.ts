@@ -3,6 +3,10 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { it as effectIt } from "@effect/vitest";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -226,7 +230,7 @@ describe("threadHtmlRenderAttachmentIds", () => {
     const own = createAttachmentId("thread-a", "html")!;
     const other = createAttachmentId("thread-b", "html")!;
     const render = (attachmentId: string, extra = {}) => ({
-      toolName: "mcp__t3-code__html_render",
+      toolName: "mcp__alstead__html_render",
       output: [
         {
           type: "text",
@@ -239,7 +243,7 @@ describe("threadHtmlRenderAttachmentIds", () => {
         render(own),
         render(other),
         render(createAttachmentId("thread-a", "html")!, { isError: true }),
-        { toolName: "mcp__t3-code__html_preview", output: render(own).output },
+        { toolName: "mcp__alstead__html_preview", output: render(own).output },
       ]),
     ).toEqual([own]);
   });
@@ -263,4 +267,68 @@ describe("threadHtmlRenderAttachmentIds", () => {
       ]),
     ).toEqual([app]);
   });
+
+  it("does not collide segments across distinct threadIds with special chars or long prefixes", () => {
+    const slashId = createAttachmentId("thread/foo", "html")!;
+    const colonId = createAttachmentId("thread:foo", "html")!;
+    expect(parseThreadSegmentFromAttachmentId(slashId)).not.toBe(
+      parseThreadSegmentFromAttachmentId(colonId),
+    );
+
+    const longA = createAttachmentId(`${"a".repeat(82)}1`, "html")!;
+    const longB = createAttachmentId(`${"a".repeat(82)}2`, "html")!;
+    expect(parseThreadSegmentFromAttachmentId(longA)).not.toBe(
+      parseThreadSegmentFromAttachmentId(longB),
+    );
+    expect(parseThreadSegmentFromAttachmentId(longA)!.length).toBeLessThanOrEqual(80);
+  });
+
+  it("disambiguates repeated separators, leading/trailing punctuation, and pending vs _pending", () => {
+    const segment = (threadId: string) =>
+      parseThreadSegmentFromAttachmentId(createAttachmentId(threadId, "html")!);
+
+    expect(segment("pending")).toBe("_pending");
+    expect(segment("_pending")).not.toBe(segment("pending"));
+    expect(segment("_pending")).not.toBe("pending");
+    expect(segment("foo..bar")).not.toBe(segment("foo-bar"));
+    expect(segment("..foo..")).not.toBe(segment("foo"));
+    expect(segment("foo--bar")).not.toBe(segment("foo-bar"));
+    expect(segment("foo.-bar")).not.toBe(segment("foo-bar"));
+    expect(segment("foo-.bar")).not.toBe(segment("foo-bar"));
+    expect(segment(".foo")).not.toBe(segment("foo"));
+    expect(segment("foo.")).not.toBe(segment("foo"));
+    expect(segment("-foo")).not.toBe(segment("foo"));
+    expect(segment("foo-")).not.toBe(segment("foo"));
+  });
+
+  effectIt.effect("does not follow symlinks when sweeping stale pending attachments", () =>
+    Effect.gen(function* () {
+      const attachmentsDir = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "t3code-attachment-sweep-"),
+      );
+      const outsideDir = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "t3code-attachment-outside-"),
+      );
+      try {
+        const outsideFile = NodePath.join(outsideDir, "old.bin");
+        NodeFS.writeFileSync(outsideFile, "data");
+        const nowMs = yield* Clock.currentTimeMillis;
+        const oldDate = DateTime.toDateUtc(DateTime.makeUnsafe(nowMs - 48 * 60 * 60 * 1000));
+        NodeFS.utimesSync(outsideFile, oldDate, oldDate);
+
+        const pendingLink = NodePath.join(attachmentsDir, `${createPendingAttachmentId()}.bin`);
+        NodeFS.symlinkSync(outsideFile, pendingLink);
+
+        const result = sweepStalePendingAttachments({
+          attachmentsDir,
+          nowMs,
+        });
+        expect(result.deleted).toBe(0);
+        expect(NodeFS.lstatSync(pendingLink).isSymbolicLink()).toBe(true);
+      } finally {
+        NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
+        NodeFS.rmSync(outsideDir, { recursive: true, force: true });
+      }
+    }),
+  );
 });

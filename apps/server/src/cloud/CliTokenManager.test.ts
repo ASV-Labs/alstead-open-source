@@ -18,8 +18,8 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as CliTokenManager from "./CliTokenManager.ts";
 
 const TEST_ENV = {
-  T3CODE_ALSTEAD_AUTH_URL: "https://alstead.example.test",
-  T3CODE_ALSTEAD_CLI_CLIENT_ID: "alstead_cli_test",
+  ALSTEAD_AUTH_URL: "https://alstead.example.test",
+  ALSTEAD_CLI_CLIENT_ID: "alstead_cli_test",
 };
 
 interface RecordedTokenRequest {

@@ -1,9 +1,9 @@
-import { EnvironmentAuthInvalidError } from "@t3tools/contracts";
+import { EnvironmentAuthInvalidError } from "@alstead/contracts";
 import {
   RelayAuthInvalidError,
   RelayEnvironmentEndpointTimedOutError,
   RelayEnvironmentLinkUnavailableError,
-} from "@t3tools/contracts/relay";
+} from "@alstead/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 
 import {

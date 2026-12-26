@@ -288,6 +288,31 @@ describe("acpMcpToolApprovalElicitationDisposition", () => {
         _meta: { codex_approval_kind: "mcp_tool_call" },
       }),
     );
+    assert.equal(
+      acpMcpToolApprovalElicitationDisposition(
+        { runtimeMode: "approval-required", cwd: null },
+        {
+          ...tagged,
+          message: 'Allow the alstead MCP server to run tool "halo_app"?',
+        },
+      ),
+      "allow",
+    );
+    assert.equal(
+      acpPermissionDisposition(
+        { runtimeMode: "approval-required", cwd: null },
+        {
+          sessionId: "session-1",
+          toolCall: {
+            toolCallId: "call-halo-1",
+            title: "alstead__halo_click",
+            kind: "execute",
+          },
+          options: [],
+        },
+      ),
+      "allow",
+    );
   });
 });
 

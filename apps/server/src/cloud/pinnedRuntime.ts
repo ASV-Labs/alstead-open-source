@@ -18,7 +18,7 @@ import {
   cliReleaseDownloadBaseUrl,
   parseChecksums,
   verifyCliReleaseChecksumsSignature,
-} from "@t3tools/shared/cliRelease";
+} from "@alstead/shared/cliRelease";
 
 import * as ProcessRunner from "../processRunner.ts";
 import type { ReleaseSource } from "./publicConfig.ts";
@@ -33,7 +33,7 @@ import type { ReleaseSource } from "./publicConfig.ts";
  */
 const PINNED_RUNTIME_DIR = "runtime";
 const PINNED_RUNTIME_INSTALL_TIMEOUT = Duration.minutes(10);
-const PINNED_RUNTIME_ARCHIVE_FILE = "t3-runtime-archive";
+const PINNED_RUNTIME_ARCHIVE_FILE = "alstead-runtime-archive";
 // Boot-service setup and remote update can construct separate layers. Serialize
 // the complete install transaction across every caller in this process.
 const pinnedRuntimeInstallLock = Semaphore.makeUnsafe(1);
@@ -66,7 +66,7 @@ export function pinnedRuntimePaths(
   const versionDir = path.join(pinnedRuntimeVersionsDir(path, baseDir), version);
   return {
     versionDir,
-    entryPath: path.join(versionDir, platform === "win32" ? "t3.exe" : "t3"),
+    entryPath: path.join(versionDir, platform === "win32" ? "alstead.exe" : "alstead"),
     sentinelPath: path.join(versionDir, ".install-complete"),
   };
 }
@@ -199,12 +199,12 @@ const installFromArchive = Effect.fn("cloud.pinned_runtime.install_archive")(fun
   const baseUrl = cliReleaseDownloadBaseUrl(input.version, source?.baseUrl);
   if (source === undefined || baseUrl === null) {
     return yield* new PinnedRuntimeInstallError({
-      step: "finding an Alstead Workshop release source (set T3CODE_RELEASE_BASE_URL to an https release source; Alstead Workshop is deployed from source)",
+      step: "finding an Alstead Workshop release source (set ALSTEAD_RELEASE_BASE_URL to an https release source; Alstead Workshop is deployed from source)",
     });
   }
   if (source.requireSignature && source.signingPublicKeys === "") {
     return yield* new PinnedRuntimeInstallError({
-      step: "finding a release signing key (this build has none, so it does not download from its built-in release source; set T3CODE_RELEASE_SIGNING_PUBLIC_KEY)",
+      step: "finding a release signing key (this build has none, so it does not download from its built-in release source; set ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY)",
     });
   }
   const fileName = cliArchiveFileName(input.version, platformKey);

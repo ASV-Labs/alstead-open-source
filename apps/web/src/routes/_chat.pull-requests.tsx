@@ -5,7 +5,7 @@ import type { PullRequestSpeedActionResult } from "~/components/pullRequest/Pull
 import { usePullRequestCloseBatch } from "~/components/pullRequest/usePullRequestActions";
 import { SidebarPointerSensor } from "~/components/Sidebar.pointer";
 import { resolveSidebarSweepKeys } from "~/components/Sidebar.logic";
-import { pullRequestHostOf, resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import { pullRequestHostOf, resolveEnvironmentMachineKind } from "@alstead/contracts";
 import type {
   EnvironmentId,
   ProjectId,
@@ -17,7 +17,7 @@ import type {
   PullRequestListResult,
   PullRequestListState,
   SourceControlProviderKind,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
@@ -2255,7 +2255,7 @@ function PullRequestsRouteView() {
             maximized={rightPanelMaximized}
             keybindings={keybindings}
             getShortcutContext={getShortcutContext}
-            widthStorageKey="t3code:pull-request-panel-width"
+            widthStorageKey="alstead:pull-request-panel-width"
             // Default to roughly half the viewport: the PR list needs more
             // room than a chat, so the 540px chat-preview default squashes
             // it. SSR has no window, so fall back to a reasonable width.
@@ -2408,34 +2408,43 @@ function CompactFilterMenu<Value extends string>({
 }) {
   const current = options.find((option) => option.value === value) ?? options[0];
   if (!current) return null;
+  const trigger = (
+    <MenuTrigger
+      aria-label={triggerLabel || iconOnly ? `${label}: ${current.label}` : label}
+      render={
+        outlined ? (
+          <Button variant="outline" size={iconOnly ? "icon" : "default"} />
+        ) : (
+          <Button variant="ghost-muted" size="sm" />
+        )
+      }
+      className={cn("min-w-0", className)}
+    >
+      {iconOnly ? (
+        <current.Icon aria-hidden className="size-4" />
+      ) : triggerLabel ? (
+        <>
+          {triggerIcon}
+          <span>{triggerLabel}</span>
+        </>
+      ) : (
+        <>
+          <span className="truncate">{current.label}</span>
+          <ChevronDownIcon aria-hidden className="size-3 shrink-0 text-muted-foreground/70" />
+        </>
+      )}
+    </MenuTrigger>
+  );
   return (
     <Menu>
-      <MenuTrigger
-        aria-label={triggerLabel || iconOnly ? `${label}: ${current.label}` : label}
-        title={iconOnly ? `${label}: ${current.label}` : undefined}
-        render={
-          outlined ? (
-            <Button variant="outline" size={iconOnly ? "icon" : "default"} />
-          ) : (
-            <Button variant="ghost-muted" size="sm" />
-          )
-        }
-        className={cn("min-w-0", className)}
-      >
-        {iconOnly ? (
-          <current.Icon aria-hidden className="size-4" />
-        ) : triggerLabel ? (
-          <>
-            {triggerIcon}
-            <span>{triggerLabel}</span>
-          </>
-        ) : (
-          <>
-            <span className="truncate">{current.label}</span>
-            <ChevronDownIcon aria-hidden className="size-3 shrink-0 text-muted-foreground/70" />
-          </>
-        )}
-      </MenuTrigger>
+      {iconOnly ? (
+        <Tooltip>
+          <TooltipTrigger render={trigger} />
+          <TooltipPopup side="top">{`${label}: ${current.label}`}</TooltipPopup>
+        </Tooltip>
+      ) : (
+        trigger
+      )}
       <MenuPopup align="start" side="bottom">
         <MenuRadioGroup value={value} onValueChange={(next) => onChange(next as Value)}>
           {options.map((option) => {

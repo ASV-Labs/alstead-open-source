@@ -3,7 +3,7 @@ import {
   NonNegativeInt,
   OrchestratorMcpFailure,
   TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 

@@ -1,4 +1,4 @@
-import type { InferenceServerId, InferenceServerSnapshot, ThreadId } from "@t3tools/contracts";
+import type { InferenceServerId, InferenceServerSnapshot, ThreadId } from "@alstead/contracts";
 
 /** A thread's request held in the gateway's queue for a busy model server. */
 export interface ThreadInferenceWait {

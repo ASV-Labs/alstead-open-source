@@ -25,7 +25,7 @@ import {
   INCOGNITO_BROWSER_PROFILE_ID,
   PreviewForwardedShortcut,
   MAX_KEYBINDINGS_COUNT,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
@@ -331,6 +331,7 @@ export const getPreviewConfig = DesktopIpc.makeIpcMethod({
  */
 export const listBrowserImportSources = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_IMPORT_SOURCES_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.Void,
   result: Schema.Array(BrowserImportSource),
   handler: Effect.fn("desktop.ipc.preview.listBrowserImportSources")(function* () {
@@ -341,6 +342,7 @@ export const listBrowserImportSources = DesktopIpc.makeIpcMethod({
 
 export const importBrowserCookies = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_IMPORT_COOKIES_CHANNEL,
+  requireMainWindow: true,
   payload: DesktopPreviewImportCookiesInputSchema,
   result: BrowserImportResult,
   handler: Effect.fn("desktop.ipc.preview.importBrowserCookies")(function* ({
@@ -408,6 +410,7 @@ export const setAnnotationSendEnabled = DesktopIpc.makeIpcMethod({
 
 export const captureScreenshot = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_CAPTURE_SCREENSHOT_CHANNEL,
+  requireMainWindow: true,
   payload: DesktopPreviewTabInputSchema,
   result: DesktopPreviewScreenshotArtifactSchema,
   handler: Effect.fn("desktop.ipc.preview.captureScreenshot")(function* ({ tabId }) {
@@ -418,6 +421,7 @@ export const captureScreenshot = DesktopIpc.makeIpcMethod({
 
 export const revealArtifact = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_REVEAL_ARTIFACT_CHANNEL,
+  requireMainWindow: true,
   payload: DesktopPreviewArtifactInputSchema,
   result: Schema.Void,
   handler: Effect.fn("desktop.ipc.preview.revealArtifact")(function* ({ path }) {
@@ -428,6 +432,7 @@ export const revealArtifact = DesktopIpc.makeIpcMethod({
 
 export const copyArtifactToClipboard = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_COPY_ARTIFACT_CHANNEL,
+  requireMainWindow: true,
   payload: DesktopPreviewArtifactInputSchema,
   result: Schema.Void,
   handler: Effect.fn("desktop.ipc.preview.copyArtifactToClipboard")(function* ({ path }) {
@@ -438,6 +443,7 @@ export const copyArtifactToClipboard = DesktopIpc.makeIpcMethod({
 
 export const saveRecording = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_RECORDING_SAVE_CHANNEL,
+  requireMainWindow: true,
   payload: DesktopPreviewRecordingSaveInputSchema,
   result: DesktopPreviewRecordingArtifactSchema,
   handler: Effect.fn("desktop.ipc.preview.saveRecording")(function* ({ tabId, mimeType, data }) {

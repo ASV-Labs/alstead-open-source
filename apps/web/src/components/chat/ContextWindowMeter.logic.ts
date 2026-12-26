@@ -1,8 +1,8 @@
-import type { ModelSelection, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import type { ModelSelection, ProviderDriverKind, ProviderInstanceId } from "@alstead/contracts";
 import {
   CLAUDE_RESUME_COMPACTION_NEVER_ANSWER,
   isClaudeResumeCompactionQuestion,
-} from "@t3tools/shared/claudeCompaction";
+} from "@alstead/shared/claudeCompaction";
 import {
   resolveSelectableProviderInstanceEntry,
   type ProviderInstanceEntry,
@@ -84,6 +84,34 @@ export function shouldOfferResumeCompaction(input: {
     Number.isFinite(now) &&
     now - updatedAt >= (input.promptCacheTtlMs ?? CLAUDE_RESUME_COMPACTION_FALLBACK_MS)
   );
+}
+
+/**
+ * Remaining milliseconds until a large Claude context's prompt cache expires,
+ * or `null` when not applicable or already expired. Lets ChatView arm a single
+ * one-shot timer instead of subscribing to a 60-second global minute clock.
+ */
+export function resolveResumeCompactionExpiryDelayMs(input: {
+  readonly provider: string | null | undefined;
+  readonly usedTokens: number | null | undefined;
+  readonly updatedAt: string | null | undefined;
+  readonly promptCacheTtlMs?: number | undefined;
+  readonly nowMs: number;
+}): number | null {
+  if (
+    input.provider !== "claudeAgent" ||
+    (input.usedTokens ?? 0) < CLAUDE_RESUME_COMPACTION_TOKENS
+  ) {
+    return null;
+  }
+  const updatedAtMs = Date.parse(input.updatedAt ?? "");
+  if (!Number.isFinite(updatedAtMs) || !Number.isFinite(input.nowMs)) {
+    return null;
+  }
+  const expiresAtMs =
+    updatedAtMs + (input.promptCacheTtlMs ?? CLAUDE_RESUME_COMPACTION_FALLBACK_MS);
+  const remainingMs = expiresAtMs - input.nowMs;
+  return remainingMs > 0 ? remainingMs : null;
 }
 
 export function resolveContextWindowModelDisplayName(

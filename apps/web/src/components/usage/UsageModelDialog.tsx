@@ -2,9 +2,9 @@ import {
   ESTIMATED_API_SPEND_LABEL,
   type LocalUsageModels,
   localUsageModelCost,
-} from "@t3tools/client-runtime/state/usage";
-import { formatPercent, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
-import { isModelCostUnknown, type ModelTotals } from "@t3tools/shared/usageMerge";
+} from "@alstead/client-runtime/state/usage";
+import { formatPercent, formatTokens, formatUsd } from "@alstead/shared/usageFormat";
+import { isModelCostUnknown, type ModelTotals } from "@alstead/shared/usageMerge";
 import { useMemo } from "react";
 
 import { mergeAnsweredUsage, type EnvironmentUsageStatus } from "../../state/usage";

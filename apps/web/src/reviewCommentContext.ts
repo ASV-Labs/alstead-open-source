@@ -1,5 +1,5 @@
 import type { FileDiffMetadata, SelectedLineRange, SelectionSide } from "@pierre/diffs";
-import { PullRequestContextMetadata, type PullRequestReviewPosition } from "@t3tools/contracts";
+import { PullRequestContextMetadata, type PullRequestReviewPosition } from "@alstead/contracts";
 import * as Schema from "effect/Schema";
 
 const ReviewCommentSelectionSchema = Schema.Struct({
@@ -217,25 +217,80 @@ function getDiffReviewSelectionPoint(
   return null;
 }
 
+function parseCommentDiffLines(diff: string): ReadonlyArray<string> | null {
+  const lines = diff.split("\n");
+  const hunkIndex = lines.findIndex((line) => line.startsWith("@@ "));
+  if (hunkIndex < 0) return null;
+  const body = lines.slice(hunkIndex + 1);
+  return body.length > 0 ? body : null;
+}
+
+function matchesCommentDiffSnapshot(
+  selectedLines: ReadonlyArray<DiffReviewLine>,
+  comment: ReviewCommentContext,
+): boolean {
+  const expectedLines = parseCommentDiffLines(comment.diff);
+  if (!expectedLines) return true;
+  if (selectedLines.length !== expectedLines.length) return false;
+  return selectedLines.every(
+    (line, index) => `${getDiffChangeMarker(line.change)}${line.content}` === expectedLines[index],
+  );
+}
+
 export function restoreDiffReviewCommentRange(
   fileDiff: FileDiffMetadata,
   comment: ReviewCommentContext,
 ): SelectedLineRange | null {
-  if (comment.selection) return comment.selection;
-
   const includeExpandedContext = !fileDiff.isPartial;
-  const startLine = buildDiffReviewLines(fileDiff, includeExpandedContext, {
+
+  if (comment.selection) {
+    const { start, side, end, endSide } = comment.selection;
+    if (!Number.isInteger(start) || start < 1 || !Number.isInteger(end) || end < 1) {
+      return null;
+    }
+    const startIndex = findDiffReviewLineIndexOnSide(
+      fileDiff,
+      start,
+      side === "deletions" ? "left" : "right",
+      includeExpandedContext,
+    );
+    const endIndex = findDiffReviewLineIndexOnSide(
+      fileDiff,
+      end,
+      endSide === "deletions" ? "left" : "right",
+      includeExpandedContext,
+    );
+    if (startIndex < 0 || endIndex < 0) return null;
+
+    const normalizedStartIndex = Math.min(startIndex, endIndex);
+    const normalizedEndIndex = Math.max(startIndex, endIndex);
+    const selectedLines = buildDiffReviewLines(fileDiff, includeExpandedContext, {
+      startIndex: normalizedStartIndex,
+      endIndex: normalizedEndIndex,
+    });
+    if (selectedLines.length === 0 || !matchesCommentDiffSnapshot(selectedLines, comment)) {
+      return null;
+    }
+    return comment.selection;
+  }
+
+  if (
+    !Number.isInteger(comment.startIndex) ||
+    !Number.isInteger(comment.endIndex) ||
+    comment.startIndex < 0 ||
+    comment.endIndex < comment.startIndex
+  ) {
+    return null;
+  }
+  const selectedLines = buildDiffReviewLines(fileDiff, includeExpandedContext, {
     startIndex: comment.startIndex,
-    endIndex: comment.startIndex,
-  })[0];
-  const endLine =
-    comment.endIndex === comment.startIndex
-      ? startLine
-      : buildDiffReviewLines(fileDiff, includeExpandedContext, {
-          startIndex: comment.endIndex,
-          endIndex: comment.endIndex,
-        })[0];
-  if (!startLine || !endLine) return null;
+    endIndex: comment.endIndex,
+  });
+  const startLine = selectedLines[0];
+  const endLine = selectedLines.at(-1);
+  if (!startLine || !endLine || !matchesCommentDiffSnapshot(selectedLines, comment)) {
+    return null;
+  }
   const start = getDiffReviewSelectionPoint(startLine);
   const end = getDiffReviewSelectionPoint(endLine);
   if (!start || !end) return null;
@@ -247,88 +302,103 @@ export function restoreDiffReviewCommentRange(
   };
 }
 
+function findDiffReviewLineIndexOnSide(
+  fileDiff: FileDiffMetadata,
+  lineNumber: number,
+  selectedSide: "left" | "right",
+  includeExpandedContext: boolean,
+): number {
+  let rowIndex = 0;
+  let oldContextStart = 1;
+  let newContextStart = 1;
+  const findContextIndex = (oldStart: number, newStart: number, lineCount: number) => {
+    const count = Math.max(0, lineCount);
+    const selectedStart = selectedSide === "left" ? oldStart : newStart;
+    const offset = lineNumber - selectedStart;
+    return offset >= 0 && offset < count ? rowIndex + offset : -1;
+  };
+
+  for (const hunk of fileDiff.hunks) {
+    if (includeExpandedContext) {
+      const oldContextEnd = hunk.deletionStart + (hunk.deletionCount === 0 ? 1 : 0);
+      const newContextEnd = hunk.additionStart + (hunk.additionCount === 0 ? 1 : 0);
+      const contextLines = Math.min(
+        oldContextEnd - oldContextStart,
+        newContextEnd - newContextStart,
+      );
+      const contextIndex = findContextIndex(oldContextStart, newContextStart, contextLines);
+      if (contextIndex >= 0) return contextIndex;
+      rowIndex += Math.max(0, contextLines);
+    }
+
+    let oldLineNumber = hunk.deletionStart;
+    let newLineNumber = hunk.additionStart;
+    for (const segment of hunk.hunkContent) {
+      if (segment.type === "context") {
+        const contextIndex = findContextIndex(oldLineNumber, newLineNumber, segment.lines);
+        if (contextIndex >= 0) return contextIndex;
+        rowIndex += segment.lines;
+        oldLineNumber += segment.lines;
+        newLineNumber += segment.lines;
+        continue;
+      }
+
+      if (
+        selectedSide === "left" &&
+        lineNumber >= oldLineNumber &&
+        lineNumber < oldLineNumber + segment.deletions
+      ) {
+        return rowIndex + lineNumber - oldLineNumber;
+      }
+      rowIndex += segment.deletions;
+      oldLineNumber += segment.deletions;
+
+      if (
+        selectedSide === "right" &&
+        lineNumber >= newLineNumber &&
+        lineNumber < newLineNumber + segment.additions
+      ) {
+        return rowIndex + lineNumber - newLineNumber;
+      }
+      rowIndex += segment.additions;
+      newLineNumber += segment.additions;
+    }
+
+    oldContextStart = hunk.deletionStart + hunk.deletionCount;
+    newContextStart = hunk.additionStart + hunk.additionCount;
+    if (hunk.deletionCount === 0) oldContextStart += 1;
+    if (hunk.additionCount === 0) newContextStart += 1;
+  }
+
+  if (!includeExpandedContext) return -1;
+  const trailingLines = Math.min(
+    fileDiff.deletionLines.length - oldContextStart + 1,
+    fileDiff.additionLines.length - newContextStart + 1,
+  );
+  return findContextIndex(oldContextStart, newContextStart, trailingLines);
+}
+
 function findDiffReviewLineIndex(
   fileDiff: FileDiffMetadata,
   lineNumber: number,
   side: SelectionSide | undefined,
   includeExpandedContext = !fileDiff.isPartial,
 ): number {
-  const findOnSide = (selectedSide: "left" | "right") => {
-    let rowIndex = 0;
-    let oldContextStart = 1;
-    let newContextStart = 1;
-    const findContextIndex = (oldStart: number, newStart: number, lineCount: number) => {
-      const count = Math.max(0, lineCount);
-      const selectedStart = selectedSide === "left" ? oldStart : newStart;
-      const offset = lineNumber - selectedStart;
-      return offset >= 0 && offset < count ? rowIndex + offset : -1;
-    };
-
-    for (const hunk of fileDiff.hunks) {
-      if (includeExpandedContext) {
-        const oldContextEnd = hunk.deletionStart + (hunk.deletionCount === 0 ? 1 : 0);
-        const newContextEnd = hunk.additionStart + (hunk.additionCount === 0 ? 1 : 0);
-        const contextLines = Math.min(
-          oldContextEnd - oldContextStart,
-          newContextEnd - newContextStart,
-        );
-        const contextIndex = findContextIndex(oldContextStart, newContextStart, contextLines);
-        if (contextIndex >= 0) return contextIndex;
-        rowIndex += Math.max(0, contextLines);
-      }
-
-      let oldLineNumber = hunk.deletionStart;
-      let newLineNumber = hunk.additionStart;
-      for (const segment of hunk.hunkContent) {
-        if (segment.type === "context") {
-          const contextIndex = findContextIndex(oldLineNumber, newLineNumber, segment.lines);
-          if (contextIndex >= 0) return contextIndex;
-          rowIndex += segment.lines;
-          oldLineNumber += segment.lines;
-          newLineNumber += segment.lines;
-          continue;
-        }
-
-        if (
-          selectedSide === "left" &&
-          lineNumber >= oldLineNumber &&
-          lineNumber < oldLineNumber + segment.deletions
-        ) {
-          return rowIndex + lineNumber - oldLineNumber;
-        }
-        rowIndex += segment.deletions;
-        oldLineNumber += segment.deletions;
-
-        if (
-          selectedSide === "right" &&
-          lineNumber >= newLineNumber &&
-          lineNumber < newLineNumber + segment.additions
-        ) {
-          return rowIndex + lineNumber - newLineNumber;
-        }
-        rowIndex += segment.additions;
-        newLineNumber += segment.additions;
-      }
-
-      oldContextStart = hunk.deletionStart + hunk.deletionCount;
-      newContextStart = hunk.additionStart + hunk.additionCount;
-      if (hunk.deletionCount === 0) oldContextStart += 1;
-      if (hunk.additionCount === 0) newContextStart += 1;
-    }
-
-    if (!includeExpandedContext) return -1;
-    const trailingLines = Math.min(
-      fileDiff.deletionLines.length - oldContextStart + 1,
-      fileDiff.additionLines.length - newContextStart + 1,
-    );
-    return findContextIndex(oldContextStart, newContextStart, trailingLines);
-  };
-
   const selectedSide = side === "deletions" ? "left" : "right";
-  const preferredIndex = findOnSide(selectedSide);
+  const preferredIndex = findDiffReviewLineIndexOnSide(
+    fileDiff,
+    lineNumber,
+    selectedSide,
+    includeExpandedContext,
+  );
   return preferredIndex >= 0
     ? preferredIndex
-    : findOnSide(selectedSide === "left" ? "right" : "left");
+    : findDiffReviewLineIndexOnSide(
+        fileDiff,
+        lineNumber,
+        selectedSide === "left" ? "right" : "left",
+        includeExpandedContext,
+      );
 }
 
 /** Resolve the host-facing coordinates of a line selected in the diff viewer. */
@@ -468,10 +538,15 @@ export function buildReviewCommentRenderablePatch(comment: ReviewCommentContext)
   }
 
   const normalizedPath = comment.filePath.replaceAll("\\", "/");
+  if (diff.startsWith("--- ")) {
+    return `diff --git a/${normalizedPath} b/${normalizedPath}\n${diff}`;
+  }
+  const firstLine = diff.split("\n", 1)[0] ?? "";
+  const isDeletedFileHunk = /^@@ -\d+(?:,\d+)? \+0,0 @@/.test(firstLine);
   return [
     `diff --git a/${normalizedPath} b/${normalizedPath}`,
     `--- a/${normalizedPath}`,
-    `+++ b/${normalizedPath}`,
+    `+++ ${isDeletedFileHunk ? "/dev/null" : `b/${normalizedPath}`}`,
     diff,
   ].join("\n");
 }

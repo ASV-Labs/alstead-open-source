@@ -6,6 +6,7 @@ import {
   buildFileDiffIdentityKey,
   buildFileDiffRenderKey,
   buildPatchCacheKey,
+  formatFileDiffAsUnifiedPatch,
   getDiffLineStat,
   getRenderablePatch,
   resolveFileDiffPath,
@@ -428,5 +429,136 @@ describe("a file whose name a patch header cannot carry plainly", () => {
 
     expect(resolveFileDiffPath(file)).toBe("new\tname.ts");
     expect(resolveFileDiffPreviousPath(file)).toBe("old\tname.ts");
+  });
+});
+
+describe("formatFileDiffAsUnifiedPatch", () => {
+  it("preserves rename headers for pure and modified renames", () => {
+    const pureRename = getRenderablePatch(
+      [
+        "diff --git a/old.ts b/new.ts",
+        "similarity index 100%",
+        "rename from old.ts",
+        "rename to new.ts",
+      ].join("\n"),
+      "format-rename-pure",
+    );
+    expect(pureRename?.kind).toBe("files");
+    if (pureRename?.kind !== "files") return;
+    expect(formatFileDiffAsUnifiedPatch(pureRename.files[0]!)).toBe(
+      [
+        "diff --git a/old.ts b/new.ts",
+        "similarity index 100%",
+        "rename from old.ts",
+        "rename to new.ts",
+        "",
+      ].join("\n"),
+    );
+
+    const changedRename = getRenderablePatch(
+      [
+        "diff --git a/old.ts b/new.ts",
+        "similarity index 75%",
+        "rename from old.ts",
+        "rename to new.ts",
+        "--- a/old.ts",
+        "+++ b/new.ts",
+        "@@ -1 +1 @@",
+        "-before",
+        "+after",
+      ].join("\n"),
+      "format-rename-changed",
+    );
+    expect(changedRename?.kind).toBe("files");
+    if (changedRename?.kind !== "files") return;
+    expect(formatFileDiffAsUnifiedPatch(changedRename.files[0]!)).toBe(
+      [
+        "diff --git a/old.ts b/new.ts",
+        "rename from old.ts",
+        "rename to new.ts",
+        "--- a/old.ts",
+        "+++ b/new.ts",
+        "@@ -1 +1 @@",
+        "-before",
+        "+after",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("preserves binary file markers and does not mark empty text files as binary", () => {
+    const patch = [
+      "diff --git a/logo.png b/logo.png",
+      "index 1111111..2222222 100644",
+      "Binary files a/logo.png and b/logo.png differ",
+      "diff --git a/empty.txt b/empty.txt",
+      "new file mode 100644",
+      "index 0000000..e69de29",
+    ].join("\n");
+    const parsed = getRenderablePatch(patch, "format-binary");
+    expect(parsed?.kind).toBe("files");
+    if (parsed?.kind !== "files") return;
+    const [binaryFile, emptyFile] = parsed.files;
+    expect(formatFileDiffAsUnifiedPatch(binaryFile!)).toBe(
+      [
+        "diff --git a/logo.png b/logo.png",
+        "index 1111111..2222222 100644",
+        "Binary files a/logo.png and b/logo.png differ",
+        "",
+      ].join("\n"),
+    );
+    expect(formatFileDiffAsUnifiedPatch(emptyFile!)).not.toContain("Binary files");
+    expect(formatFileDiffAsUnifiedPatch(emptyFile!)).toContain("--- /dev/null");
+  });
+
+  it("keeps binary file markers when a git preamble and mode change precede the diff", () => {
+    const patch = [
+      "From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001",
+      "From: QA <qa@example.com>",
+      "Subject: [PATCH] Update binary asset",
+      "",
+      "diff --git a/assets/icon.png b/assets/icon.png",
+      "old mode 100644",
+      "new mode 100755",
+      "index 1111111..2222222",
+      "Binary files a/assets/icon.png and b/assets/icon.png differ",
+      "diff --git a/notes.txt b/notes.txt",
+      "--- a/notes.txt",
+      "+++ b/notes.txt",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+    ].join("\n");
+    const parsed = getRenderablePatch(patch, "format-binary-preamble");
+    expect(parsed?.kind).toBe("files");
+    if (parsed?.kind !== "files") return;
+    const [binaryFile, textFile] = parsed.files;
+    expect(formatFileDiffAsUnifiedPatch(binaryFile!)).toContain(
+      "Binary files a/assets/icon.png and b/assets/icon.png differ",
+    );
+    expect(formatFileDiffAsUnifiedPatch(textFile!)).not.toContain("Binary files");
+  });
+
+  it.each([
+    [
+      "both sides",
+      ["-old", "\\ No newline at end of file", "+new", "\\ No newline at end of file"],
+    ],
+    ["deletion only", ["-old", "\\ No newline at end of file", "+new"]],
+    ["addition only", ["-old", "+new", "\\ No newline at end of file"]],
+    ["trailing context", ["-old", "+new", " last", "\\ No newline at end of file"]],
+  ])("preserves no-EOF-newline marker for %s", (_label, body) => {
+    const patch = [
+      "diff --git a/a.txt b/a.txt",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      body.includes(" last") ? "@@ -1,2 +1,2 @@" : "@@ -1 +1 @@",
+      ...body,
+      "",
+    ].join("\n");
+    const parsed = getRenderablePatch(patch, `format-no-eof-${_label}`);
+    expect(parsed?.kind).toBe("files");
+    if (parsed?.kind !== "files") return;
+    expect(formatFileDiffAsUnifiedPatch(parsed.files[0]!)).toBe(patch);
   });
 });

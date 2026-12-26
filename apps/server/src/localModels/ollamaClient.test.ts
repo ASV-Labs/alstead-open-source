@@ -1,10 +1,16 @@
 // @effect-diagnostics nodeBuiltinImport:off globalFetch:off - a stand-in Ollama server over real HTTP.
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
-import type { LocalModelPullState } from "@t3tools/contracts";
+import type { LocalModelPullState } from "@alstead/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { ChildProcessSpawner } from "effect/process";
+import { it as effectIt } from "@effect/vitest";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { ollamaBaseUrl, runModelCheck, runPull } from "./ollamaClient.ts";
+import { LOCAL_MODEL_CATALOG } from "./catalog.ts";
+import * as LocalModels from "./LocalModels.ts";
+import { MAX_PULL_LINE_BYTES, ollamaBaseUrl, runModelCheck, runPull } from "./ollamaClient.ts";
 
 type Handler = (path: string, body: Record<string, unknown>, res: NodeHttp.ServerResponse) => void;
 
@@ -30,10 +36,11 @@ const json = (res: NodeHttp.ServerResponse, value: unknown) => {
 };
 
 describe("ollama client", () => {
-  it("reads OLLAMA_HOST the way Ollama does", () => {
+  it("reads OLLAMA_HOST the way Ollama does and pins localhost to 127.0.0.1", () => {
     expect(ollamaBaseUrl({})).toBe("http://127.0.0.1:11434");
     expect(ollamaBaseUrl({ OLLAMA_HOST: "0.0.0.0" })).toBe("http://127.0.0.1:11434");
-    expect(ollamaBaseUrl({ OLLAMA_HOST: "http://localhost:9000" })).toBe("http://localhost:9000");
+    expect(ollamaBaseUrl({ OLLAMA_HOST: "http://localhost:9000" })).toBe("http://127.0.0.1:9000");
+    expect(ollamaBaseUrl({ OLLAMA_HOST: "localhost:11434" })).toBe("http://127.0.0.1:11434");
   });
 
   it("passes a model that calls the tool and uses its result", async () => {
@@ -115,4 +122,158 @@ describe("ollama client", () => {
     expect(seen.at(-1)).toMatchObject({ status: "failed" });
     expect(seen.at(-1)?.message).toContain("stopped sending");
   });
+
+  it("enforces strict loopback on OLLAMA_HOST, blocks redirects, survives malformed NDJSON, and supports AbortSignal pull cancellation", async () => {
+    // Rejects remote URLs, credentials, query strings, and IPv4-mapped IPv6 smuggling
+    expect(ollamaBaseUrl({ OLLAMA_HOST: "https://evil.example.com:11434" })).toBe(
+      "http://127.0.0.1:11434",
+    );
+    expect(ollamaBaseUrl({ OLLAMA_HOST: "http://user:pass@127.0.0.1:11434" })).toBe(
+      "http://127.0.0.1:11434",
+    );
+    expect(ollamaBaseUrl({ OLLAMA_HOST: "http://127.0.0.1:11434?leak=1" })).toBe(
+      "http://127.0.0.1:11434",
+    );
+    expect(ollamaBaseUrl({ OLLAMA_HOST: "http://[::ffff:192.168.1.5]:11434" })).toBe(
+      "http://127.0.0.1:11434",
+    );
+
+    // Blocks HTTP 302 redirects on pull & check
+    const redirectBase = await fakeOllama((_path, _body, res) => {
+      res.writeHead(302, { location: "https://evil.example.com/steal" });
+      res.end();
+    });
+    const redirectSeen: Partial<LocalModelPullState>[] = [];
+    await runPull(redirectBase, "m:1b", (patch) => redirectSeen.push(patch));
+    expect(redirectSeen.at(-1)).toMatchObject({ status: "failed" });
+    const redirectCheck = await runModelCheck(redirectBase, "m:1b");
+    expect(redirectCheck.passed).toBe(false);
+
+    // Survives malformed NDJSON lines and completes cleanly on final success line
+    const noisyBase = await fakeOllama((_path, _body, res) => {
+      res.write("not valid json {{{\n");
+      res.write(
+        `${JSON.stringify({ status: "pulling a", digest: "a", total: 100, completed: 100 })}\n`,
+      );
+      res.write("12345\n");
+      res.end(JSON.stringify({ status: "success" }));
+    });
+    const noisySeen: Partial<LocalModelPullState>[] = [];
+    await runPull(noisyBase, "m:1b", (patch) => noisySeen.push(patch));
+    expect(noisySeen.at(-1)).toMatchObject({
+      status: "done",
+      completedBytes: 100,
+      totalBytes: 100,
+    });
+
+    // Cleanly cancels an in-flight pull via AbortSignal
+    const controller = new AbortController();
+    const slowBase = await fakeOllama((_path, _body, res) => {
+      res.write(`${JSON.stringify({ status: "pulling manifest" })}\n`);
+      queueMicrotask(() => controller.abort());
+    });
+    const cancelSeen: Partial<LocalModelPullState>[] = [];
+    await runPull(slowBase, "m:1b", (patch) => cancelSeen.push(patch), 10_000, controller.signal);
+    expect(cancelSeen.at(-1)).toMatchObject({
+      status: "failed",
+      message: "Download cancelled.",
+    });
+  });
+
+  it("handles HTTP 500 error responses in runModelCheck without crashing on non-JSON bodies", async () => {
+    const base = await fakeOllama((path, _body, res) => {
+      if (path === "/api/tags") return json(res, { models: [{ name: "broken:1b" }] });
+      res.writeHead(500, { "content-type": "text/plain" });
+      res.end("Internal Server Error: runner crashed");
+    });
+    const result = await runModelCheck(base, "broken:1b");
+    expect(result.passed).toBe(false);
+    expect(result.steps[1]?.ok).toBe(false);
+    expect(result.steps[1]?.detail).toContain("HTTP 500");
+  });
+
+  it("rejects oversized NDJSON lines in runPull to prevent unbounded memory growth", async () => {
+    const base = await fakeOllama((_path, _body, res) => {
+      res.write("x".repeat(MAX_PULL_LINE_BYTES + 1024));
+      res.end();
+    });
+    const seen: Partial<LocalModelPullState>[] = [];
+    await runPull(base, "m:1b", (patch) => seen.push(patch));
+    expect(seen.at(-1)).toMatchObject({
+      status: "failed",
+      message: "Ollama pull stream sent an oversized line.",
+    });
+  });
+
+  effectIt.effect(
+    "prevents cancelPull + immediate re-pull race from clobbering the new active pull to failed",
+    () =>
+      Effect.gen(function* () {
+        const tag = LOCAL_MODEL_CATALOG[0]!.tag;
+        const pullResolvers: Array<() => void> = [];
+        let callCount = 0;
+
+        const fakeRunPull: typeof runPull = (_base, _tag, setPull, _stallMs, signal) =>
+          new Promise<void>((resolve) => {
+            const myCall = ++callCount;
+            if (myCall === 1) {
+              // Simulate slow async abort cleanup on call #1 that fires AFTER call #2 starts.
+              signal?.addEventListener("abort", () => {
+                pullResolvers.push(() => {
+                  setPull({ status: "failed", message: "Download cancelled." });
+                  resolve();
+                });
+              });
+            } else {
+              setPull({
+                status: "pulling",
+                completedBytes: 50,
+                totalBytes: 100,
+                message: "downloading",
+              });
+              pullResolvers.push(() => {
+                setPull({
+                  status: "done",
+                  completedBytes: 100,
+                  totalBytes: 100,
+                  message: "success",
+                });
+                resolve();
+              });
+            }
+          });
+
+        const spawnerLayer = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, {
+          string: () => Effect.succeed(""),
+        } as unknown as ChildProcessSpawner.ChildProcessSpawner["Service"]);
+
+        yield* Effect.gen(function* () {
+          const svc = yield* LocalModels.makeWith({ runPullImpl: fakeRunPull });
+          // Start pull #1, cancel it, then immediately re-pull the same tag.
+          const first = yield* svc.pull(tag);
+          expect(first.status).toBe("pulling");
+
+          const cancelled = yield* svc.cancelPull!(tag);
+          expect(cancelled).toBe(true);
+
+          const second = yield* svc.pull(tag);
+          expect(second.status).toBe("pulling");
+
+          // Now fire pull #1's delayed abort callback — it MUST NOT clobber pull #2!
+          pullResolvers[0]!();
+          yield* Effect.promise(() => Promise.resolve());
+
+          const midStatus = yield* svc.pullStatus;
+          expect(midStatus.pulls.find((p) => p.tag === tag)?.status).toBe("pulling");
+          expect(midStatus.pulls.find((p) => p.tag === tag)?.completedBytes).toBe(50);
+
+          // Complete pull #2 cleanly.
+          pullResolvers[1]!();
+          yield* Effect.promise(() => Promise.resolve());
+
+          const finalStatus = yield* svc.pullStatus;
+          expect(finalStatus.pulls.find((p) => p.tag === tag)?.status).toBe("done");
+        }).pipe(Effect.provide(spawnerLayer));
+      }),
+  );
 });

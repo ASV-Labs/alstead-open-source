@@ -310,5 +310,50 @@ describe("ElectronProtocol", () => {
     assert.deepEqual(directives["media-src"], ["'self'", "haven:", "blob:", "http:", "https:"]);
     assert.deepEqual(directives["frame-src"], ["'self'", "blob:", "http:", "https:"]);
     assert.deepEqual(directives["font-src"], ["'self'", "haven:", "data:"]);
+    assert.deepEqual(directives["object-src"], ["'none'"]);
+    assert.deepEqual(directives["base-uri"], ["'self'"]);
   });
+
+  it.effect(
+    "eliminates script-src 'unsafe-inline' in production assetDirectory CSP and pins inline boot script via SHA-256 (BLOCKER-5)",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const directory = yield* fileSystem.makeTempDirectoryScoped();
+        const bootScript = "window.__bootTheme = 'dark';";
+        yield* fileSystem.writeFileString(
+          `${directory}/index.html`,
+          `<!doctype html><html><head><script>${bootScript}</script><script type="module" src="/app.js"></script></head><body></body></html>`,
+        );
+
+        let handler: ((request: Request) => Promise<Response>) | undefined;
+        handleMock.mockImplementation((_scheme, nextHandler) => {
+          handler = nextHandler;
+        });
+
+        const protocol = yield* ElectronProtocol.ElectronProtocol;
+        yield* protocol.registerDesktopProtocol({
+          scheme: "haven",
+          assetDirectory: directory,
+        });
+
+        const response = yield* Effect.promise(() => handler!(new Request("haven://app/")));
+        const csp = response.headers.get("content-security-policy") ?? "";
+        const directives = Object.fromEntries(
+          csp.split("; ").map((directive) => {
+            const [name, ...sources] = directive.split(" ");
+            return [name, sources];
+          }),
+        );
+        const expectedHashes = ElectronProtocol.extractInlineScriptSha256Hashes(
+          `<script>${bootScript}</script>`,
+        );
+        assert.equal(expectedHashes.length, 1);
+        assert.notInclude(directives["script-src"] ?? [], "'unsafe-inline'");
+        assert.include(directives["script-src"] ?? [], "'self'");
+        assert.include(directives["script-src"] ?? [], expectedHashes[0]!);
+        assert.deepEqual(directives["object-src"], ["'none'"]);
+        assert.deepEqual(directives["base-uri"], ["'self'"]);
+      }).pipe(Effect.provide(Layer.merge(layerProtocol, NodeServices.layer)), Effect.scoped),
+  );
 });

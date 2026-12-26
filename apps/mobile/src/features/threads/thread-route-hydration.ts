@@ -1,6 +1,6 @@
-import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
-import type { EnvironmentShellStatus } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentThreadStatus } from "@t3tools/client-runtime/state/threads";
+import type { EnvironmentConnectionPhase } from "@alstead/client-runtime/connection";
+import type { EnvironmentShellStatus } from "@alstead/client-runtime/state/shell";
+import type { EnvironmentThreadStatus } from "@alstead/client-runtime/state/threads";
 
 /**
  * Reports whether the route-local projections can still yield the requested

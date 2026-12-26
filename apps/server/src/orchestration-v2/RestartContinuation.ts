@@ -1,5 +1,5 @@
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { runRanAfter } from "@alstead/shared/orchestrationV2ThreadError";
+import { resolveProjectSettings } from "@alstead/shared/projectSettings";
 import {
   CommandId,
   latestProviderTurnForAttempt,
@@ -7,7 +7,7 @@ import {
   type OrchestrationV2Run,
   type RunId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type { ProjectionRuntimeRecoveryState } from "./ProjectionStore.ts";
@@ -81,6 +81,40 @@ function restartContinuationBlocked(
   );
 }
 
+function isAutonomousPreparingOrStartingRun(
+  projection: Pick<ProjectionRuntimeRecoveryState, "thread"> & {
+    readonly messages?: ProjectionRuntimeRecoveryState["messages"];
+  },
+  run: OrchestrationV2Run,
+): boolean {
+  if (run.status !== "preparing" && run.status !== "starting") return false;
+  const message =
+    run.userMessageId !== null && projection.messages !== undefined
+      ? projection.messages.find((candidate) => candidate.id === run.userMessageId)
+      : undefined;
+  if (message !== undefined) {
+    if (
+      message.scheduledTaskId != null ||
+      message.createdBy === "system" ||
+      message.createdBy === "agent" ||
+      message.creationSource === "server"
+    ) {
+      return true;
+    }
+    // Explicit human message provenance (e.g. a user message inside a server-created
+    // Agent Chat thread) must NEVER be treated as autonomous.
+    return false;
+  }
+  if (
+    typeof run.userMessageId === "string" &&
+    (run.userMessageId.startsWith("agent-board-") ||
+      run.userMessageId.startsWith("scheduled-task-"))
+  ) {
+    return true;
+  }
+  return projection.thread.createdBy === "system" || projection.thread.creationSource === "server";
+}
+
 /**
  * Resume only an unfinished root turn. Leftover background work is cleaned up
  * separately and reported on the next user turn; it must not wake a settled run.
@@ -95,7 +129,7 @@ export function restartContinuationRun(
     | "providerTurns"
     | "runtimeRequests"
     | "turnItems"
-  >,
+  > & { readonly messages?: ProjectionRuntimeRecoveryState["messages"] },
   now: DateTime.Utc,
 ): OrchestrationV2Run | undefined {
   // Queued runs never started; recovery holds them behind the cut run.
@@ -109,10 +143,16 @@ export function restartContinuationRun(
   if (!run) return;
   const preparedContinuation =
     run.status === "starting" && run.restartContinuationOfRunId !== undefined;
-  if (run.status !== "running" && !preparedContinuation) return;
+  const autonomousPreStart = isAutonomousPreparingOrStartingRun(projection, run);
+  if (run.status !== "running" && !preparedContinuation && !autonomousPreStart) return;
   if (restartContinuationBlocked(projection, run, now)) return;
-  const liveTurnRequired = !preparedContinuation;
   if (projection.thread.providerInstanceId !== run.providerInstanceId) return;
+  // Autonomous board/scheduled runs interrupted during preparing/starting before
+  // a provider turn materialized can safely re-dispatch on restart without a live turn.
+  if (autonomousPreStart && run.providerThreadId === null) {
+    return run;
+  }
+  const liveTurnRequired = !preparedContinuation && !autonomousPreStart;
   const providerThread = projection.providerThreads.find(
     (thread) => thread.id === run.providerThreadId,
   );
@@ -173,13 +213,45 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       return;
     if (projection.messages.some((message) => message.id === messageId)) return;
     const source = projection.runs.find((run) => run.id === input.sourceRunId);
+    if (!source) return;
+    const now = yield* DateTime.now;
+    // Autonomous board/scheduled queued runs kept unheld across restart resume
+    // directly via `queue.resume` instead of being dropped or held indefinitely.
+    if (source.status === "queued" && source.queueHeld !== true) {
+      if (restartContinuationBlocked(projection, source, now)) return;
+      if (
+        projection.runs.some(
+          (run) => run.id !== source.id && run.status !== "queued" && runRanAfter(run, source),
+        )
+      ) {
+        return;
+      }
+      if (projection.thread.providerInstanceId !== source.providerInstanceId) return;
+      yield* threads
+        .dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make(`command:restart-queue-resume:${input.sourceRunId}`),
+          threadId: input.threadId,
+        })
+        .pipe(
+          Effect.catchTags({
+            ThreadManagementProviderInstanceDisabledError: (error) =>
+              Effect.logInfo("orchestration-v2.restart-continuation.instance-disabled", {
+                threadId: input.threadId,
+                sourceRunId: input.sourceRunId,
+                projectId: error.projectId,
+                instanceId: error.instanceId,
+              }),
+          }),
+        );
+      return;
+    }
     // Pending effects from older versions may target settled background work,
     // including waiting runs that reconciliation subsequently cancelled.
     if (
-      !source ||
       source.status !== "cancelled" ||
       isRestartNoteSource(source, projection.providerTurns) ||
-      restartContinuationBlocked(projection, source, yield* DateTime.now)
+      restartContinuationBlocked(projection, source, now)
     )
       return;
     // A user submission after reconciliation takes precedence over an automatic
@@ -205,6 +277,25 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         threadId: input.threadId,
         sourceRunId: input.sourceRunId,
       });
+      // Do not strand unheld autonomous queued work behind an exhausted continuation chain.
+      const hasUnheldQueued = projection.runs.some(
+        (candidate) => candidate.status === "queued" && candidate.queueHeld !== true,
+      );
+      if (hasUnheldQueued) {
+        yield* threads
+          .dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make(
+              `command:restart-queue-resume-after-cap:${input.sourceRunId}`,
+            ),
+            threadId: input.threadId,
+          })
+          .pipe(
+            Effect.catchTags({
+              ThreadManagementProviderInstanceDisabledError: () => Effect.void,
+            }),
+          );
+      }
       return;
     }
     const sourceRecords = yield* threads.getThreadRecords(
@@ -235,12 +326,19 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     );
     const noteText =
       note.work.length === 0 ? undefined : restartCancelledBackgroundWorkNote(note.work);
+    const sourceHadNoProviderTurn =
+      source.providerThreadId === null &&
+      !projection.providerTurns.some((turn) => turn.runAttemptId === source.activeAttemptId);
+    const basePrompt =
+      sourceHadNoProviderTurn && sourceMessage !== undefined && sourceMessage.text.trim().length > 0
+        ? sourceMessage.text
+        : CONTINUE_PROMPT;
     const text =
       noteText === undefined
-        ? CONTINUE_PROMPT
+        ? basePrompt
         : note.settled
           ? noteText
-          : `${noteText}\n\n${CONTINUE_PROMPT}`;
+          : `${noteText}\n\n${basePrompt}`;
     yield* threads
       .dispatch({
         type: "message.dispatch",
@@ -262,6 +360,12 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         dispatchMode: { type: "start_immediately" },
         createdBy: "agent",
         creationSource: "server",
+        ...(sourceMessage?.scheduledTaskId === undefined
+          ? {}
+          : { scheduledTaskId: sourceMessage.scheduledTaskId }),
+        ...(sourceMessage?.senderThreadId === undefined
+          ? {}
+          : { senderThreadId: sourceMessage.senderThreadId }),
         restartContinuationOfRunId: input.sourceRunId,
       })
       .pipe(

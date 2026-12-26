@@ -341,6 +341,39 @@ describe("decodeThreadsJson", () => {
 
     expect(comments).toEqual([]);
   });
+
+  it("skips null or malformed comments without dropping valid comments in the same thread", () => {
+    const comments = expectSuccess(
+      decodeThreadsJson(
+        asJson({
+          value: [
+            {
+              id: 1,
+              threadContext: { filePath: "/a.ts" },
+              comments: [
+                null,
+                { id: "not-an-int", content: "bad", publishedDate: "2026-01-01T00:00:00Z" },
+                { id: 2, content: "valid comment", publishedDate: "2026-01-01T00:00:00Z" },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+
+    expect(comments).toEqual([
+      {
+        id: "1:2",
+        kind: "review-comment",
+        author: null,
+        body: "valid comment",
+        createdAt: "2026-01-01T00:00:00Z",
+        url: null,
+        path: "/a.ts",
+        reviewState: null,
+      },
+    ]);
+  });
 });
 
 describe("decodeIterationsJson", () => {
@@ -648,5 +681,25 @@ describe("what az devops invoke answers with", () => {
         ),
       ),
     ).toEqual({ contents: "# T3Demo\n", isBinary: false });
+  });
+
+  it("skips null or malformed reviewer entries without dropping the pull request", () => {
+    const batch = expectSuccess(
+      decodePullRequestListJson(
+        asJson([
+          {
+            pullRequestId: 5,
+            title: "Resilient PR",
+            sourceRefName: "refs/heads/feature",
+            targetRefName: "refs/heads/main",
+            creationDate: "2026-07-02T00:00:00Z",
+            _links: { web: { href: "https://dev.azure.com/org/proj/_git/repo/pullrequest/5" } },
+            reviewers: [null, { displayName: "Alice", uniqueName: "alice@acme.dev" }],
+          },
+        ]),
+      ),
+    );
+    expect(batch.items).toHaveLength(1);
+    expect(batch.items[0]?.reviewRequestLogins).toEqual(["alice@acme.dev"]);
   });
 });

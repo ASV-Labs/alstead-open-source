@@ -1,4 +1,4 @@
-import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
+import type { RelayAgentActivityAggregateState } from "@alstead/contracts/relay";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -80,11 +80,194 @@ const decodeApnsErrorResponseJson = Schema.decodeUnknownOption(
     }),
   ),
 );
+const APNS_MAX_PAYLOAD_BYTES = 4_096;
+const utf8Encoder = new TextEncoder();
+
+function jsonByteLength(value: unknown): number {
+  return utf8Encoder.encode(JSON.stringify(value)).length;
+}
+
+function truncateCodePoints(value: string, ratio: number): string {
+  const chars = Array.from(value);
+  if (chars.length <= 5) return value;
+  const keep = Math.max(4, Math.floor(chars.length * ratio));
+  return `${chars.slice(0, keep).join("").trimEnd()}…`;
+}
+
+function shrinkCodePoints(value: string, ratio = 0.5): string {
+  const chars = Array.from(value);
+  if (chars.length === 0) return "";
+  if (chars.length === 1) return "";
+  return chars.slice(0, Math.max(0, Math.floor(chars.length * ratio))).join("");
+}
+
 function contentState(state: RelayAgentActivityAggregateState) {
   return {
     name: LIVE_ACTIVITY_NAME,
     props: JSON.stringify(state),
   };
+}
+
+function buildLiveActivityPayload(
+  input: MakeLiveActivityRequestInput,
+  state: RelayAgentActivityAggregateState | null,
+  alert: ApnsLiveActivityAlert | null = input.alert ?? null,
+) {
+  const timestamp = input.nowEpochSeconds;
+  if (input.event === "end") {
+    return {
+      aps: {
+        timestamp,
+        event: "end",
+        ...(state ? { "content-state": contentState(state) } : {}),
+        ...(alert ? liveActivityAlertPayload(alert) : {}),
+        "dismissal-date":
+          timestamp + (state ? DISMISS_AFTER_SECONDS : CONTENTLESS_DISMISS_AFTER_SECONDS),
+      },
+    };
+  }
+  const activeState = state!;
+  return {
+    aps: {
+      timestamp,
+      event: input.event,
+      ...(input.event === "start"
+        ? {
+            "attributes-type": "LiveActivityAttributes",
+            attributes: {},
+            "input-push-token": 1,
+            alert: {
+              title: activeState.title,
+              body: activeState.subtitle,
+            },
+          }
+        : {}),
+      ...(input.event === "update" && alert ? liveActivityAlertPayload(alert) : {}),
+      "content-state": contentState(activeState),
+      "stale-date": timestamp + STALE_AFTER_SECONDS,
+    },
+  };
+}
+
+/**
+ * Bound the serialized APNs Live Activity JSON payload to APNs' 4,096 UTF-8 byte limit.
+ * Shrinks human-readable text first, then shortens deepLinks, then drops trailing
+ * lower-priority activity rows, and finally shrinks static header fields so the
+ * payload is always accepted by APNs.
+ */
+export function fitApnsLiveActivityState(
+  state: RelayAgentActivityAggregateState,
+  buildPayload: (candidate: RelayAgentActivityAggregateState) => unknown,
+): RelayAgentActivityAggregateState {
+  if (jsonByteLength(buildPayload(state)) <= APNS_MAX_PAYLOAD_BYTES) {
+    return state;
+  }
+  const activities = state.activities.map((activity) => ({ ...activity }));
+  let currentTitle = state.title;
+  let currentSubtitle = state.subtitle;
+  let currentUpdatedAt = state.updatedAt;
+  const snapshot = (): RelayAgentActivityAggregateState => ({
+    ...state,
+    title: currentTitle,
+    subtitle: currentSubtitle,
+    updatedAt: currentUpdatedAt,
+    activities,
+  });
+
+  // Phase 1: shrink human-readable text fields across rows and header.
+  for (
+    let pass = 0;
+    pass < 32 && jsonByteLength(buildPayload(snapshot())) > APNS_MAX_PAYLOAD_BYTES;
+    pass += 1
+  ) {
+    let changed = false;
+    for (const activity of activities) {
+      for (const field of ["threadTitle", "projectTitle", "modelTitle", "status"] as const) {
+        if (Array.from(activity[field]).length > 8) {
+          const shortened = truncateCodePoints(activity[field], 0.75);
+          if (shortened !== activity[field]) {
+            activity[field] = shortened;
+            changed = true;
+          }
+        }
+      }
+    }
+    if (Array.from(currentSubtitle).length > 8) {
+      const shortened = truncateCodePoints(currentSubtitle, 0.75);
+      if (shortened !== currentSubtitle) {
+        currentSubtitle = shortened;
+        changed = true;
+      }
+    }
+    if (Array.from(currentTitle).length > 8) {
+      const shortened = truncateCodePoints(currentTitle, 0.75);
+      if (shortened !== currentTitle) {
+        currentTitle = shortened;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  // Phase 2: shorten deepLinks back to "/" if still over limit.
+  if (jsonByteLength(buildPayload(snapshot())) > APNS_MAX_PAYLOAD_BYTES) {
+    for (const activity of activities) {
+      if (activity.deepLink !== "/") {
+        activity.deepLink = "/";
+      }
+    }
+  }
+
+  // Phase 3: drop trailing lower-priority activity rows until it fits.
+  while (
+    activities.length > 0 &&
+    jsonByteLength(buildPayload(snapshot())) > APNS_MAX_PAYLOAD_BYTES
+  ) {
+    activities.pop();
+  }
+
+  // Phase 4: shrink static header fields (including updatedAt and short escaped
+  // title/subtitle strings) if the payload still exceeds the APNs hard limit.
+  while (jsonByteLength(buildPayload(snapshot())) > APNS_MAX_PAYLOAD_BYTES) {
+    const subtitleBytes = jsonByteLength(currentSubtitle);
+    const titleBytes = jsonByteLength(currentTitle);
+    const updatedAtBytes = jsonByteLength(currentUpdatedAt);
+    if (
+      updatedAtBytes >= subtitleBytes &&
+      updatedAtBytes >= titleBytes &&
+      currentUpdatedAt.length > 0
+    ) {
+      currentUpdatedAt = shrinkCodePoints(currentUpdatedAt);
+    } else if (subtitleBytes >= titleBytes && currentSubtitle.length > 0) {
+      currentSubtitle = shrinkCodePoints(currentSubtitle);
+    } else if (currentTitle.length > 0) {
+      currentTitle = shrinkCodePoints(currentTitle);
+    } else {
+      break;
+    }
+  }
+
+  return snapshot();
+}
+
+const APNS_LIVE_ACTIVITY_ALERT_SOFT_BYTES = 512;
+
+function shrinkLiveActivityAlert(
+  alert: ApnsLiveActivityAlert,
+  exceedsLimit: (candidate: ApnsLiveActivityAlert) => boolean,
+): ApnsLiveActivityAlert {
+  let title = alert.title;
+  let body = alert.body;
+  while (exceedsLimit({ title, body })) {
+    if (jsonByteLength(body) >= jsonByteLength(title) && body.length > 0) {
+      body = shrinkCodePoints(body, 0.75);
+    } else if (title.length > 0) {
+      title = shrinkCodePoints(title, 0.75);
+    } else {
+      break;
+    }
+  }
+  return { title, body };
 }
 
 interface LiveActivityRequestBase {
@@ -118,53 +301,74 @@ function liveActivityAlertPayload(alert: ApnsLiveActivityAlert) {
   };
 }
 
+function fitAlertAndState(
+  input: MakeLiveActivityRequestInput,
+  state: RelayAgentActivityAggregateState | null,
+): {
+  readonly fittedState: RelayAgentActivityAggregateState | null;
+  readonly fittedAlert: ApnsLiveActivityAlert | null;
+} {
+  let currentAlert = input.alert ?? null;
+  if (
+    currentAlert &&
+    jsonByteLength(buildLiveActivityPayload(input, state, currentAlert)) > APNS_MAX_PAYLOAD_BYTES &&
+    jsonByteLength(liveActivityAlertPayload(currentAlert)) > APNS_LIVE_ACTIVITY_ALERT_SOFT_BYTES
+  ) {
+    currentAlert = shrinkLiveActivityAlert(
+      currentAlert,
+      (candidate) =>
+        jsonByteLength(liveActivityAlertPayload(candidate)) > APNS_LIVE_ACTIVITY_ALERT_SOFT_BYTES &&
+        jsonByteLength(buildLiveActivityPayload(input, state, candidate)) > APNS_MAX_PAYLOAD_BYTES,
+    );
+  }
+
+  const fittedState = state
+    ? fitApnsLiveActivityState(state, (candidate) =>
+        buildLiveActivityPayload(input, candidate, currentAlert),
+      )
+    : null;
+
+  if (
+    currentAlert &&
+    jsonByteLength(buildLiveActivityPayload(input, fittedState, currentAlert)) >
+      APNS_MAX_PAYLOAD_BYTES
+  ) {
+    currentAlert = shrinkLiveActivityAlert(
+      currentAlert,
+      (candidate) =>
+        jsonByteLength(buildLiveActivityPayload(input, fittedState, candidate)) >
+        APNS_MAX_PAYLOAD_BYTES,
+    );
+    if (
+      jsonByteLength(buildLiveActivityPayload(input, fittedState, currentAlert)) >
+      APNS_MAX_PAYLOAD_BYTES
+    ) {
+      currentAlert = null;
+    }
+  }
+
+  return { fittedState, fittedAlert: currentAlert };
+}
+
 function makeLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLiveActivityRequest {
-  const timestamp = input.nowEpochSeconds;
   if (input.event === "end") {
+    const { fittedState, fittedAlert } = fitAlertAndState(input, input.state);
     return {
       token: input.token,
       event: input.event,
       priority: "10",
-      payload: {
-        aps: {
-          timestamp,
-          event: "end",
-          ...(input.state ? { "content-state": contentState(input.state) } : {}),
-          ...(input.alert ? liveActivityAlertPayload(input.alert) : {}),
-          "dismissal-date":
-            timestamp + (input.state ? DISMISS_AFTER_SECONDS : CONTENTLESS_DISMISS_AFTER_SECONDS),
-        },
-      },
+      payload: buildLiveActivityPayload(input, fittedState, fittedAlert),
     };
   }
 
-  const state = input.state;
+  const { fittedState, fittedAlert } = fitAlertAndState(input, input.state);
   return {
     token: input.token,
     event: input.event,
     // Alerting updates must land immediately; routine redraws stay at the
     // budget-friendly low priority.
-    priority: input.event === "update" && !input.alert ? "5" : "10",
-    payload: {
-      aps: {
-        timestamp,
-        event: input.event,
-        ...(input.event === "start"
-          ? {
-              "attributes-type": "LiveActivityAttributes",
-              attributes: {},
-              "input-push-token": 1,
-              alert: {
-                title: state.title,
-                body: state.subtitle,
-              },
-            }
-          : {}),
-        ...(input.event === "update" && input.alert ? liveActivityAlertPayload(input.alert) : {}),
-        "content-state": contentState(state),
-        "stale-date": timestamp + STALE_AFTER_SECONDS,
-      },
-    },
+    priority: input.event === "update" && !fittedAlert ? "5" : "10",
+    payload: buildLiveActivityPayload(input, fittedState, fittedAlert),
   };
 }
 
@@ -178,24 +382,76 @@ function makePushNotificationRequest(input: {
   readonly token: string;
   readonly notification: ApnsNotificationPayload;
 }): ApnsPushNotificationRequest {
+  let notification = input.notification;
+  const build = (candidate: ApnsNotificationPayload) => ({
+    aps: {
+      alert: {
+        title: candidate.title,
+        body: candidate.body,
+      },
+      sound: "default",
+      // Notification Center stacks alerts by thread so a chatty thread does
+      // not bury the others; a grouped alert for several threads stays alone.
+      "thread-id": notificationThreadId(candidate),
+    },
+    environmentId: candidate.environmentId,
+    threadId: candidate.threadId,
+    deepLink: candidate.deepLink,
+  });
+
+  if (jsonByteLength(build(notification)) > APNS_MAX_PAYLOAD_BYTES) {
+    let body = notification.body;
+    let title = notification.title;
+    while (jsonByteLength(build({ ...notification, title, body })) > APNS_MAX_PAYLOAD_BYTES) {
+      if (Array.from(body).length > 8) {
+        body = truncateCodePoints(body, 0.75);
+      } else if (Array.from(title).length > 8) {
+        title = truncateCodePoints(title, 0.75);
+      } else {
+        break;
+      }
+    }
+    notification = { ...notification, title, body };
+    if (jsonByteLength(build(notification)) > APNS_MAX_PAYLOAD_BYTES) {
+      notification = { ...notification, deepLink: "/" };
+    }
+    // If escaped short text or oversized environmentId/threadId (also echoed in
+    // aps["thread-id"]) still exceeds the APNs hard limit, shrink those fields.
+    if (jsonByteLength(build(notification)) > APNS_MAX_PAYLOAD_BYTES) {
+      let { environmentId, threadId } = notification;
+      while (
+        jsonByteLength(build({ ...notification, title, body, environmentId, threadId })) >
+        APNS_MAX_PAYLOAD_BYTES
+      ) {
+        const bodyBytes = jsonByteLength(body);
+        const titleBytes = jsonByteLength(title);
+        const envBytes = jsonByteLength(environmentId);
+        const threadBytes = jsonByteLength(threadId);
+        if (
+          bodyBytes >= titleBytes &&
+          bodyBytes >= envBytes &&
+          bodyBytes >= threadBytes &&
+          body.length > 0
+        ) {
+          body = shrinkCodePoints(body);
+        } else if (titleBytes >= envBytes && titleBytes >= threadBytes && title.length > 0) {
+          title = shrinkCodePoints(title);
+        } else if (threadBytes >= envBytes && threadId.length > 0) {
+          threadId = shrinkCodePoints(threadId);
+        } else if (environmentId.length > 0) {
+          environmentId = shrinkCodePoints(environmentId);
+        } else {
+          break;
+        }
+      }
+      notification = { ...notification, title, body, environmentId, threadId };
+    }
+  }
+
   return {
     token: input.token,
     priority: "10",
-    payload: {
-      aps: {
-        alert: {
-          title: input.notification.title,
-          body: input.notification.body,
-        },
-        sound: "default",
-        // Notification Center stacks alerts by thread so a chatty thread does
-        // not bury the others; a grouped alert for several threads stays alone.
-        "thread-id": notificationThreadId(input.notification),
-      },
-      environmentId: input.notification.environmentId,
-      threadId: input.notification.threadId,
-      deepLink: input.notification.deepLink,
-    },
+    payload: build(notification),
   };
 }
 

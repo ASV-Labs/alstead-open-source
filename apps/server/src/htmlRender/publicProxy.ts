@@ -2,6 +2,7 @@
 import * as NodeDnsPromises from "node:dns/promises";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
+import * as NodeTimersPromises from "node:timers/promises";
 
 import * as Effect from "effect/Effect";
 
@@ -14,6 +15,7 @@ for (const [network, prefix] of [
   ["127.0.0.0", 8],
   ["169.254.0.0", 16],
   ["172.16.0.0", 12],
+  ["192.0.0.0", 24],
   ["192.168.0.0", 16],
   ["198.18.0.0", 15],
   ["224.0.0.0", 3],
@@ -21,9 +23,11 @@ for (const [network, prefix] of [
   LOCAL_ADDRESSES.addSubnet(network, prefix, "ipv4");
 }
 // Also the IPv6 ranges that carry an IPv4 address a translator may route to
-// without checking it: IPv4-compatible, local-use NAT64, and Teredo.
+// without checking it: IPv4-compatible, IPv4-translated (RFC 2765), local-use
+// NAT64, and Teredo.
 for (const [network, prefix] of [
   ["::", 96],
+  ["::ffff:0:0:0", 96],
   ["64:ff9b:1::", 48],
   ["2001::", 32],
   ["fc00::", 7],
@@ -89,6 +93,21 @@ const isLocal = (address: string, family: number): boolean => {
   return embedded !== undefined && isLocal(embedded, 4);
 };
 
+const LOOKUP_TIMEOUT_MS = 10_000;
+const CONNECT_TIMEOUT_MS = 10_000;
+
+const lookupWithTimeout = (host: string) => {
+  const ac = new AbortController();
+  return Promise.race([
+    NodeDnsPromises.lookup(host, { all: true, verbatim: true }),
+    NodeTimersPromises.setTimeout(LOOKUP_TIMEOUT_MS, [], { signal: ac.signal }),
+  ])
+    .catch(() => [])
+    .finally(() => {
+      ac.abort();
+    });
+};
+
 /**
  * The addresses to connect to for `host`, or undefined when any address it
  * resolves to is local. The caller connects only to addresses checked here,
@@ -97,7 +116,7 @@ const isLocal = (address: string, family: number): boolean => {
 const publicAddresses = async (host: string) => {
   const addresses = NodeNet.isIP(host)
     ? [{ address: host, family: NodeNet.isIP(host) }]
-    : await NodeDnsPromises.lookup(host, { all: true, verbatim: true }).catch(() => []);
+    : await lookupWithTimeout(host);
   if (addresses.length === 0) return undefined;
   const local = addresses.some(({ address, family }) => isLocal(address, family));
   return local ? undefined : addresses;
@@ -208,7 +227,9 @@ export const publicProxy = Effect.acquireRelease(
                   : callback(null, addresses[0]!.address, addresses[0]!.family),
             }),
           );
+          upstream.setTimeout(CONNECT_TIMEOUT_MS, () => upstream.destroy());
           upstream.once("connect", () => {
+            upstream.setTimeout(0);
             client.write(reply(0));
             for (const chunk of early) upstream.write(chunk);
             upstream.pipe(client);

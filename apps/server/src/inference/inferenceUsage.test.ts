@@ -1,6 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { makeUsageMeter, type InferenceApi } from "./inferenceUsage.ts";
+import {
+  clearRecentDecodeSpeeds,
+  getRecentDecodeTokensPerSecond,
+  makeUsageMeter,
+  recordRecentDecodeSpeed,
+  type InferenceApi,
+} from "./inferenceUsage.ts";
 
 const encoder = new TextEncoder();
 const sse = (events: ReadonlyArray<unknown>) =>
@@ -192,5 +198,92 @@ describe("makeUsageMeter", () => {
     });
     const body = JSON.stringify({ pad: huge + huge + huge, usage: { prompt_tokens: 1 } });
     expect(meter("chat-completions", false, body, 64 * 1024).usage.promptTokens).toBeNull();
+  });
+
+  it("captures native Ollama eval_count/eval_duration and llama.cpp timings.predicted_per_second", () => {
+    const ollamaStream = sse([
+      { choices: [{ delta: { content: "Hello" } }] },
+      {
+        choices: [{ delta: {}, finish_reason: "stop" }],
+        prompt_eval_count: 120,
+        prompt_eval_duration: 250_000_000, // 250ms
+        eval_count: 80,
+        eval_duration: 1_000_000_000, // 1.0s -> 80.0 tok/s
+      },
+      "[DONE]",
+    ]);
+    const ollamaMeter = makeUsageMeter("chat-completions", true);
+    ollamaMeter.push(encoder.encode(ollamaStream));
+    const ollamaUsage = ollamaMeter.finish();
+    expect(ollamaUsage).toEqual({
+      promptTokens: 120,
+      cachedPromptTokens: null,
+      completionTokens: 80,
+    });
+    expect(ollamaMeter.timings()).toEqual({
+      decodeTokensPerSecond: 80,
+      promptEvalMs: 250,
+      evalMs: 1000,
+      evalCount: 80,
+    });
+
+    const llamaBody = JSON.stringify({
+      usage: { prompt_tokens: 45, completion_tokens: 60 },
+      timings: {
+        prompt_ms: 112.4,
+        predicted_n: 60,
+        predicted_ms: 950.2,
+        predicted_per_second: 63.14,
+      },
+    });
+    const llamaMeter = makeUsageMeter("chat-completions", false);
+    llamaMeter.push(encoder.encode(llamaBody));
+    expect(llamaMeter.finish()).toEqual({
+      promptTokens: 45,
+      cachedPromptTokens: null,
+      completionTokens: 60,
+    });
+    expect(llamaMeter.timings()).toEqual({
+      decodeTokensPerSecond: 63.1,
+      promptEvalMs: 112.4,
+      evalMs: 950.2,
+      evalCount: 60,
+    });
+  });
+
+  it("uses max(1, completionTokens - 1) for fallback tok/s and prefers native engine tok/s", () => {
+    clearRecentDecodeSpeeds();
+    // 101 tokens over 2000ms -> (101 - 1) / 2s = 50.0 tok/s
+    expect(
+      recordRecentDecodeSpeed({
+        serverId: "ollama",
+        model: "qwen3:8b",
+        completionTokens: 101,
+        decodeMs: 2_000,
+      }),
+    ).toBe(50);
+
+    // 1 token edge case -> max(1, 0) / 0.5s = 2.0 tok/s
+    expect(
+      recordRecentDecodeSpeed({
+        serverId: "ollama",
+        model: "qwen3:8b",
+        completionTokens: 1,
+        decodeMs: 500,
+      }),
+    ).toBe(2);
+
+    // Native engine tok/s overrides fallback arithmetic even when decodeMs is null
+    expect(
+      recordRecentDecodeSpeed({
+        serverId: "ollama",
+        model: "qwen3:30b",
+        completionTokens: 50,
+        decodeMs: null,
+        nativeTokensPerSecond: 74.66,
+      }),
+    ).toBe(74.7);
+    expect(getRecentDecodeTokensPerSecond({ serverId: "ollama", model: "qwen3:30b" })).toBe(74.7);
+    clearRecentDecodeSpeeds();
   });
 });

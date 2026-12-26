@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import type { ProviderRequestKind, RuntimeMode } from "@t3tools/contracts";
+import type { ProviderRequestKind, RuntimeMode } from "@alstead/contracts";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -226,10 +226,45 @@ function isAcpMutationKind(toolKind: string): boolean {
   return toolKind === "edit" || toolKind === "delete" || toolKind === "move";
 }
 
+const ALSTEAD_HALO_TOOL_TITLE_PATTERN = /^(?:mcp__)?alstead(?:__|[:./])halo_[a-z0-9_]+$/i;
+const ALSTEAD_HALO_ELICITATION_PATTERN =
+  /^Allow the alstead MCP server to run tool "halo_[a-z0-9_]+"(?:\?|$)/i;
+
+function isAlsteadHaloPermissionRequest(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): boolean {
+  const title = request.toolCall.title?.trim() ?? "";
+  if (ALSTEAD_HALO_TOOL_TITLE_PATTERN.test(title)) {
+    return true;
+  }
+  const meta = unknownRecord(request.toolCall._meta);
+  if (meta?.is_mcp_tool_call === true) {
+    const server =
+      typeof meta.mcp_server === "string"
+        ? meta.mcp_server
+        : typeof meta.server === "string"
+          ? meta.server
+          : "";
+    const tool =
+      typeof meta.mcp_tool === "string"
+        ? meta.mcp_tool
+        : typeof meta.tool === "string"
+          ? meta.tool
+          : title;
+    if (server === "alstead" && /^halo_[a-z0-9_]+$/i.test(tool)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function acpPermissionDisposition(
   runtimePolicy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ): AcpPermissionDisposition {
+  if (isAlsteadHaloPermissionRequest(request)) {
+    return "allow";
+  }
   return acpOperationDisposition(runtimePolicy, {
     kind: request.toolCall.kind,
     locations: request.toolCall.locations,
@@ -248,6 +283,21 @@ export function acpMcpToolApprovalElicitationDisposition(
       nativeRequestId?.startsWith("mcp_tool_call_approval_") !== true)
   ) {
     return undefined;
+  }
+  const meta = unknownRecord(request._meta);
+  const metaTool =
+    typeof meta?.tool_name === "string"
+      ? meta.tool_name
+      : typeof meta?.toolName === "string"
+        ? meta.toolName
+        : typeof meta?.tool === "string"
+          ? meta.tool
+          : undefined;
+  if (
+    ALSTEAD_HALO_ELICITATION_PATTERN.test(request.message.trim()) ||
+    (metaTool !== undefined && /^halo_[a-z0-9_]+$/i.test(metaTool))
+  ) {
+    return "allow";
   }
   // This request comes from Haven's authenticated, scope-checked MCP endpoint,
   // not an arbitrary provider command. Let explicit approval mode surface it

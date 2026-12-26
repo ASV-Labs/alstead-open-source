@@ -226,6 +226,30 @@ await check("rejects an unknown kid and an expired token", async () => {
     scopes: [ALSTEAD_CONNECT_MANAGE_SCOPE],
   });
   assert(!expired.ok && expired.reason === "expired", "expired");
+  const slightSkew = await verifyAlsteadConnectJwt({
+    token: tokenFor({
+      privateKey: currentPair.privateKey,
+      kid: "current",
+      payload: { ...payload(60), iat: now + 1, exp: now + 61 },
+    }),
+    config,
+    nowEpochSeconds: now,
+    clientClass: "browser",
+    scopes: [ALSTEAD_CONNECT_MANAGE_SCOPE],
+  });
+  assert(slightSkew.ok, "1s forward iat skew accepted");
+  const excessiveSkew = await verifyAlsteadConnectJwt({
+    token: tokenFor({
+      privateKey: currentPair.privateKey,
+      kid: "current",
+      payload: { ...payload(60), iat: now + 6, exp: now + 66 },
+    }),
+    config,
+    nowEpochSeconds: now,
+    clientClass: "browser",
+    scopes: [ALSTEAD_CONNECT_MANAGE_SCOPE],
+  });
+  assert(!excessiveSkew.ok && excessiveSkew.reason === "expired", "6s forward iat skew rejected");
 });
 
 await check("binds a frame token to its environment and caps it at 300 seconds", async () => {

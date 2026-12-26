@@ -3,13 +3,13 @@ import type {
   EnvironmentId,
   InferenceDiscoveredServer,
   InferenceModelPullProgress,
-} from "@t3tools/contracts";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/contracts";
+import { squashAtomCommandFailure } from "@alstead/client-runtime/state/runtime";
 import {
   CATALOG_CONTEXT_TOKENS,
   type CatalogModel,
   suggestLocalModels,
-} from "@t3tools/client-runtime/state/local-model-catalog";
+} from "@alstead/client-runtime/state/local-model-catalog";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { DownloadIcon, ExternalLinkIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";

@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@alstead/contracts";
 
 const THREAD_RECOVERY_EVENT = "t3:thread-recovery";
 

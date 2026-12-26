@@ -8,12 +8,12 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
-import { codexAuthDeliveryUrl, readCodexAuthHandoff } from "@t3tools/shared/codexAuthHandoff";
+import { codexAuthDeliveryUrl, readCodexAuthHandoff } from "@alstead/shared/codexAuthHandoff";
 import { receiveCodexAuthCallback, CodexAuthCallbackError } from "./CodexAuthCallback.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
-import { providerAuthReturnUrl } from "@t3tools/shared/providerAuthReturnUrl";
-import { promptLinkAppPath } from "@t3tools/shared/promptLinks";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import { providerAuthReturnUrl } from "@alstead/shared/providerAuthReturnUrl";
+import { promptLinkAppPath } from "@alstead/shared/promptLinks";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -21,8 +21,8 @@ import * as DesktopUserData from "./DesktopUserData.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
 
-declare const __T3CODE_BUILD_ALSTEAD_AUTH_URL__: string | undefined;
-declare const __T3CODE_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__: string | undefined;
+declare const __ALSTEAD_BUILD_ALSTEAD_AUTH_URL__: string | undefined;
+declare const __ALSTEAD_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__: string | undefined;
 
 export class DesktopAuthBridgeInitializationError extends Schema.TaggedError<DesktopAuthBridgeInitializationError>()(
   "DesktopAuthBridgeInitializationError",
@@ -67,7 +67,7 @@ export class DesktopAuth extends Context.Service<
       | Scope.Scope
     >;
   }
->()("@t3tools/desktop/app/DesktopAuth") {}
+>()("@alstead/desktop/app/DesktopAuth") {}
 
 const ALSTEAD_AUTH_CHANNEL = "alstead-connect-auth";
 
@@ -78,12 +78,12 @@ function createDesktopAuthBridge(input: {
 }) {
   const scheme = ElectronProtocol.getDesktopScheme(input.isDevelopment);
   const config = desktopAlsteadConfig(
-    typeof __T3CODE_BUILD_ALSTEAD_AUTH_URL__ === "undefined"
+    typeof __ALSTEAD_BUILD_ALSTEAD_AUTH_URL__ === "undefined"
       ? ""
-      : __T3CODE_BUILD_ALSTEAD_AUTH_URL__,
-    typeof __T3CODE_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__ === "undefined"
+      : __ALSTEAD_BUILD_ALSTEAD_AUTH_URL__,
+    typeof __ALSTEAD_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__ === "undefined"
       ? ""
-      : __T3CODE_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__,
+      : __ALSTEAD_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__,
   );
   // Routes haven:// links (provider sign-in returns, prompt and thread links) to
   // this app where the OS asks at runtime: Windows and unpackaged builds.

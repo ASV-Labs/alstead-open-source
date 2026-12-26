@@ -1,12 +1,12 @@
-import { encodeSpeechPcmRequest } from "@t3tools/shared/speech";
+import { encodeSpeechPcmRequest } from "@alstead/shared/speech";
 import * as Effect from "effect/Effect";
-import { SPEECH_STREAM_PATH } from "@t3tools/contracts";
+import { SPEECH_STREAM_PATH } from "@alstead/contracts";
 import type {
   SpeechAcceleration,
   SpeechModelUnloadTimeout,
   SpeechTranscriptionOptions,
   SpeechPostProcessingOptions,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import type { PreparedConnection } from "../connection/model.ts";

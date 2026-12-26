@@ -2,7 +2,7 @@ import {
   DEFAULT_TASK_ROUTING_POLICY,
   InferenceServerId,
   type LocalComputeTelemetrySnapshot,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { resolveComposerEffortBridge, resolveJevStatusPillCopy } from "./localComputePresentation";

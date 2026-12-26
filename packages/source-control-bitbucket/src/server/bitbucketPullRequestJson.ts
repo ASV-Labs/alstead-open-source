@@ -14,11 +14,11 @@ import type {
   PullRequestReviewThread,
   PullRequestReviewerCandidate,
   PullRequestState,
-} from "@t3tools/contracts";
-import { TrimmedNonEmptyString } from "@t3tools/contracts";
-import { decodeJsonResult } from "@t3tools/shared/schemaJson";
+} from "@alstead/contracts";
+import { TrimmedNonEmptyString } from "@alstead/contracts";
+import { decodeJsonResult } from "@alstead/shared/schemaJson";
 
-import { dedupeChecks } from "@t3tools/source-control-core/server/pullRequestChecks";
+import { dedupeChecks } from "@alstead/source-control-core/server/pullRequestChecks";
 
 /**
  * Bitbucket's enums are decoded as plain strings and normalized here, in the same tolerant
@@ -428,14 +428,25 @@ export function buildReviewThreads(
 ): ReadonlyArray<PullRequestReviewThread> {
   const byId = new Map(comments.map((comment) => [comment.id, comment]));
   const rootOf = (comment: Schema.Schema.Type<typeof RawCommentSchema>) => {
-    // Bounded by the number of comments read, so a parent cycle cannot spin here.
+    // Track visited nodes so a parent cycle resolves deterministically to the lowest id.
+    const visited = new Set<number>([comment.id]);
     let current = comment;
-    for (let step = 0; step < byId.size; step += 1) {
+    while (true) {
       const parent = current.parent === null ? undefined : byId.get(current.parent?.id ?? -1);
       if (parent === undefined) return current;
+      if (visited.has(parent.id)) {
+        let cycleRoot = parent;
+        let cursor = parent;
+        while (true) {
+          if (cursor.id < cycleRoot.id) cycleRoot = cursor;
+          const next = cursor.parent === null ? undefined : byId.get(cursor.parent?.id ?? -1);
+          if (next === undefined || next.id === parent.id) return cycleRoot;
+          cursor = next;
+        }
+      }
+      visited.add(parent.id);
       current = parent;
     }
-    return current;
   };
 
   const threads = new Map<number, PullRequestReviewThread>();
@@ -605,8 +616,8 @@ export function decodeDiffstatJson(
   for (const entry of decoded.success.values) {
     const decodedStat = decodeDiffstatEntry(entry);
     if (Exit.isFailure(decodedStat)) continue;
-    additions += decodedStat.value.lines_added ?? 0;
-    deletions += decodedStat.value.lines_removed ?? 0;
+    additions += Math.max(0, decodedStat.value.lines_added ?? 0);
+    deletions += Math.max(0, decodedStat.value.lines_removed ?? 0);
     changedFiles += 1;
   }
   return Result.succeed({

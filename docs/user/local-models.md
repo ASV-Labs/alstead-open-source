@@ -29,6 +29,10 @@ On Apple Silicon, macOS keeps part of unified memory for itself, so Workshop bud
 
 The scan runs on the computer Workshop's server runs on. When you control a remote computer from your phone or another browser, the ratings are for that remote computer.
 
+### `$0` Local Model Benchmark & JEV Lane Auto-Tuner
+
+Click **Run `$0` Local Benchmark** on **Settings → Local models** to sequentially benchmark each ready loopback model (`127.0.0.1` / `localhost` / `[::1]` only, zero cloud traffic, automatic `keep_alive: 0` unload after every model) for real streaming TTFT and decode speed (`tok/s`), then click **Apply Optimal JEV Lanes** to assign **Quick**, **Code**, **Deep**, and **Vision** lanes in `task-routing-policy.json`. Linked local instances fail closed when an offline/dead local server is unreachable (never falling back silently to a cloud API) and compact prompts to stay within 32K local model context windows.
+
 ## Use a local model
 
 **Use a local model**, under the model servers in **Settings → Local models**, sets everything up in one step. The command

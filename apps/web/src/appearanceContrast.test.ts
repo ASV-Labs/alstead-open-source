@@ -50,4 +50,26 @@ describe("applyAppearanceContrast", () => {
     expect(setProperty).toHaveBeenCalledWith("--appearance-contrast-boost", "0%");
     expect(setProperty).toHaveBeenCalledWith("--appearance-contrast-border-boost", "0%");
   });
+
+  it("sanitizes non-finite values to the default and clamps out-of-range values", () => {
+    for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const { root, setProperty } = makeRoot();
+      applyAppearanceContrast(root, invalid as never);
+      expect(setProperty).toHaveBeenCalledWith("--appearance-contrast-base", "100%");
+      expect(setProperty).toHaveBeenCalledWith("--appearance-contrast-boost", "0%");
+      expect(setProperty).toHaveBeenCalledWith("--appearance-contrast-border-boost", "0%");
+    }
+
+    const low = makeRoot();
+    applyAppearanceContrast(low.root, -50 as never);
+    expect(low.setProperty).toHaveBeenCalledWith("--appearance-contrast-base", "50%");
+    expect(low.setProperty).toHaveBeenCalledWith("--appearance-contrast-boost", "0%");
+    expect(low.setProperty).toHaveBeenCalledWith("--appearance-contrast-border-boost", "0%");
+
+    const high = makeRoot();
+    applyAppearanceContrast(high.root, 10000 as never);
+    expect(high.setProperty).toHaveBeenCalledWith("--appearance-contrast-base", "100%");
+    expect(high.setProperty).toHaveBeenCalledWith("--appearance-contrast-boost", "100%");
+    expect(high.setProperty).toHaveBeenCalledWith("--appearance-contrast-border-boost", "25%");
+  });
 });

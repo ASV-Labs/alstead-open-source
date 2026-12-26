@@ -5,8 +5,8 @@ import {
   type SpeechAcceleration,
   type SpeechModelUnloadTimeout,
   type SpeechTranscriptionOptions,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -153,7 +153,7 @@ export class SpeechService extends Context.Service<
       timeout: SpeechModelUnloadTimeout,
     ) => Effect.Effect<EnvironmentSpeechStatus, SpeechError>;
   }
->()("t3/speech/SpeechService") {}
+>()("@alstead/server/speech/SpeechService") {}
 
 const UNLOAD_MILLISECONDS: Record<Exclude<SpeechModelUnloadTimeout, "never">, number> = {
   immediately: 0,
@@ -228,7 +228,10 @@ const make = Effect.gen(function* () {
     await target.dispose();
   };
   // Stops the isolated process without waiting for native work to settle.
+  const droppedModels = new WeakSet<LoadedModel>();
   const dropModel = (target: LoadedModel) => {
+    if (droppedModels.has(target)) return;
+    droppedModels.add(target);
     forgetModel(target);
     void Promise.resolve()
       .then(() => target.dispose())
@@ -589,16 +592,26 @@ const make = Effect.gen(function* () {
               definition.supportsTranslation &&
               language !== "en";
             const modelPath = yield* installedModelPath(definition);
-            const loaded = yield* Effect.tryPromise({
-              try: (signal) =>
-                loadModel(
-                  modelPath,
-                  definition,
-                  AbortSignal.any([signal, lifetime.signal]),
-                  settings.speechAcceleration,
-                ),
-              catch: (cause) => speechError("model preparation", cause),
-            });
+            const loadWithTimeout = (acceleration: SpeechAcceleration) =>
+              Effect.tryPromise({
+                try: (signal) =>
+                  loadModel(
+                    modelPath,
+                    definition,
+                    AbortSignal.any([signal, lifetime.signal]),
+                    acceleration,
+                  ),
+                catch: (cause) => speechError("model preparation", cause),
+              }).pipe(
+                Effect.timeout("2 minutes"),
+                Effect.catchTags({
+                  TimeoutError: (cause) =>
+                    Effect.fail(
+                      new SpeechOperationError({ operation: "model preparation", cause }),
+                    ),
+                }),
+              );
+            const loaded = yield* loadWithTimeout(settings.speechAcceleration);
             const vadPath = yield* silenceModelPath(loaded, options);
             const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
             const customWords = dictionary.map(({ term }) => term);
@@ -629,21 +642,27 @@ const make = Effect.gen(function* () {
                   dropModel(inference);
                   return speechError("inference", cause);
                 },
-              });
+              }).pipe(
+                Effect.timeout("5 minutes"),
+                Effect.catchTags({
+                  TimeoutError: (cause) => {
+                    dropModel(inference);
+                    return Effect.fail(new SpeechOperationError({ operation: "inference", cause }));
+                  },
+                }),
+              );
             let inference = loaded;
+            const isTimeoutError = (error: SpeechError) =>
+              error._tag === "SpeechOperationError" &&
+              typeof error.cause === "object" &&
+              error.cause !== null &&
+              "_tag" in error.cause &&
+              error.cause._tag === "TimeoutError";
             const result = yield* transcribeWith(loaded).pipe(
               Effect.catch((error) => {
-                if (!canRetryOnCpu(settings.speechAcceleration, loaded)) return Effect.fail(error);
-                return Effect.tryPromise({
-                  try: (signal) =>
-                    loadModel(
-                      modelPath,
-                      definition,
-                      AbortSignal.any([signal, lifetime.signal]),
-                      "cpu",
-                    ),
-                  catch: (cause) => speechError("model preparation", cause),
-                }).pipe(
+                if (isTimeoutError(error) || !canRetryOnCpu(settings.speechAcceleration, loaded))
+                  return Effect.fail(error);
+                return loadWithTimeout("cpu").pipe(
                   Effect.flatMap((cpu) => {
                     autoCpuModel = definition.id;
                     inference = cpu;
@@ -731,8 +750,18 @@ const make = Effect.gen(function* () {
     const customWords = dictionary.map(({ term }) => term);
     let correct = makeSpeechTextCorrector(customWords, dictionary);
     const modelPath = yield* installedModelPath(definition);
-    let streamModel = yield* attempt(operation, () =>
-      loadModel(modelPath, definition, signal, settings.speechAcceleration),
+    let streamModel = yield* attempt(operation, (attemptSignal) =>
+      loadModel(
+        modelPath,
+        definition,
+        AbortSignal.any([attemptSignal, signal]),
+        settings.speechAcceleration,
+      ),
+    ).pipe(
+      Effect.timeout("2 minutes"),
+      Effect.catchTags({
+        TimeoutError: (cause) => Effect.fail(new SpeechOperationError({ operation, cause })),
+      }),
     );
     loaded = streamModel;
     const vadPath = yield* silenceModelPath(streamModel, options);
@@ -789,7 +818,12 @@ const make = Effect.gen(function* () {
       } catch (cause) {
         await recoverOnCpu(cause);
       }
-    });
+    }).pipe(
+      Effect.timeout("30 seconds"),
+      Effect.catchTags({
+        TimeoutError: (cause) => Effect.fail(new SpeechOperationError({ operation, cause })),
+      }),
+    );
     let byteLength = 0;
     let busy = false;
     // Client revisions stay monotonic across a native restart, whose own counter resets.

@@ -4,7 +4,7 @@
 // cannot express: it kills the child when the scope closes.
 import * as NodeChildProcess from "node:child_process";
 
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -135,7 +135,7 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
     );
     if (!(yield* HostProcess.IsExecutable)) {
       yield* Console.log(
-        "  This t3 runs from a Node script, so it was installed by npm or built from source. Remove it the same way (`npm uninstall -g t3`, or delete the checkout).",
+        "  This Alstead Workshop CLI runs from a Node script, so it was installed by a package manager or built from source. Remove it the same way (uninstall the package, or delete the checkout).",
       );
     }
     return;

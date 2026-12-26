@@ -2,11 +2,12 @@ import * as Haptics from "expo-haptics";
 import {
   QUICK_RUN_RECIPES,
   evaluateQuickRunSelection,
+  type LocalQuickRunInferenceServerRef,
   type LocalQuickRunProviderCandidate,
   type LocalQuickRunTarget,
   type QuickRunRecipe,
   type QuickRunRecipeId,
-} from "@t3tools/client-runtime/task-routing";
+} from "@alstead/client-runtime/task-routing";
 import { useState } from "react";
 import { Pressable, View, useWindowDimensions } from "react-native";
 
@@ -26,6 +27,8 @@ export interface QuickRunsDeckProps {
   readonly visible?: boolean;
   readonly disabled?: boolean;
   readonly providerCandidates: ReadonlyArray<LocalQuickRunProviderCandidate>;
+  readonly inferenceServersById?: Readonly<Record<string, LocalQuickRunInferenceServerRef>>;
+  readonly selectableTargets?: ReadonlyArray<LocalQuickRunTarget>;
   readonly hasTelemetryLocalModel?: boolean;
   readonly onApplyQuickRun: (input: {
     readonly recipe: QuickRunRecipe;
@@ -59,6 +62,10 @@ export function QuickRunsDeck(props: QuickRunsDeckProps) {
       recipe,
       props.providerCandidates,
       props.hasTelemetryLocalModel,
+      {
+        inferenceServersById: props.inferenceServersById,
+        selectableTargets: props.selectableTargets,
+      },
     );
     if (evaluated.kind === "blocked-no-local") {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);

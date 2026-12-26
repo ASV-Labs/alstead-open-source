@@ -20,16 +20,23 @@ import type {
   ProjectReadFileResult,
   ProjectWriteFileInput,
   ProjectWriteFileResult,
-} from "@t3tools/contracts";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+} from "@alstead/contracts";
+import { expandHomePath } from "@alstead/provider-core/server/pathExpansion";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
+import {
+  hasGitMetadataInPath,
+  hasGitMetadataSegment,
+  makeSensitiveHostPathChecker,
+} from "./sensitiveHostPaths.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
@@ -140,7 +147,7 @@ export class WorkspaceFileSystem extends Context.Service<
       WorkspaceFileSystemError | WorkspacePaths.WorkspacePathOutsideRootError
     >;
   }
->()("t3/workspace/WorkspaceFileSystem") {}
+>()("@alstead/server/workspace/WorkspaceFileSystem") {}
 
 /** @public Service construction is part of the canonical Effect module API. */
 export const make = Effect.gen(function* () {
@@ -148,11 +155,28 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const { isSensitiveHostPath, tryRealPath } = makeSensitiveHostPathChecker({
+    path,
+    serverConfigOption,
+  });
 
   const metadataForPath = Effect.fnUntraced(function* (requestedPath: string) {
+    if (requestedPath.includes("\0")) return null;
     const expandedPath = expandHomePath(requestedPath, yield* HostProcess.HomeDirectory);
     if (!path.isAbsolute(expandedPath)) return null;
-    const stat = yield* fileSystem.stat(expandedPath).pipe(Effect.option);
+    if (hasGitMetadataInPath(expandedPath) || (yield* isSensitiveHostPath(expandedPath))) {
+      return null;
+    }
+    const resolvedRealPath = yield* tryRealPath(expandedPath);
+    if (
+      resolvedRealPath === null ||
+      hasGitMetadataInPath(resolvedRealPath) ||
+      (yield* isSensitiveHostPath(resolvedRealPath))
+    ) {
+      return null;
+    }
+    const stat = yield* fileSystem.stat(resolvedRealPath).pipe(Effect.option);
     if (stat._tag === "None") return null;
     if (stat.value.type === "Directory") return { kind: "directory" } as const;
     if (stat.value.type !== "File") return { kind: "other" } as const;
@@ -163,8 +187,10 @@ export const make = Effect.gen(function* () {
       mimeType = yield* Effect.tryPromise({
         try: async () => {
           const handle = await NodeFSP.open(
-            expandedPath,
-            NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK,
+            resolvedRealPath,
+            NodeFS.constants.O_RDONLY |
+              (NodeFS.constants.O_NONBLOCK ?? 0) |
+              (NodeFS.constants.O_NOFOLLOW ?? 0),
           );
           try {
             if (!(await handle.stat()).isFile()) return undefined;
@@ -202,8 +228,22 @@ export const make = Effect.gen(function* () {
   const resolveReadTarget = Effect.fn("WorkspaceFileSystem.resolveReadTarget")(function* (
     input: ProjectReadFileInput,
   ) {
+    if (input.cwd.includes("\0") || input.relativePath.includes("\0")) {
+      return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+      });
+    }
     const requestedPath = input.relativePath.trim();
     if (path.isAbsolute(requestedPath)) {
+      if (hasGitMetadataInPath(requestedPath) || (yield* isSensitiveHostPath(requestedPath))) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedWorkspaceRoot: input.cwd,
+          resolvedPath: requestedPath,
+        });
+      }
       const realTargetPath = yield* Effect.tryPromise({
         try: () => NodeFSP.realpath(requestedPath),
         catch: (cause) =>
@@ -216,6 +256,14 @@ export const make = Effect.gen(function* () {
             cause,
           }),
       });
+      if (hasGitMetadataInPath(realTargetPath) || (yield* isSensitiveHostPath(realTargetPath))) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedWorkspaceRoot: input.cwd,
+          resolvedPath: realTargetPath,
+        });
+      }
       return { relativePath: requestedPath, realTargetPath };
     }
 
@@ -223,6 +271,14 @@ export const make = Effect.gen(function* () {
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,
     });
+    if (hasGitMetadataSegment(target.relativePath.split(/[\\/]+/))) {
+      return yield* new WorkspaceFilePathEscapeError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedWorkspaceRoot: input.cwd,
+        resolvedPath: target.absolutePath,
+      });
+    }
 
     const realWorkspaceRoot = yield* Effect.tryPromise({
       try: () => NodeFSP.realpath(input.cwd),
@@ -252,7 +308,9 @@ export const make = Effect.gen(function* () {
     if (
       relativeRealPath.startsWith(`..${path.sep}`) ||
       relativeRealPath === ".." ||
-      path.isAbsolute(relativeRealPath)
+      path.isAbsolute(relativeRealPath) ||
+      hasGitMetadataSegment(relativeRealPath.split(path.sep)) ||
+      (yield* isSensitiveHostPath(realTargetPath))
     ) {
       return yield* new WorkspaceFilePathEscapeError({
         workspaceRoot: input.cwd,
@@ -277,7 +335,9 @@ export const make = Effect.gen(function* () {
         try: () =>
           NodeFSP.open(
             realTargetPath,
-            NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NONBLOCK ?? 0),
+            NodeFS.constants.O_RDONLY |
+              (NodeFS.constants.O_NONBLOCK ?? 0) |
+              (NodeFS.constants.O_NOFOLLOW ?? 0),
           ),
         catch: (cause) =>
           new WorkspaceFileSystemOperationError({
@@ -389,6 +449,18 @@ export const make = Effect.gen(function* () {
     });
 
     const segments = target.relativePath.split("/").filter((segment) => segment.length > 0);
+    if (
+      hasGitMetadataInPath(input.cwd) ||
+      hasGitMetadataInPath(realWorkspaceRoot) ||
+      hasGitMetadataSegment(segments)
+    ) {
+      return yield* new WorkspaceFilePathEscapeError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedWorkspaceRoot: realWorkspaceRoot,
+        resolvedPath: path.join(realWorkspaceRoot, ...segments),
+      });
+    }
     let currentPath = realWorkspaceRoot;
     let deepestExistingPath = realWorkspaceRoot;
 
@@ -510,6 +582,22 @@ export const make = Effect.gen(function* () {
     }
 
     const safeTargetPath = path.join(realParentDir, path.basename(canonicalTargetPath));
+    const safeRelativeSegments = path
+      .relative(realWorkspaceRoot, safeTargetPath)
+      .split(path.sep)
+      .filter((segment) => segment.length > 0);
+    if (
+      !isWithinCanonicalRoot(realWorkspaceRoot, safeTargetPath) ||
+      hasGitMetadataSegment(safeRelativeSegments) ||
+      (yield* isSensitiveHostPath(safeTargetPath))
+    ) {
+      return yield* new WorkspaceFilePathEscapeError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedWorkspaceRoot: realWorkspaceRoot,
+        resolvedPath: safeTargetPath,
+      });
+    }
     const openFlags =
       NodeFS.constants.O_WRONLY |
       NodeFS.constants.O_CREAT |

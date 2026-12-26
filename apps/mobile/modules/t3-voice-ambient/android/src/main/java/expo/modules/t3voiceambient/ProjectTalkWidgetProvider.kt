@@ -51,14 +51,18 @@ class ProjectTalkWidgetProvider : AppWidgetProvider() {
     ) {
       val views = RemoteViews(context.packageName, R.layout.widget_project_talk)
       val scheme = AmbientWidgetStore.readScheme(context)
-      val projects = AmbientWidgetStore.parseProjects(AmbientWidgetStore.readAmbientStateJson(context))
+      val projects =
+        AmbientWidgetStore.parseProjects(AmbientWidgetStore.readAmbientStateJson(context))
       val pinnedKey = AmbientWidgetStore.getWidgetPinnedProjectKey(context, appWidgetId)
       val project = AmbientWidgetStore.resolveProjectForWidget(projects, pinnedKey)
 
       if (project != null) {
         views.setTextViewText(R.id.widget_project_title, project.projectTitle)
         views.setTextViewText(R.id.widget_status_badge, "● ${project.statusWord}")
-        views.setTextColor(R.id.widget_status_badge, statusColorForTone(project.statusTone))
+        views.setTextColor(
+          R.id.widget_status_badge,
+          AmbientWidgetStore.statusColorForTone(project.statusTone)
+        )
         views.setTextViewText(R.id.widget_subtitle, project.subtitle)
         views.setTextViewText(R.id.widget_speak_label, "Speak to ${project.projectTitle}")
 
@@ -67,19 +71,22 @@ class ProjectTalkWidgetProvider : AppWidgetProvider() {
           .authority("quick-voice")
           .appendQueryParameter("environmentId", project.environmentId)
           .appendQueryParameter("projectId", project.projectId)
+          .appendQueryParameter("projectTitle", project.projectTitle)
           .apply {
             project.activeThreadId?.let { appendQueryParameter("threadId", it) }
           }
           .appendQueryParameter("autoListen", "1")
           .build()
 
-        views.setOnClickPendingIntent(
-          R.id.widget_speak_button,
-          deepLinkPendingIntent(context, appWidgetId * 10 + 1, speakUri)
-        )
+        val speakPi = deepLinkPendingIntent(context, appWidgetId * 10 + 1, speakUri)
+        views.setOnClickPendingIntent(R.id.widget_speak_button, speakPi)
+        views.setOnClickPendingIntent(R.id.widget_speak_icon, speakPi)
+        views.setOnClickPendingIntent(R.id.widget_speak_label, speakPi)
 
         val openUri = if (project.activeThreadId != null) {
-          Uri.parse("$scheme://threads/${Uri.encode(project.environmentId)}/${Uri.encode(project.activeThreadId)}")
+          val encodedEnv = Uri.encode(project.environmentId)
+          val encodedThread = Uri.encode(project.activeThreadId)
+          Uri.parse("$scheme://threads/$encodedEnv/$encodedThread")
         } else {
           speakUri
         }
@@ -104,6 +111,8 @@ class ProjectTalkWidgetProvider : AppWidgetProvider() {
         val launchUri = Uri.parse("$scheme://quick-voice?autoListen=1")
         val launchPi = deepLinkPendingIntent(context, appWidgetId * 10 + 1, launchUri)
         views.setOnClickPendingIntent(R.id.widget_speak_button, launchPi)
+        views.setOnClickPendingIntent(R.id.widget_speak_icon, launchPi)
+        views.setOnClickPendingIntent(R.id.widget_speak_label, launchPi)
         views.setOnClickPendingIntent(R.id.widget_header, launchPi)
         views.setOnClickPendingIntent(R.id.widget_subtitle, launchPi)
       }
@@ -124,29 +133,35 @@ class ProjectTalkWidgetProvider : AppWidgetProvider() {
       appWidgetManager.updateAppWidget(appWidgetId, views)
     }
 
+    internal fun buildMainDeepLinkIntent(context: Context, uri: Uri): Intent {
+      val launchComponent = context.packageManager
+        .getLaunchIntentForPackage(context.packageName)
+        ?.component
+      return Intent(Intent.ACTION_VIEW, uri).apply {
+        setPackage(context.packageName)
+        if (launchComponent != null) {
+          component = launchComponent
+        }
+        addCategory(Intent.CATEGORY_DEFAULT)
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+          Intent.FLAG_ACTIVITY_CLEAR_TOP or
+          Intent.FLAG_ACTIVITY_SINGLE_TOP
+      }
+    }
+
     private fun deepLinkPendingIntent(
       context: Context,
       requestCode: Int,
       uri: Uri
     ): PendingIntent {
-      val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-        setPackage(context.packageName)
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-      }
+      val intent = buildMainDeepLinkIntent(context, uri)
       return PendingIntent.getActivity(
         context,
         requestCode,
         intent,
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
       )
-    }
-
-    private fun statusColorForTone(tone: String): Int = when (tone) {
-      "working" -> Color.parseColor("#22C55E")
-      "waiting" -> Color.parseColor("#F59E0B")
-      "failed" -> Color.parseColor("#EF4444")
-      "done" -> Color.parseColor("#3B82F6")
-      else -> Color.parseColor("#8E8E93") // true neutral gray for idle
     }
   }
 }

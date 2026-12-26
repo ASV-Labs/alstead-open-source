@@ -2,6 +2,7 @@ import {
   createContext,
   use,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -20,6 +21,27 @@ import {
 export interface WorkspaceScrollAnchor {
   readonly key: string;
   readonly viewOffset: number;
+}
+
+const workspaceTabSelectListeners = new Set<(tab: WorkspaceTab) => void>();
+const workspaceTabChangeListeners = new Set<(tab: WorkspaceTab) => void>();
+let currentWorkspaceTab: WorkspaceTab = "threads";
+
+export function dispatchWorkspaceTabSelect(tab: WorkspaceTab): void {
+  for (const listener of workspaceTabSelectListeners) {
+    listener(tab);
+  }
+}
+
+export function getCurrentWorkspaceTab(): WorkspaceTab {
+  return currentWorkspaceTab;
+}
+
+export function subscribeWorkspaceTabChange(listener: (tab: WorkspaceTab) => void): () => void {
+  workspaceTabChangeListeners.add(listener);
+  return () => {
+    workspaceTabChangeListeners.delete(listener);
+  };
 }
 
 export const WorkspaceTabsContext = createContext<{
@@ -43,7 +65,20 @@ export function WorkspaceTabsProvider(props: { readonly children: ReactNode }) {
   const activeTab = useRef(state.selectedTab);
   useLayoutEffect(() => {
     activeTab.current = state.selectedTab;
+    currentWorkspaceTab = state.selectedTab;
+    for (const listener of workspaceTabChangeListeners) {
+      listener(state.selectedTab);
+    }
   }, [state.selectedTab]);
+  useEffect(() => {
+    const listener = (tab: WorkspaceTab) => {
+      dispatch({ type: "select", tab });
+    };
+    workspaceTabSelectListeners.add(listener);
+    return () => {
+      workspaceTabSelectListeners.delete(listener);
+    };
+  }, []);
   const isTabActive = useCallback((tab: WorkspaceTab) => activeTab.current === tab, []);
   const scrollOffsets = useRef({ inbox: 0, threads: 0, board: 0, pullRequests: 0 });
   const scrollAnchors = useRef<Partial<Record<WorkspaceTab, WorkspaceScrollAnchor>>>({});

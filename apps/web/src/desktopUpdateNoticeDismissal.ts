@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import { getLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorage";
 
 export const DESKTOP_UPDATE_NOTICE_DISMISSAL_STORAGE_KEY =
-  "t3code:desktop-update-notice-dismissal:v1";
+  "alstead:desktop-update-notice-dismissal:v1";
 
 const DesktopUpdateNoticeDismissalSchema = Schema.Struct({
   version: Schema.String,

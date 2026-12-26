@@ -545,3 +545,62 @@ describe("toChecks", () => {
     );
   });
 });
+
+describe("GitCafe URL and timestamp hardening", () => {
+  it("drops malformed and non-http(s) avatar URLs and tolerates out-of-range commit timestamps", () => {
+    const activity = GitCafePullRequestJson.toActivity({
+      host: "git.cafe",
+      comments: decodeComments({
+        items: [
+          {
+            id: "c1",
+            threadId: "t1",
+            author: {
+              kind: "local",
+              actorId: "u1",
+              handle: "alice",
+              displayName: "Alice",
+              avatarUrl: "http://[invalid",
+            },
+            body: "bad url",
+            createdAt: "2026-09-13T00:00:00Z",
+            path: null,
+            line: null,
+            side: null,
+            commitOid: null,
+            resolvedAt: null,
+          },
+          {
+            id: "c2",
+            threadId: "t2",
+            author: {
+              kind: "local",
+              actorId: "u2",
+              handle: "bob",
+              displayName: "Bob",
+              avatarUrl: "javascript:alert(1)",
+            },
+            body: "js url",
+            createdAt: "2026-09-13T00:01:00Z",
+            path: null,
+            line: null,
+            side: null,
+            commitOid: null,
+            resolvedAt: null,
+          },
+        ],
+        next: null,
+      }),
+      reviews: decodeReviews({ items: [], next: null }),
+      commits: decodeCommits({
+        items: [{ oid: "abc123", summary: "Huge timestamp", time: 1e20 }],
+        next: null,
+        truncated: false,
+        headOid: "abc123",
+      }),
+    });
+    assert.strictEqual(activity.comments[0]?.author?.avatarUrl, null);
+    assert.strictEqual(activity.comments[1]?.author?.avatarUrl, null);
+    assert.strictEqual(activity.commits[0]?.committedDate, "");
+  });
+});

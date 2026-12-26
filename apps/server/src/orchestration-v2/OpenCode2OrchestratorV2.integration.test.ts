@@ -17,7 +17,7 @@ import {
   type ProviderReplayEntry,
   type RuntimeMode,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
@@ -27,16 +27,16 @@ import {
   OPENCODE2_HTTP_PROTOCOL,
   OpenCode2OrchestratorReplayHarness,
 } from "./Adapters/OpenCode2AdapterV2.testkit.ts";
-import { OPENCODE_PROVIDER } from "@t3tools/provider-opencode/testing";
+import { OPENCODE_PROVIDER } from "@alstead/provider-opencode/testing";
 import { provideDeterministicTestRuntime } from "./testkit/DeterministicRuntime.ts";
 import type { OrchestratorV2ScenarioStep } from "./testkit/OrchestratorScenario.ts";
 import { runOrchestratorV2ProviderReplayScenario } from "./testkit/ProviderReplayHarness.ts";
-import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import { checkpointWorkspace } from "@alstead/provider-testing/replayWorkspace";
 import {
   decodeProviderReplayNdjson,
   readProviderReplayTranscript,
-} from "@t3tools/provider-testing/replayTranscript";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+} from "@alstead/provider-testing/replayTranscript";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
 
 const SESSION = "ses_f148ca2deffeJcwCnRQtb0YFNX";
 /** Held until the scenario releases it, so the turn is still running meanwhile. */
@@ -76,8 +76,12 @@ const labelled = (entry: ProviderReplayEntry, label: string): ProviderReplayEntr
  * then this thread's own is allowed again (last match wins).
  */
 const mcpRules = (name: string) => [
-  { action: "t3-code-*", resource: "*", effect: "deny" },
-  { action: `t3-code-thread_${name}_*`, resource: "*", effect: "allow" },
+  { action: "alstead_*", resource: "*", effect: "deny" },
+  {
+    action: `alstead_thread_${name.replaceAll(/[^a-zA-Z0-9_]/g, "_")}_*`,
+    resource: "*",
+    effect: "allow",
+  },
 ];
 const FULL_ACCESS = [{ action: "*", resource: "*", effect: "allow" }];
 /** Full access for the thread named `name`. */
@@ -166,7 +170,7 @@ const sessionInfo = (directory: string, permissions: ReadonlyArray<unknown>, tit
 });
 /** Haven's instructions entry, written before a thread's first prompt and whenever it changes. */
 const instructionsWritten: ReadonlyArray<ProviderReplayEntry> = [
-  out("session.instructions.entry.put", { sessionID: SESSION, key: "t3-code", value: "<any>" }),
+  out("session.instructions.entry.put", { sessionID: SESSION, key: "alstead", value: "<any>" }),
   reply("session.instructions.entry.put", null),
 ];
 /** One prompt the server accepts and answers with `text`. */
@@ -251,6 +255,29 @@ const withDirectory = <T>(value: T, directory: string): T => {
         : typeof entry === "object" && entry !== null
           ? Object.fromEntries(Object.entries(entry).map(([key, inner]) => [key, replace(inner)]))
           : entry;
+  return replace(value) as T;
+};
+
+/**
+ * Legacy recorded transcripts predate `mcpRules` normalizing hyphens to `_` to
+ * match OpenCode's `<server>_<tool>` permission naming; rewrite `alstead-*`
+ * rule actions without altering MCP server names.
+ */
+const normalizeFixtureMcpRules = <T>(value: T): T => {
+  const replace = (entry: unknown): unknown => {
+    if (Array.isArray(entry)) return entry.map(replace);
+    if (typeof entry !== "object" || entry === null) return entry;
+    const record = entry as Record<string, unknown>;
+    if (
+      typeof record.action === "string" &&
+      record.action.startsWith("alstead-") &&
+      "resource" in record &&
+      "effect" in record
+    ) {
+      return { ...record, action: record.action.replaceAll(/[^a-zA-Z0-9_*]/g, "_") };
+    }
+    return Object.fromEntries(Object.entries(record).map(([key, inner]) => [key, replace(inner)]));
+  };
   return replace(value) as T;
 };
 
@@ -619,7 +646,7 @@ describe("OpenCode 2 through the orchestrator", () => {
       // The recording scrubbed its directory to `<work>`; the fork it answers
       // runs where its source does, which is this test's workspace.
       const transcript = yield* OpenCode2OrchestratorReplayHarness.decodeTranscript(
-        withDirectory(recorded, cwd),
+        normalizeFixtureMcpRules(withDirectory(recorded, cwd)),
       );
       const source = threadCommands({ name, worktreePath: cwd });
       const target = ThreadId.make(`thread:${name}:target`);
@@ -1155,7 +1182,7 @@ describe("OpenCode 2 through the orchestrator", () => {
         const projection = yield* runScenario({
           name,
           threadId: thread.threadId,
-          entries: recorded.entries,
+          entries: normalizeFixtureMcpRules(recorded.entries),
           commands: [
             thread.create,
             thread.interactionMode("mode-plan", "plan"),

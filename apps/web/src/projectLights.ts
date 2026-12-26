@@ -1,10 +1,10 @@
-import type { ScopedProjectRef } from "@t3tools/contracts";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { ScopedProjectRef } from "@alstead/contracts";
+import type { EnvironmentThreadShell } from "@alstead/client-runtime/state/models";
 import {
   mostUrgentLight,
   resolveThreadLight,
   type ThreadLight,
-} from "@t3tools/client-runtime/state/thread-light";
+} from "@alstead/client-runtime/state/thread-light";
 
 type LightThread = Pick<
   EnvironmentThreadShell,

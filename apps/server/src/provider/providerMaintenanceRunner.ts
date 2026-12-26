@@ -6,12 +6,14 @@ import {
   type ServerProvider,
   type ServerProviderUpdatedPayload,
   type ServerProviderUpdateState,
-} from "@t3tools/contracts";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { resolveSpawnCommand } from "@alstead/shared/shell";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -33,10 +35,12 @@ import {
   makeTargetedProviderUpdateAction,
   resolveLatestProviderVersion,
   type ProviderMaintenanceCommandAction,
-} from "@t3tools/provider-core/server/maintenanceResolver";
-import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
-import type { ProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
-import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+} from "@alstead/provider-core/server/maintenanceResolver";
+import * as ProviderLatestVersions from "@alstead/provider-core/server/ProviderLatestVersions";
+import type { ProviderMaintenanceCapabilities } from "@alstead/provider-core/server/maintenanceResolver";
+import { collectUint8StreamText } from "@alstead/provider-core/server/collectStreamText";
+import { sanitizeProviderBaseEnvironment } from "@alstead/provider-core/server/instanceEnvironment";
+import { terminateSpawnedProcessGroup } from "@alstead/provider-core/server/processGroup";
 const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
 
 const UPDATE_TIMEOUT_MS = 5 * 60_000;
@@ -72,7 +76,7 @@ export interface ProviderMaintenanceRunnerShape {
 export class ProviderMaintenanceRunner extends Context.Service<
   ProviderMaintenanceRunner,
   ProviderMaintenanceRunnerShape
->()("t3/provider/providerMaintenanceRunner") {}
+>()("@alstead/server/provider/providerMaintenanceRunner") {}
 
 class ProviderMaintenanceCommandError extends Data.TaggedError("ProviderMaintenanceCommandError")<{
   readonly message: string;
@@ -101,12 +105,23 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
         // which a bare ChildProcess.spawn cannot launch (spawn npm ENOENT);
         // resolveSpawnCommand finds the real `.cmd` and routes it through the
         // shell. On Linux/macOS (incl. the WSL backend) this is a no-op.
-        const resolved = yield* resolveSpawnCommand(input.command, input.args);
+        const hostPlatform = yield* HostProcess.Platform;
+        const hostEnvironment = yield* HostProcess.Environment;
+        const sanitizedEnv: NodeJS.ProcessEnv = {
+          ...sanitizeProviderBaseEnvironment(hostEnvironment),
+          ...input.env,
+        };
+        const resolved = yield* resolveSpawnCommand(input.command, input.args, {
+          env: sanitizedEnv,
+          extendEnv: false,
+        });
         const child = yield* input.spawner
           .spawn(
             ChildProcess.make(resolved.command, resolved.args, {
+              detached: hostPlatform !== "win32",
               shell: resolved.shell,
-              ...(input.env ? { env: input.env, extendEnv: true } : {}),
+              env: sanitizedEnv,
+              extendEnv: false,
             }),
           )
           .pipe(
@@ -118,7 +133,21 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
                 }),
             ),
           );
-        yield* Effect.addFinalizer(() => child.kill().pipe(Effect.ignore));
+        let exited = false;
+        const exitDeferred = yield* Deferred.make<void>();
+        yield* Effect.addFinalizer(() =>
+          terminateSpawnedProcessGroup({
+            pid: Number(child.pid),
+            platform: hostPlatform,
+            hasExited: () => Effect.sync(() => exited),
+            waitForExit: Deferred.await(exitDeferred),
+            reapOrphanedGroup: true,
+            grace: "500 millis",
+            fallbackKill: (signal) =>
+              child.kill(signal ? { killSignal: signal } : undefined).pipe(Effect.ignore),
+            spawner: input.spawner,
+          }).pipe(Effect.ignore),
+        );
 
         // Holds the newest output line not yet reported; the sampler takes it.
         const pendingProgress = yield* Ref.make<string | null>(null);
@@ -160,7 +189,15 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
               stream: trackProgress(child.stderr),
               maxBytes: UPDATE_OUTPUT_MAX_BYTES,
             }),
-            child.exitCode,
+            child.exitCode.pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  exited = true;
+                }).pipe(
+                  Effect.andThen(Deferred.succeed(exitDeferred, undefined).pipe(Effect.ignore)),
+                ),
+              ),
+            ),
           ],
           { concurrency: "unbounded" },
         ).pipe(

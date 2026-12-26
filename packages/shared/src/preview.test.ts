@@ -117,6 +117,71 @@ describe("normalizePreviewUrl", () => {
     }
   });
 
+  it.each([
+    ["file:/etc/passwd", "file:"],
+    ["file:etc/passwd", "file:"],
+    ["javascript:alert(1)", "javascript:"],
+    ["data:text/plain,hello", "data:"],
+    ["mailto:alice@example.com", "mailto:"],
+    ["ftp:21", "ftp:"],
+    ["custom:/foo/bar", "custom:"],
+    ["blob:https://example.com/123", "blob:"],
+    ["vbscript:123", "vbscript:"],
+  ])("rejects non-http(s) scheme %s without rewriting to https://", (input, protocol) => {
+    try {
+      normalizePreviewUrl(input);
+      expect.unreachable("expected URL normalization to fail");
+    } catch (error) {
+      expect(error).toBeInstanceOf(PreviewUrlNormalizationError);
+      expect(error).toMatchObject({
+        inputLength: input.length,
+        reason: "unsupported-protocol",
+        protocol,
+      });
+    }
+  });
+
+  it("allows bare hosts whose query string contains ://", () => {
+    expect(normalizePreviewUrl("localhost:3000/a?next=https://evil.com")).toBe(
+      "http://localhost:3000/a?next=https://evil.com",
+    );
+    expect(normalizePreviewUrl("example.com/a?next=https://evil.com")).toBe(
+      "https://example.com/a?next=https://evil.com",
+    );
+  });
+
+  it.each([
+    "file\t:/etc/passwd",
+    "file\n:/etc/passwd",
+    "https://exa\x00mple.com",
+    "https://a\x7fb",
+  ])("rejects embedded ASCII control characters in %j", (input) => {
+    try {
+      normalizePreviewUrl(input);
+      expect.unreachable("expected URL normalization to fail");
+    } catch (error) {
+      expect(error).toBeInstanceOf(PreviewUrlNormalizationError);
+      expect(error).toMatchObject({ inputLength: input.length, reason: "parse" });
+    }
+    expect(() => resolveAddressBarInput(input)).toThrow(PreviewUrlNormalizationError);
+  });
+
+  it.each(["http:/example.com", "https:/example.com", "http:example.com"])(
+    "rejects malformed http(s) scheme %s without rewriting to https://",
+    (input) => {
+      try {
+        normalizePreviewUrl(input);
+        expect.unreachable("expected URL normalization to fail");
+      } catch (error) {
+        expect(error).toBeInstanceOf(PreviewUrlNormalizationError);
+        expect(error).toMatchObject({
+          inputLength: input.length,
+          reason: "parse",
+        });
+      }
+    },
+  );
+
   it("rejects unparseable input without retaining credentials or tokens", () => {
     const rawUrl = "https://user:password@example.com:bad/path?access_token=secret#fragment";
     try {

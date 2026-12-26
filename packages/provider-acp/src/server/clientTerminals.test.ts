@@ -2,7 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 
 import {
   makeAcpClientTerminals,
@@ -76,13 +76,13 @@ describe("AcpClientTerminals", () => {
       const terminals = yield* makeAcpClientTerminals({
         defaultCwd: process.cwd(),
         shellCommands: true,
-        environmentForSession: () => ({ T3_ACP_MCP_NODE: "mailbox-probe" }),
+        environmentForSession: () => ({ ALSTEAD_ACP_MCP_NODE: "mailbox-probe" }),
       });
       yield* Effect.addFinalizer(() => terminals.disposeAll);
       // Same command-only shape as the failed production commands and live capture.
       const terminal = yield* terminals.create({
         sessionId: "devin",
-        command: 'printf "%s\\n" "$T3_ACP_MCP_NODE" | tr a-z A-Z',
+        command: 'printf "%s\\n" "$ALSTEAD_ACP_MCP_NODE" | tr a-z A-Z',
       });
       const exit = yield* terminals.waitForExit({ sessionId: "devin", ...terminal });
       const output = yield* terminals.output({ sessionId: "devin", ...terminal });
@@ -277,6 +277,105 @@ describe("AcpClientTerminals", () => {
         expect(terminals.readOutputSnapshot("owner-session", created.terminalId)).toBeDefined();
       }),
     ),
+  );
+
+  it.effect("scrubs cross-provider secrets and host tokens from terminal base environment", () =>
+    Effect.gen(function* () {
+      const terminals = yield* makeAcpClientTerminals({
+        defaultCwd: process.cwd(),
+        environment: {
+          PATH: process.env.PATH,
+          SAFE_VAR: "visible",
+          ANTHROPIC_API_KEY: "sk-ant-leaked",
+          OPENAI_API_KEY: "sk-openai-leaked",
+          GITHUB_TOKEN: "ghp_leaked",
+          ALSTEAD_AUTH_TOKEN: "alstead-leaked",
+          T3CODE_SERVER_TOKEN: "t3code-leaked",
+        },
+      });
+      yield* Effect.addFinalizer(() => terminals.disposeAll);
+
+      const created = yield* terminals.create({
+        sessionId: "session",
+        command: process.execPath,
+        args: [
+          "-e",
+          "process.stdout.write(JSON.stringify({ safe: process.env.SAFE_VAR ?? null, anthropic: process.env.ANTHROPIC_API_KEY ?? null, openai: process.env.OPENAI_API_KEY ?? null, gh: process.env.GITHUB_TOKEN ?? null, alstead: process.env.ALSTEAD_AUTH_TOKEN ?? null, t3code: process.env.T3CODE_SERVER_TOKEN ?? null, explicit: process.env.EXPLICIT_OVERRIDE ?? null }))",
+        ],
+        env: [{ name: "EXPLICIT_OVERRIDE", value: "allowed" }],
+      });
+      yield* terminals.waitForExit({ sessionId: "session", terminalId: created.terminalId });
+      const output = yield* terminals.output({
+        sessionId: "session",
+        terminalId: created.terminalId,
+      });
+
+      expect(JSON.parse(output.output)).toEqual({
+        safe: "visible",
+        anthropic: null,
+        openai: null,
+        gh: null,
+        alstead: null,
+        t3code: null,
+        explicit: "allowed",
+      });
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "terminates grandchild processes in the terminal process group on release",
+    () =>
+      withTerminals((terminals) =>
+        Effect.gen(function* () {
+          const created = yield* terminals.create({
+            sessionId: "session",
+            command: process.execPath,
+            args: [
+              "-e",
+              [
+                "const cp = require('node:child_process');",
+                "const grand = cp.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+                "process.stdout.write(String(grand.pid) + '\\n');",
+                "setInterval(() => {}, 1000);",
+              ].join(""),
+            ],
+          });
+
+          // Wait until the grandchild PID is printed to stdout.
+          let grandchildPid: number | undefined;
+          for (let attempt = 0; attempt < 200; attempt += 1) {
+            const snapshot = yield* terminals.output({
+              sessionId: "session",
+              terminalId: created.terminalId,
+            });
+            const parsed = Number.parseInt(snapshot.output.trim(), 10);
+            if (Number.isSafeInteger(parsed) && parsed > 1) {
+              grandchildPid = parsed;
+              break;
+            }
+            yield* Effect.sleep("10 millis");
+          }
+          expect(grandchildPid).toBeDefined();
+
+          const isAlive = (pid: number): boolean => {
+            try {
+              process.kill(pid, 0);
+              return true;
+            } catch {
+              return false;
+            }
+          };
+          expect(isAlive(grandchildPid!)).toBe(true);
+
+          yield* terminals.release({ sessionId: "session", terminalId: created.terminalId });
+
+          // Poll briefly for the kernel to reap the terminated grandchild.
+          for (let attempt = 0; attempt < 100 && isAlive(grandchildPid!); attempt += 1) {
+            yield* Effect.sleep("10 millis");
+          }
+          expect(isAlive(grandchildPid!)).toBe(false);
+        }),
+      ),
   );
 });
 

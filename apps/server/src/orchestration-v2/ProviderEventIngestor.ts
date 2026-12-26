@@ -16,20 +16,20 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import { AgentScope } from "@t3tools/shared/AgentScope";
-import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { AgentScope } from "@alstead/shared/AgentScope";
+import { modelSelectionsEqual } from "@alstead/shared/model";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
+import { makeProviderFailureTurnItem } from "@alstead/provider-core/server/failure";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
 
@@ -224,7 +224,7 @@ export interface ProviderEventIngestorV2Shape {
 export class ProviderEventIngestorV2 extends Context.Service<
   ProviderEventIngestorV2,
   ProviderEventIngestorV2Shape
->()("t3/orchestration-v2/ProviderEventIngestor/ProviderEventIngestorV2") {}
+>()("@alstead/server/orchestration-v2/ProviderEventIngestor/ProviderEventIngestorV2") {}
 
 function compactUndefined<T extends Record<string, unknown>>(record: T): T {
   return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined)) as T;
@@ -665,6 +665,11 @@ export const layer: Layer.Layer<
           if (events.length === 0) {
             return [];
           }
+          const guardPendingUserInputCancellations =
+            input.event.type === "turn.terminal" ||
+            input.event.type === "provider_turn.updated" ||
+            (input.event.type === "runtime_request.updated" &&
+              input.event.runtimeRequest.kind === "user_input");
           const mapWriteError = (cause: unknown) =>
             new ProviderEventPublishError({
               providerSessionId: input.providerSessionId,
@@ -674,7 +679,7 @@ export const layer: Layer.Layer<
           if (input.writeIfProviderThreadOwner !== undefined) {
             const ownerResult = yield* eventSink
               .writeIfProviderThreadOwner({
-                guardPendingUserInputCancellations: true,
+                guardPendingUserInputCancellations,
                 ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                 ...input.writeIfProviderThreadOwner,
                 events,
@@ -685,7 +690,7 @@ export const layer: Layer.Layer<
           if (input.writeIfRunCurrent === undefined) {
             return yield* eventSink
               .write({
-                guardPendingUserInputCancellations: true,
+                guardPendingUserInputCancellations,
                 ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                 events,
               })
@@ -693,7 +698,7 @@ export const layer: Layer.Layer<
           }
           const result = yield* eventSink
             .writeIfRunCurrent({
-              guardPendingUserInputCancellations: true,
+              guardPendingUserInputCancellations,
               ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
               threadId: input.threadId,
               ...input.writeIfRunCurrent,

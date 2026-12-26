@@ -1,8 +1,8 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
 
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
+import { EnvironmentId, ThreadId } from "@alstead/contracts";
+import type { RelayAgentActivityAggregateState } from "@alstead/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -441,5 +441,120 @@ describe("ApnsClient", () => {
         cause: { _tag: "TimeoutError" },
       });
     }),
+  );
+
+  it.effect("bounds oversized Live Activity and push payloads to 4,096 UTF-8 bytes", () =>
+    Effect.gen(function* () {
+      const encoder = new TextEncoder();
+      const apns = yield* ApnsClient.ApnsClient;
+      const oversizedState: RelayAgentActivityAggregateState = {
+        title: "あ".repeat(80),
+        subtitle: "Agent work in progress ".repeat(10),
+        activeCount: 5,
+        updatedAt: DateTime.formatIso(now),
+        activities: Array.from({ length: 5 }, (_, index) => ({
+          environmentId: EnvironmentId.make(`env-${index}`),
+          threadId: ThreadId.make("t".repeat(400)),
+          projectTitle: "プロジェクト名".repeat(12),
+          threadTitle: "あ".repeat(108),
+          modelTitle: "gpt-5.4-codex-super-long-label",
+          phase: "running" as const,
+          status: "Working",
+          updatedAt: DateTime.formatIso(now),
+          deepLink: `/threads/${"x".repeat(440)}`,
+        })),
+      };
+      const liveActivity = apns.makeLiveActivityRequest({
+        event: "update",
+        token: "token",
+        state: oversizedState,
+        nowEpochSeconds: 123,
+        nowIso: DateTime.formatIso(now),
+      });
+      expect(encoder.encode(JSON.stringify(liveActivity.payload)).length).toBeLessThanOrEqual(4096);
+
+      const push = apns.makePushNotificationRequest({
+        token: "push-token",
+        notification: {
+          title: "漢".repeat(600),
+          body: "漢".repeat(1200),
+          environmentId: "env",
+          threadId: "thread",
+          deepLink: `/${"あ".repeat(500)}`,
+        },
+      });
+      expect(encoder.encode(JSON.stringify(push.payload)).length).toBeLessThanOrEqual(4096);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "bounds update/end alerts, oversized updatedAt, and long environmentId/threadId to 4,096 bytes",
+    () =>
+      Effect.gen(function* () {
+        const encoder = new TextEncoder();
+        const byteLen = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
+        const apns = yield* ApnsClient.ApnsClient;
+
+        // Large alert on update
+        const updateWithHugeAlert = apns.makeLiveActivityRequest({
+          event: "update",
+          token: "token",
+          state,
+          alert: { title: "Alert ".repeat(300), body: "Body ".repeat(800) },
+          nowEpochSeconds: 123,
+          nowIso: DateTime.formatIso(now),
+        });
+        expect(byteLen(updateWithHugeAlert.payload)).toBeLessThanOrEqual(4096);
+
+        // Large alert on end (with state and without state)
+        const endWithHugeAlert = apns.makeLiveActivityRequest({
+          event: "end",
+          token: "token",
+          state,
+          alert: { title: "Alert ".repeat(300), body: "Body ".repeat(800) },
+          nowEpochSeconds: 123,
+          nowIso: DateTime.formatIso(now),
+        });
+        expect(byteLen(endWithHugeAlert.payload)).toBeLessThanOrEqual(4096);
+
+        const contentlessEndWithHugeAlert = apns.makeLiveActivityRequest({
+          event: "end",
+          token: "token",
+          state: null,
+          alert: { title: "Alert ".repeat(300), body: "Body ".repeat(800) },
+          nowEpochSeconds: 123,
+          nowIso: DateTime.formatIso(now),
+        });
+        expect(byteLen(contentlessEndWithHugeAlert.payload)).toBeLessThanOrEqual(4096);
+
+        // Huge static updatedAt field on state
+        const hugeUpdatedAtState: RelayAgentActivityAggregateState = {
+          ...state,
+          updatedAt: "u".repeat(5200),
+        };
+        const updateWithHugeUpdatedAt = apns.makeLiveActivityRequest({
+          event: "update",
+          token: "token",
+          state: hugeUpdatedAtState,
+          nowEpochSeconds: 123,
+          nowIso: DateTime.formatIso(now),
+        });
+        expect(byteLen(updateWithHugeUpdatedAt.payload)).toBeLessThanOrEqual(4096);
+
+        // Oversized environmentId & threadId in push notification (also mirrored into aps["thread-id"])
+        const longIdPush = apns.makePushNotificationRequest({
+          token: "push-token",
+          notification: {
+            title: "Thread",
+            body: "Input: Project",
+            environmentId: "e".repeat(1200),
+            threadId: "t".repeat(1200),
+            deepLink: "/threads/e/t",
+          },
+        });
+        expect(byteLen(longIdPush.payload)).toBeLessThanOrEqual(4096);
+        const aps = (longIdPush.payload as { aps: { "thread-id": string } }).aps;
+        expect(encoder.encode(aps["thread-id"]).length).toBeLessThanOrEqual(4096);
+      }).pipe(Effect.provide(layerTest)),
   );
 });

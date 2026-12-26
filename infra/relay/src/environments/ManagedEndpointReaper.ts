@@ -28,7 +28,7 @@ const MANAGED_ENDPOINT_LEGACY_GRACE_PERIOD_DAYS = 7;
 // Deletions run a few at a time: each one is a row-locked database
 // transaction plus two Cloudflare calls, so one at a time cannot finish a
 // full attempt budget inside the cron's timeout. Each holds a Hyperdrive
-// connection while it runs; keep this well under the 20-connection origin
+// connection while it runs; keep this well under the 40-connection origin
 // limit that request handlers share.
 export const MANAGED_ENDPOINT_SWEEP_DELETE_CONCURRENCY = 4;
 // Stop starting deletions this long after the sweep starts, leaving room under

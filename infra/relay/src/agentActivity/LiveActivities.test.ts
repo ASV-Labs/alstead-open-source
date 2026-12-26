@@ -1,7 +1,7 @@
 import type {
   RelayAgentActivityAggregateState,
   RelayLiveActivityRegistrationRequest,
-} from "@t3tools/contracts/relay";
+} from "@alstead/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
@@ -295,6 +295,7 @@ describe("LiveActivities", () => {
             userId: "user-1",
             deviceId: "device-1",
             kind: "push_notification",
+            token: "push-token-1",
             invalidatedAt: "2026-05-25T00:00:10.000Z",
           }),
         ],
@@ -331,6 +332,75 @@ describe("LiveActivities", () => {
           message: `Failed to persist Live Activity state during ${operation} for user user-1 and device device-1.`,
         });
       }
+    }).pipe(
+      Effect.provide(
+        LiveActivities.layer.pipe(Layer.provide(Layer.succeed(RelayDb.RelayDb, fakeDb))),
+      ),
+    );
+  });
+
+  it.effect("scopes token invalidation updates to the failing token value", () => {
+    const conditions: Array<{ readonly sql: string; readonly params: Array<unknown> }> = [];
+    const executed: Array<{ readonly sql: string; readonly params: Array<unknown> }> = [];
+    const dialect = new PgDialect();
+    const fakeDb = {
+      update: () => ({
+        set: () => ({
+          where: (condition: SQL) => {
+            conditions.push(dialect.sqlToQuery(condition));
+            return Effect.void;
+          },
+        }),
+      }),
+      execute: (query: SQL) => {
+        executed.push(dialect.sqlToQuery(query));
+        return Effect.void;
+      },
+    } as unknown as RelayDb.RelayDb["Service"];
+
+    return Effect.gen(function* () {
+      const liveActivities = yield* LiveActivities.LiveActivities;
+      yield* liveActivities.invalidateDeliveryToken({
+        userId: "user-1",
+        deviceId: "device-1",
+        kind: "push_notification",
+        token: "stale-push-token",
+        invalidatedAt: "2026-05-25T00:00:10.000Z",
+      });
+      yield* liveActivities.invalidateDeliveryToken({
+        userId: "user-1",
+        deviceId: "device-1",
+        kind: "live_activity_start",
+        token: "stale-start-token",
+        invalidatedAt: "2026-05-25T00:00:10.000Z",
+      });
+      yield* liveActivities.invalidateDeliveryToken({
+        userId: "user-1",
+        deviceId: "device-1",
+        kind: "live_activity_update",
+        token: "stale-activity-token",
+        invalidatedAt: "2026-05-25T00:00:10.000Z",
+      });
+
+      expect(conditions).toHaveLength(2);
+      expect(conditions[0]?.params).toContain("stale-push-token");
+      expect(conditions[0]?.sql).toContain('"push_token" =');
+      expect(conditions[1]?.params).toContain("stale-activity-token");
+      expect(conditions[1]?.sql).toContain('"activity_push_token" =');
+
+      // live_activity_start must invalidate both tables atomically in one writable CTE
+      // so a concurrent token rotation cannot clear remote_start_queued_at.
+      expect(executed).toHaveLength(1);
+      expect(executed[0]?.sql).toContain("WITH invalidated AS");
+      expect(executed[0]?.sql).toContain('UPDATE "relay_mobile_devices"');
+      expect(executed[0]?.sql).toContain('"push_to_start_token" =');
+      expect(executed[0]?.sql).toContain("RETURNING user_id, device_id");
+      expect(executed[0]?.sql).toContain('UPDATE "relay_live_activities"');
+      expect(executed[0]?.sql).toContain("FROM invalidated");
+      expect(executed[0]?.params).toContain("stale-start-token");
+      expect(executed[0]?.params).toContain("user-1");
+      expect(executed[0]?.params).toContain("device-1");
+      expect(executed[0]?.params).toContain("2026-05-25T00:00:10.000Z");
     }).pipe(
       Effect.provide(
         LiveActivities.layer.pipe(Layer.provide(Layer.succeed(RelayDb.RelayDb, fakeDb))),

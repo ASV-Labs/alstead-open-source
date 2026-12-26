@@ -8,7 +8,7 @@ import {
   T3_CODE_DARK_THEME_COLORS,
   MOBILE_THEME_IDS,
   getThemeColorsForAppearance,
-} from "@t3tools/shared/themePalettes";
+} from "@alstead/shared/themePalettes";
 import {
   readDefaultMobileThemeVariables,
   readGeneratedMobileThemeVariables,
@@ -227,13 +227,13 @@ describe("mobile themes", () => {
   it.each(["light", "dark"] as const)(
     "separates default settings groups from their %s background",
     (appearance) => {
-      const variables = getMobileThemeVariables("t3-code", appearance);
+      const variables = getMobileThemeVariables("workshop-classic", appearance);
       expect(
         contrastRatio(variables["--color-grouped-card"], variables["--color-sheet-solid"]),
       ).toBeGreaterThanOrEqual(1.06);
       expect(variables["--color-grouped-card"]).not.toBe(variables["--color-card"]);
       for (const platform of ["ios", "android"]) {
-        const runtime = getMobileThemeRuntimeVariables("t3-code", appearance, platform);
+        const runtime = getMobileThemeRuntimeVariables("workshop-classic", appearance, platform);
         const sidebar = flattenThemeColor(runtime["--color-drawer"], runtime["--color-screen"]);
         const chrome = flattenThemeColor(
           runtime[platform === "android" ? "--color-header" : "--color-drawer"],
@@ -256,8 +256,8 @@ describe("mobile themes", () => {
     },
   );
 
-  it("keeps t3-chat light grouped cards distinct from the sheet", () => {
-    const variables = getMobileThemeVariables("t3-chat", "light");
+  it("keeps orchid light grouped cards distinct from the sheet", () => {
+    const variables = getMobileThemeVariables("orchid", "light");
     const group = variables["--color-grouped-card"];
     expect(contrastRatio(group, variables["--color-sheet-solid"])).toBeGreaterThanOrEqual(1.1);
     for (const role of ["--color-foreground", "--color-foreground-muted"] as const) {
@@ -274,9 +274,9 @@ describe("mobile themes", () => {
       ).toBeGreaterThanOrEqual(4.5);
       expect(fill).toBe(
         variables[
-          themeId === "t3-chat" && appearance === "dark"
+          themeId === "orchid" && appearance === "dark"
             ? "--color-primary-foreground"
-            : themeId === DEFAULT_MOBILE_THEME_ID || themeId === "t3-chat"
+            : themeId === DEFAULT_MOBILE_THEME_ID || themeId === "orchid"
               ? "--color-foreground"
               : "--color-primary"
         ],
@@ -319,7 +319,7 @@ describe("mobile themes", () => {
   it.each(["light", "dark"] as const)(
     "slightly strengthens default %s messages and separates fallback materials",
     (appearance) => {
-      const variables = getMobileThemeVariables("t3-code", appearance);
+      const variables = getMobileThemeVariables("workshop-classic", appearance);
       const desktop =
         appearance === "dark" ? T3_CODE_DARK_THEME_COLORS : T3_CODE_LIGHT_THEME_COLORS;
       const bubbleContrast = contrastRatio(
@@ -382,11 +382,11 @@ describe("mobile themes", () => {
   });
 
   it("changes either theme without switching the active appearance", () => {
-    const themeIds = { light: "t3-chat", dark: "grove" } as const;
+    const themeIds = { light: "orchid", dark: "grove" } as const;
     expect(createMobileThemeSelectionPatch(themeIds, "light", "dark", "ocean")).toEqual({
-      lightThemeId: "t3-chat",
+      lightThemeId: "orchid",
       darkThemeId: "ocean",
-      themeId: "t3-chat",
+      themeId: "orchid",
     });
     expect(createMobileThemeSelectionPatch(themeIds, "light", "light", "iris")).toEqual({
       lightThemeId: "iris",

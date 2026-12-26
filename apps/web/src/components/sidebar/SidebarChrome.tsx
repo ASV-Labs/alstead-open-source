@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { memo, useCallback } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
+import { useHaloBridge, useHaloQuickToggle, useHaloState } from "../../hooks/useHalo";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { usePullRequestsSupported } from "../../state/environments";
@@ -36,9 +37,10 @@ import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
+import { HaloIcon, HaloStatusDot } from "../halo/HaloIcon";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
-import { threadLightOf } from "@t3tools/client-runtime/state/thread-light";
+import { threadLightOf } from "@alstead/client-runtime/state/thread-light";
 import { countNeedsYou } from "../../projectLights";
 import { useThreadShells } from "../../state/entities";
 import { ThreadLightDot } from "../ThreadLight";
@@ -211,29 +213,41 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   );
 }
 
-// Always icon-only: 5 utility destinations in a horizontal footer row cannot fit full labels
+// Always icon-only: 6 utility destinations in a horizontal footer row cannot fit full labels
 // on narrow 390px mobile viewports without mid-word truncation ("S...", "Pull ...", "Liv...").
 // Accessible names and native hover titles preserve clarity across desktop and touch devices.
 function SidebarUtilityItem({
   icon,
   label,
+  tooltip,
   onClick,
+  onContextMenu,
 }: {
   icon: ReactNode;
   label: string;
-  onClick: () => void;
+  tooltip?: string;
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  onContextMenu?: (event: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
+  const hoverLabel = tooltip ?? label;
   return (
     <SidebarMenuItem className="shrink-0">
       <Tooltip>
         <TooltipTrigger
           render={
-            <SidebarMenuButton aria-label={label} title={label} onClick={onClick} size="icon">
+            <SidebarMenuButton
+              aria-label={label}
+              title={hoverLabel}
+              onClick={onClick}
+              onContextMenu={onContextMenu}
+              size="icon"
+              className="size-7"
+            >
               {icon}
             </SidebarMenuButton>
           }
         />
-        <TooltipPopup side="top">{label}</TooltipPopup>
+        <TooltipPopup side="top">{hoverLabel}</TooltipPopup>
       </Tooltip>
     </SidebarMenuItem>
   );
@@ -246,6 +260,8 @@ export const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const isOnUtilityPage = useLocation({
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
+  const halo = useHaloState();
+  const quickToggleHalo = useHaloQuickToggle();
   const pullRequestsSupported = usePullRequestsSupported();
   const closeMobileSidebar = useCallback(() => {
     if (isMobile) {
@@ -285,14 +301,56 @@ export const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/board" });
   }, [isMobile, navigate, setOpenMobile]);
 
+  const handleHaloClick = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>) => {
+      closeMobileSidebar();
+      if (event.shiftKey || event.altKey || event.metaKey) {
+        void navigate({ to: "/halo" });
+        return;
+      }
+      void quickToggleHalo().then((outcome) => {
+        if (outcome === "needs_setup") {
+          void navigate({ to: "/halo" });
+        }
+      });
+    },
+    [closeMobileSidebar, navigate, quickToggleHalo],
+  );
+
+  const handleHaloContextMenu = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>) => {
+      event.preventDefault();
+      closeMobileSidebar();
+      void navigate({ to: "/halo" });
+    },
+    [closeMobileSidebar, navigate],
+  );
+
   const handleBackClick = useCallback(() => {
     closeMobileSidebar();
     void navigateToMainApp();
   }, [closeMobileSidebar, navigateToMainApp]);
 
+  const haloNeedsApproval = halo.pendingApprovals.length > 0 || halo.status === "awaiting_approval";
+  const haloError = halo.status === "error";
+  const haloUserTakeover = halo.status === "user_takeover";
+  const haloActive = halo.armed || halo.status === "armed" || halo.status === "acting";
+  const haloLabel = haloNeedsApproval
+    ? "HALO — Approval needed"
+    : haloError
+      ? "HALO — Error"
+      : haloUserTakeover
+        ? "HALO — Paused (user takeover)"
+        : haloActive
+          ? "HALO — Live hands-free (click to stop, right-click for settings)"
+          : "HALO — Click to start hands-free control (right-click for settings)";
+
   return (
     <SidebarMenu
-      className={cn("flex-row items-center", !isOnUtilityPage && "max-sm:justify-between")}
+      className={cn(
+        "flex-row flex-wrap items-center",
+        !isOnUtilityPage && "max-sm:justify-between",
+      )}
     >
       {isOnUtilityPage ? (
         <SidebarMenuItem className="min-w-0 flex-1">
@@ -330,6 +388,36 @@ export const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             label="Usage"
             onClick={handleUsageClick}
           />
+          <SidebarUtilityItem
+            icon={
+              <span
+                className={cn(
+                  "relative inline-flex items-center justify-center rounded-sm",
+                  haloNeedsApproval
+                    ? "text-warning-foreground"
+                    : haloError
+                      ? "text-destructive"
+                      : haloUserTakeover
+                        ? "text-warning-foreground"
+                        : haloActive
+                          ? "text-success-foreground"
+                          : "text-(--sidebar-icon-color) group-hover/menu-item:text-sidebar-foreground",
+                )}
+              >
+                <HaloIcon />
+                <HaloStatusDot
+                  status={halo.status}
+                  armed={halo.armed}
+                  pendingApprovalsCount={halo.pendingApprovals.length}
+                  className="absolute -top-1 -right-1 size-2 ring-2 ring-sidebar"
+                />
+              </span>
+            }
+            label={haloLabel}
+            tooltip="HALO"
+            onClick={handleHaloClick}
+            onContextMenu={handleHaloContextMenu}
+          />
         </>
       )}
       <SidebarUpdatePill />
@@ -338,6 +426,7 @@ export const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 });
 
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+  useHaloBridge();
   return (
     <SidebarFooter>
       <SidebarThreadUndoNotice />

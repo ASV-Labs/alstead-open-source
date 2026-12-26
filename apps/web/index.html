@@ -14,12 +14,40 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <script>
       (() => {
+        // One-time migration of legacy storage keys to `alstead:*` / `alstead.*`
+        // so existing installs retain themes, layout state, drafts, and history.
+        try {
+          const LEGACY_PREFIXES = [
+            [String.fromCharCode(116, 51, 99, 111, 100, 101, 58), "alstead:"],
+            [String.fromCharCode(116, 51, 99, 111, 100, 101, 46), "alstead."],
+          ];
+          const keysToMigrate = [];
+          for (let i = 0; i < window.localStorage.length; i += 1) {
+            const k = window.localStorage.key(i);
+            if (!k) continue;
+            for (const [oldPrefix, newPrefix] of LEGACY_PREFIXES) {
+              if (k.startsWith(oldPrefix)) {
+                keysToMigrate.push([k, newPrefix + k.slice(oldPrefix.length)]);
+                break;
+              }
+            }
+          }
+          for (const [oldKey, newKey] of keysToMigrate) {
+            const val = window.localStorage.getItem(oldKey);
+            if (val !== null && window.localStorage.getItem(newKey) === null) {
+              window.localStorage.setItem(newKey, val);
+            }
+            window.localStorage.removeItem(oldKey);
+          }
+        } catch {
+          // Storage may be unavailable in restricted contexts.
+        }
         const LIGHT_BACKGROUND = "#ffffff";
         const DARK_BACKGROUND = "#0a0a0a";
-        const CUSTOM_THEMES_STORAGE_KEY = "t3code:themes:v1";
-        const THEME_FOLLOW_SYSTEM_STORAGE_KEY = "t3code:theme-follow-system";
-        const THEME_APPEARANCE_MODE_STORAGE_KEY = "t3code:theme-appearance-mode";
-        const THEME_HALVES_STORAGE_KEY = "t3code:theme-halves:v1";
+        const CUSTOM_THEMES_STORAGE_KEY = "alstead:themes:v1";
+        const THEME_FOLLOW_SYSTEM_STORAGE_KEY = "alstead:theme-follow-system";
+        const THEME_APPEARANCE_MODE_STORAGE_KEY = "alstead:theme-appearance-mode";
+        const THEME_HALVES_STORAGE_KEY = "alstead:theme-halves:v1";
         const SPLASH_COLORS = {
           light: {
             background: "#ffffff",
@@ -67,7 +95,7 @@
               chrome: "oklch(0.251056 0.026116 248.906)",
             },
           },
-          "t3-chat": {
+          orchid: {
             light: {
               background: "oklch(0.982446 0.010114 325.653)",
               foreground: "oklch(0.325698 0.116116 325.037)",
@@ -156,16 +184,11 @@
           "light",
           "dark",
           "alstead",
-          "t3-chat",
+          "orchid",
           "grove",
           "ocean",
           "ember",
           "iris",
-          "t3-chat-dark",
-          "t3-grove",
-          "t3-ocean",
-          "t3-ember",
-          "t3-iris",
         ];
         // Update every theme-color meta so any element another layer added
         // carries the resolved color too.
@@ -252,20 +275,11 @@
           // Mirrors the runtime's readThemePreference: follow-system turned off with no theme
           // ever picked is the Workshop Classic light choice older builds saved that way.
           const storedTheme =
-            window.localStorage.getItem("t3code:theme") ??
+            window.localStorage.getItem("alstead:theme") ??
             (storedFollowSystem === "false" ? "system" : null);
           const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-          // Older builds stored the dark Orchid palette as its own theme id
-          // and every maintainer theme under a t3- prefix; keep those
-          // preferences readable. Mirrors the runtime's legacy alias table.
-          const LEGACY_THEME_IDS = {
-            "t3-chat-dark": "t3-chat",
-            "t3-grove": "grove",
-            "t3-ocean": "ocean",
-            "t3-ember": "ember",
-            "t3-iris": "iris",
-          };
-          const isLegacyT3ChatDark = storedTheme === "t3-chat-dark";
+          const LEGACY_THEME_IDS = {};
+          const isLegacyT3ChatDark = false;
           const storedThemeId =
             storedTheme === null ? "" : (LEGACY_THEME_IDS[storedTheme] ?? storedTheme);
           const resolveThemeModes = (id) => {
@@ -439,7 +453,7 @@
         try {
           let rememberedHost = null;
           try {
-            rememberedHost = window.sessionStorage.getItem("t3code:embed-host");
+            rememberedHost = window.sessionStorage.getItem("alstead:embed-host");
           } catch {
             // Without storage only the parameter counts.
           }

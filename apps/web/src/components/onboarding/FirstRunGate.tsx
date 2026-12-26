@@ -174,13 +174,13 @@ export function FirstRunGate({
   // The timer starts after settings hydrate so slow local hydration does not
   // show a false connection failure.
   useEffect(() => {
-    if (!enabled || decision !== "pending" || !hydrated) return;
+    if ((!enabled && !hostedStatic) || decision !== "pending" || !hydrated) return;
     const timer = window.setTimeout(
       () => setGateState((state) => transitionFirstRunGateState(state, { type: "timeout" })),
       FIRST_RUN_DECISION_TIMEOUT_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [decision, enabled, hydrated]);
+  }, [decision, enabled, hostedStatic, hydrated]);
 
   useEffect(() => {
     if (decision === "wizard" && pathname !== "/welcome") {

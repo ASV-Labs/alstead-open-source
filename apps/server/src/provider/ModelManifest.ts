@@ -4,7 +4,7 @@
  *
  * Provider catalogs and legacy classification live in `model-manifest.json`.
  * The bundled copy ships with every build. Haven fetches no remote copy unless
- * `T3CODE_MODEL_MANIFEST_URL` names one (for example your own repository's raw
+ * `ALSTEAD_MODEL_MANIFEST_URL` names one (for example your own repository's raw
  * file): a hard fork must not let another project's `main` change which models
  * it offers. With a URL, preference order is remote, then the last successful
  * on-disk copy, then the bundle. A failed fetch never fails a provider check.
@@ -18,7 +18,7 @@ import {
   ModelCapabilities,
   TrimmedNonEmptyString,
   type ProviderDriverKind,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -31,15 +31,15 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { writeFileStringAtomically } from "@alstead/shared/atomicWrite";
 import { ServerConfig } from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { hasValidClaudeManifestAdapters } from "./ClaudeModelManifest.ts";
 import bundledManifestJson from "./model-manifest.json" with { type: "json" };
 import { ProviderCompatibilityPolicy } from "./providerCompatibility.ts";
-import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
+import * as ModelCatalog from "@alstead/provider-core/server/ModelCatalog";
 
-const ModelManifestUrlConfig = Config.String("T3CODE_MODEL_MANIFEST_URL").pipe(Config.option);
+const ModelManifestUrlConfig = Config.String("ALSTEAD_MODEL_MANIFEST_URL").pipe(Config.option);
 
 /** How long a fetched manifest stays fresh before the next probe re-fetches. */
 const MANIFEST_TTL_MS = 60 * 60 * 1000;
@@ -206,7 +206,7 @@ export class ModelManifest extends Context.Service<
      * the teardown of whichever instance happened to trigger it. */
     readonly refreshInBackground: Effect.Effect<void>;
   }
->()("t3/provider/ModelManifest") {}
+>()("@alstead/server/provider/ModelManifest") {}
 
 /** Constant service backing the bundled-data test layer. */
 const BundledOnlyModelManifest: ModelManifest["Service"] = {

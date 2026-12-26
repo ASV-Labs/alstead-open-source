@@ -4,6 +4,7 @@ import { receiveProviderAuthCallback, cancelProviderAuthCallback } from "./metho
 import * as DesktopIpc from "./DesktopIpc.ts";
 import { installNotificationBadge } from "./methods/notificationBadge.ts";
 import { installPhoneAccess } from "./methods/phoneAccess.ts";
+import { installDesktopHaloIpcHandlers } from "../halo/DesktopHalo.ts";
 import {
   configureHerd,
   hideHerd,
@@ -95,6 +96,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   const ipc = yield* DesktopIpc.DesktopIpc;
   yield* installNotificationBadge();
   yield* installPhoneAccess();
+  yield* installDesktopHaloIpcHandlers();
   yield* installHerdPanelCleanup();
   yield* ipc.handle(configureHerd);
   yield* ipc.handle(openHerdThread);

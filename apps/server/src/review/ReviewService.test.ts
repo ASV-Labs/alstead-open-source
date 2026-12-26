@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId } from "@alstead/contracts";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -205,6 +205,25 @@ describe("ReviewService", () => {
       assert.strictEqual(result.cwd, workspaceRoot);
       assert.deepStrictEqual(result.sources, []);
       assert.deepStrictEqual(detectCalls, [{ cwd: workspaceRoot }]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("allows workspace subdirectories whose name starts with '..'", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-workspace-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-base-" });
+      const dotdotSubdir = `${workspaceRoot}/..cache`;
+      yield* fs.makeDirectory(dotdotSubdir);
+      const detectCalls: Array<{ readonly cwd: string }> = [];
+
+      const result = yield* Effect.gen(function* () {
+        const review = yield* ReviewService.ReviewService;
+        return yield* review.getDiffPreview({ cwd: dotdotSubdir });
+      }).pipe(Effect.provide(layer({ workspaceRoot, baseDir, detectCalls })));
+
+      assert.strictEqual(result.cwd, dotdotSubdir);
+      assert.deepStrictEqual(detectCalls, [{ cwd: dotdotSubdir }]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

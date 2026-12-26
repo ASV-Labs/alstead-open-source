@@ -1,5 +1,5 @@
-import { PAIRING_TOKEN_PARAM } from "@t3tools/contracts/alsteadContract";
-import { readHostedPairingRequest } from "@t3tools/shared/remote";
+import { PAIRING_TOKEN_PARAM } from "@alstead/contracts/alsteadContract";
+import { readHostedPairingRequest } from "@alstead/shared/remote";
 import * as Schema from "effect/Schema";
 
 const MOBILE_PAIRING_URL_PARAM = "pairingUrl";

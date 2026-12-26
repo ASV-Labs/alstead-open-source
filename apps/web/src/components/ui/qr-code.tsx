@@ -1,5 +1,5 @@
-import { memo } from "react";
-import { QrCode } from "@t3tools/shared/qrCode";
+import { memo, useMemo } from "react";
+import { QrCode } from "@alstead/shared/qrCode";
 
 type QRCodeSvgProps = {
   value: string;
@@ -59,7 +59,27 @@ export const QRCodeSvg = memo(function QRCodeSvg({
   foregroundColor = "#000",
   backgroundColor = "#fff",
 }: QRCodeSvgProps) {
-  const qrCode = QrCode.encodeText(value, ERROR_CORRECTION_LEVELS[level]);
+  const qrCode = useMemo(() => {
+    try {
+      return QrCode.encodeText(value, ERROR_CORRECTION_LEVELS[level]);
+    } catch {
+      return null;
+    }
+  }, [level, value]);
+
+  if (qrCode === null) {
+    return (
+      <div
+        role="status"
+        aria-label={title ? `${title} (unavailable)` : "QR code unavailable"}
+        className={`flex items-center justify-center p-2 text-center text-2xs text-muted-foreground ${className ?? ""}`.trim()}
+        style={{ width: size, height: size, backgroundColor }}
+      >
+        QR code unavailable — copy the link instead.
+      </div>
+    );
+  }
+
   const viewBoxSize = qrCode.size + marginSize * 2;
 
   return (

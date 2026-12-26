@@ -29,7 +29,41 @@ const SIDEBAR_WIDTH = "16rem";
 const SIDEBAR_WIDTH_MOBILE = "calc(100vw - var(--spacing(3)))";
 const SIDEBAR_WIDTH_ICON = "3rem";
 const SIDEBAR_RESIZE_DEFAULT_MIN_WIDTH = 16 * 16;
+export const SIDEBAR_MOBILE_BREAKPOINT_PX = 768;
 const SIDEBAR_TITLEBAR_CONTROL_SIZE = "max-sm:[--workspace-titlebar-control-size:--spacing(8)]";
+
+export function resolveSidebarIsMobile(input: {
+  matchesMediaQuery: boolean;
+  viewportWidth: number | null;
+  breakpointPx?: number;
+}): boolean {
+  const breakpointPx = input.breakpointPx ?? SIDEBAR_MOBILE_BREAKPOINT_PX;
+  return (
+    input.matchesMediaQuery || (input.viewportWidth !== null && input.viewportWidth < breakpointPx)
+  );
+}
+
+function subscribeToSidebarViewportWidth(onChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("resize", onChange);
+  return () => window.removeEventListener("resize", onChange);
+}
+
+function readSidebarViewportWidth(): number | null {
+  return typeof window === "undefined" ? null : window.innerWidth;
+}
+
+function readSidebarViewportWidthServer(): number | null {
+  return null;
+}
+
+function useSidebarViewportWidth(): number | null {
+  return React.useSyncExternalStore(
+    subscribeToSidebarViewportWidth,
+    readSidebarViewportWidth,
+    readSidebarViewportWidthServer,
+  );
+}
 
 type SidebarContextProps = {
   state: ResponsiveSidebarState;
@@ -106,6 +140,7 @@ function SidebarProvider({
   defaultOpen = true,
   open: openProp,
   onOpenChange: setOpenProp,
+  mobileBreakpoint = SIDEBAR_MOBILE_BREAKPOINT_PX,
   className,
   style,
   children,
@@ -114,8 +149,15 @@ function SidebarProvider({
   defaultOpen?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  mobileBreakpoint?: number;
 }) {
-  const isMobile = useIsMobile();
+  const matchesMediaQuery = useIsMobile();
+  const viewportWidth = useSidebarViewportWidth();
+  const isMobile = resolveSidebarIsMobile({
+    matchesMediaQuery,
+    viewportWidth,
+    breakpointPx: mobileBreakpoint,
+  });
   const [openMobile, setOpenMobile] = React.useState(false);
   const [mobileSheetMounted, setMobileSheetMounted] = React.useState(false);
   const setMobileSheetElement = React.useCallback((element: HTMLDivElement | null) => {
@@ -136,12 +178,14 @@ function SidebarProvider({
       }
 
       // This sets the cookie to keep the sidebar state.
-      await cookieStore.set({
-        expires: Date.now() + SIDEBAR_COOKIE_MAX_AGE * 1000,
-        name: SIDEBAR_COOKIE_NAME,
-        path: "/",
-        value: String(openState),
-      });
+      if (typeof cookieStore !== "undefined") {
+        await cookieStore.set({
+          expires: Date.now() + SIDEBAR_COOKIE_MAX_AGE * 1000,
+          name: SIDEBAR_COOKIE_NAME,
+          path: "/",
+          value: String(openState),
+        });
+      }
     },
     [setOpenProp, open],
   );
@@ -184,7 +228,7 @@ function SidebarProvider({
       <div
         // Inset layouts opt into bg-sidebar through className.
         className={cn(
-          "group/sidebar-wrapper flex min-h-svh w-full",
+          "group/sidebar-wrapper flex min-h-svh w-full min-w-0 max-w-full overflow-x-clip",
           SIDEBAR_TITLEBAR_CONTROL_SIZE,
           className,
         )}
@@ -299,7 +343,7 @@ function Sidebar({
           <SheetPopup
             ref={setMobileSheetElement}
             className={cn(
-              "w-(--sidebar-width) max-w-none bg-sidebar surface-grain p-0 text-sidebar-foreground",
+              "w-(--sidebar-width) max-w-none bg-sidebar surface-grain p-0 text-sidebar-foreground md:max-w-80",
               className,
             )}
             data-mobile="true"

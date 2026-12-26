@@ -1,7 +1,7 @@
 import {
   OrchestratorMcpScheduleTaskInput,
   OrchestratorMcpUpdateScheduledTaskInput,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import { Tool } from "effect/ai";
 import * as Schema from "effect/Schema";
@@ -33,7 +33,7 @@ describe("orchestrator MCP tool guidance", () => {
     assert.include(DelegateTaskTool.description ?? "", "call delegate_task again");
     assert.include(DelegateTaskTool.description ?? "", "childThreadId is backing storage");
     assert.include(
-      OrchestratorToolkit.tools.t3_thread_send.description ?? "",
+      OrchestratorToolkit.tools.alstead_thread_send.description ?? "",
       "a requested follow-up creates a fresh task",
     );
     assert.include(

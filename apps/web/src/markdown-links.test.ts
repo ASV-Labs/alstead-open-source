@@ -58,10 +58,8 @@ describe("rewriteMarkdownFileUriHref", () => {
     ).toBe("D:/Programme/t3code/apps/web/src/components/chat/OpenInPicker.tsx#L69");
   });
 
-  it("preserves file uri authorities as windows UNC paths", () => {
-    expect(rewriteMarkdownFileUriHref("file://server/share/workspace-image.svg")).toBe(
-      "\\\\server\\share\\workspace-image.svg",
-    );
+  it("blocks remote file uri authorities instead of rewriting them to UNC paths", () => {
+    expect(rewriteMarkdownFileUriHref("file://server/share/workspace-image.svg")).toBeNull();
   });
 
   it("treats a localhost file uri as a local path", () => {
@@ -297,5 +295,31 @@ it("routes the project-root code link to the workspace explorer", () => {
   expect(resolveInlineCodeFileLinkMeta(cwd, cwd)).toMatchObject({
     workspaceRelativePath: ".",
     filePath: cwd,
+  });
+});
+
+describe("remote and UNC file:// URI blocking", () => {
+  it.each([
+    "file://evil.com/share/x.exe",
+    "file://EVIL.COM/share/payload.bat",
+    "file:////evil.com/share/x.exe",
+    "file:///%5c%5cevil.com/share/x.exe",
+    "file:\\server\\share\\x.exe",
+    "file://\\server\\share\\x.exe",
+    "file:/\\server\\share\\x.exe",
+    "file:///\\\\server\\share\\x.exe",
+    "FILE:\\server\\share\\x.exe",
+  ])("rejects unsafe remote/UNC URI %s", (href) => {
+    expect(rewriteMarkdownFileUriHref(href)).toBeNull();
+    expect(resolveMarkdownFileLinkMeta(href, "/repo/project")).toBeNull();
+  });
+
+  it("continues to allow local file:/// and file://localhost/ URIs", () => {
+    expect(rewriteMarkdownFileUriHref("file:///repo/project/src/index.ts#L10")).toBe(
+      "/repo/project/src/index.ts#L10",
+    );
+    expect(rewriteMarkdownFileUriHref("file://localhost/repo/project/src/index.ts")).toBe(
+      "/repo/project/src/index.ts",
+    );
   });
 });

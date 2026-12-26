@@ -22,18 +22,19 @@ import type {
   ScheduledTaskWebhookDeliveryOutcome,
   ScheduledTaskWebhookDeliverySummary,
   ThreadId,
-} from "@t3tools/contracts";
-import { DEFAULT_WEBHOOK_PROMPT } from "@t3tools/client-runtime/scheduled-task-webhook";
+  RuntimeMode,
+} from "@alstead/contracts";
+import { DEFAULT_WEBHOOK_PROMPT } from "@alstead/client-runtime/scheduled-task-webhook";
 import {
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
   ProviderInstanceId,
   resolveEnvironmentMachineKind,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 
 import { formatRelativeTime } from "../../timestampFormat";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
@@ -45,7 +46,7 @@ import {
 } from "../../providerInstances";
 import { usePrimaryCloudLinkState } from "../../cloud/primaryCloudLinkState";
 import { requestConfirmDialog } from "../../confirmDialog";
-import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
+import { webhookAddress } from "@alstead/client-runtime/webhook-address";
 import { Link } from "@tanstack/react-router";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import {
@@ -59,11 +60,11 @@ import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { WorktreeBaseBranchPicker } from "../WorktreeBaseBranchPicker";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@alstead/contracts";
 import { readEnvironmentScope } from "~/state/session";
 import { useSettingsScope } from "./SettingsScopeContext";
 import {
-  WEBHOOK_SIGNATURE_DEFAULTS,
+  DEFAULT_SCHEDULED_TASK_DRAFT,
   matchesScheduledTaskScope,
   scheduleFromDraft,
   scheduledTaskDefaultModel,
@@ -76,6 +77,7 @@ import { Label } from "../ui/label";
 import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuSeparator } from "../ui/menu";
 import { ToggleGroup, Toggle } from "../ui/toggle-group";
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription, EmptyMedia } from "../ui/empty";
+import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -113,31 +115,7 @@ const WORKSPACE_MODE_LABELS: Record<WorkspaceMode, string> = {
   existing_worktree: "Use a specific checkout",
 };
 
-const EMPTY_DRAFT: DraftState = {
-  editingId: null,
-  title: "",
-  prompt: "",
-  enabled: true,
-  scheduleMode: "fixed",
-  intervalMinutes: "15",
-  timeOfDay: "09:00",
-  weekdays: new Set([1, 2, 3, 4, 5]),
-  projectId: "",
-  threadId: "",
-  workspaceMode: "worktree",
-  baseRef: "main",
-  startFromOrigin: true,
-  existingWorktreePath: "",
-  modelKey: "",
-  runtimeMode: "full-access",
-  interactionMode: "default",
-  baseModelSelection: null,
-  signatureEnabled: false,
-  ...WEBHOOK_SIGNATURE_DEFAULTS,
-  signatureSecret: "",
-  maxDeliveryAgeMinutes: "",
-  gateScript: "",
-};
+const EMPTY_DRAFT: DraftState = DEFAULT_SCHEDULED_TASK_DRAFT;
 
 /** Labelled field: a caption sitting above its control. */
 function Field({
@@ -1155,6 +1133,39 @@ function ScheduledTaskEditorDialog({
                   setDraft((current) => ({ ...current, modelKey: `${instanceId}:${model}` }))
                 }
               />
+            </Field>
+
+            <Field label="Permissions" htmlFor="scheduled-task-runtime-mode">
+              <Select
+                value={draft.runtimeMode}
+                onValueChange={(value) => {
+                  if (runtimeModeOptions.includes(value as RuntimeMode)) {
+                    setDraft((current) => ({ ...current, runtimeMode: value as RuntimeMode }));
+                  }
+                }}
+              >
+                <SelectTrigger size="sm" id="scheduled-task-runtime-mode">
+                  <SelectValue>{runtimeModeConfig[draft.runtimeMode].label}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {runtimeModeOptions.map((mode) => (
+                    <SelectItem key={mode} value={mode}>
+                      {runtimeModeConfig[mode].label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+              <p
+                className={
+                  draft.runtimeMode === "full-access"
+                    ? "text-xs text-warning"
+                    : "text-xs text-muted-foreground"
+                }
+              >
+                {draft.runtimeMode === "full-access"
+                  ? "Runs commands and edits without approval prompts on every triggered run."
+                  : runtimeModeConfig[draft.runtimeMode].description}
+              </p>
             </Field>
 
             <div className="space-y-3">

@@ -5,12 +5,12 @@ import type {
   ProjectId,
   RuntimeMode,
   ServerConfig as T3ServerConfig,
-} from "@t3tools/contracts";
-import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts";
+} from "@alstead/contracts";
+import { resolveProjectProviderInstanceEnabled } from "@alstead/contracts";
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
   getProviderOptionDescriptors,
-} from "@t3tools/shared/model";
+} from "@alstead/shared/model";
 
 export type ModelOption = {
   readonly key: string;

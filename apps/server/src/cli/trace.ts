@@ -3,7 +3,7 @@
  * the local server trace file and its rotated backups. It reads the files
  * directly, so it works while the server is stalled or stopped.
  */
-import { PositiveInt } from "@t3tools/contracts";
+import { PositiveInt } from "@alstead/contracts";
 import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
@@ -181,9 +181,9 @@ const traceSummaryCommand = Command.make("summary", {
   Command.withHandler(
     Effect.fn("cli.trace.summary")(function* (flags) {
       const fs = yield* FileSystem.FileSystem;
-      // T3CODE_TRACE_FILE, else the userdata trace file for --base-dir or the
+      // ALSTEAD_TRACE_FILE, else the userdata trace file for --base-dir or the
       // home's environment variable. Implicit dev runs write elsewhere; set
-      // T3CODE_TRACE_FILE.
+      // ALSTEAD_TRACE_FILE.
       const envHome = yield* WorkshopHomeConfig;
       const baseDir = yield* resolveBaseDir(Option.getOrUndefined(flags.baseDir) ?? envHome);
       const traceFilePath =

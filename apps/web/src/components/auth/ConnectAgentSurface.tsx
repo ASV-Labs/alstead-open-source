@@ -4,9 +4,9 @@ import {
   AuthMcpApprovalError,
   AuthMcpClientAccess,
   type AuthMcpAuthorizationRequest,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
-import { isLoopbackHost } from "@t3tools/shared/preview";
+import { isLoopbackHost } from "@alstead/shared/preview";
 import { EyeIcon, type LucideIcon } from "lucide-react";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -37,8 +37,18 @@ const accessConfig: Record<
 };
 
 /** A CLI agent's callback is a loopback address; a hosted agent's is its own server. */
-function redirectsToThisComputer(redirectHost: string): boolean {
-  return isLoopbackHost(new URL(`http://${redirectHost}`).hostname);
+export function redirectsToThisComputer(redirectHost: string): boolean {
+  const trimmed = redirectHost.trim();
+  if (trimmed.length === 0) return false;
+  const candidate =
+    trimmed.includes(":") && !trimmed.startsWith("[") && !/^[^:]+:\d+$/.test(trimmed)
+      ? `[${trimmed}]`
+      : trimmed;
+  try {
+    return isLoopbackHost(new URL(`http://${candidate}`).hostname);
+  } catch {
+    return false;
+  }
 }
 
 type Loaded =

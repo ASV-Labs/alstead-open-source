@@ -3,7 +3,7 @@ import type {
   DesktopAppStageLabel,
   DesktopRuntimeArch,
   DesktopRuntimeInfo,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -18,8 +18,9 @@ import * as DesktopConfig from "./DesktopConfig.ts";
 import { resolveLinuxDesktopEntryName } from "./DesktopEarlyElectronStartup.ts";
 import { resolveDesktopBaseDir, resolveDesktopStateDir } from "./DesktopStatePaths.ts";
 import { isNightlyDesktopVersion } from "../updates/updateChannels.ts";
-import { legacyHavenHomePath } from "@t3tools/shared/havenHome";
-import type { OtlpProtocol } from "@t3tools/shared/observability";
+import { legacyHavenHomePath } from "@alstead/shared/havenHome";
+import { isStrictLoopbackUrl } from "@alstead/shared/loopbackUrl";
+import type { OtlpProtocol } from "@alstead/shared/observability";
 
 export interface MakeDesktopEnvironmentInput {
   readonly dirname: string;
@@ -100,7 +101,7 @@ export class DesktopEnvironment extends Context.Service<
     readonly resolvePickFolderDefaultPath: (rawOptions: unknown) => Option.Option<string>;
     readonly resolveResourcePathCandidates: (fileName: string) => readonly string[];
   }
->()("@t3tools/desktop/app/DesktopEnvironment") {}
+>()("@alstead/desktop/app/DesktopEnvironment") {}
 
 const APP_BASE_NAME = "Alstead Workshop";
 
@@ -174,7 +175,14 @@ const make = Effect.fn("desktop.environment.make")(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const config = yield* DesktopConfig.DesktopConfig;
   const homeDirectory = input.homeDirectory;
-  const devServerUrl = config.devServerUrl;
+  // Packaged production builds must never honor VITE_DEV_SERVER_URL, and unpackaged
+  // dev builds only accept strict loopback origins to prevent remote-origin IPC/CSP takeover.
+  const devServerUrl = input.isPackaged
+    ? Option.none<URL>()
+    : Option.filter(
+        config.devServerUrl,
+        (url) => url.username === "" && url.password === "" && isStrictLoopbackUrl(url.origin),
+      );
   const isDevelopment = Option.isSome(devServerUrl);
   const appDataDirectory =
     input.platform === "win32"

@@ -363,4 +363,34 @@ describe("securityScan", () => {
     ].join("\n");
     expect(scanFileContent("src/clean.ts", benignSource, { isTestFile: false })).toHaveLength(0);
   });
+
+  it("catches lowercase env-style db_password=, secret=, token=, password= in file scan and outbound scrubbing", () => {
+    const highEntropyA = ["k9X2mP4q", "R6sT8uV0", "wX2yZ4aB", "6cD8eF1g"].join("");
+    const highEntropyB = ["mN3pQ5rS", "7tU9vW1x", "Y3zA5bC7", "dE9fG2hJ"].join("");
+    const highEntropyC = ["pQ2rS4tU", "6vW8xY0z", "A2bC4dE6", "fG8hJ1kL"].join("");
+    const highEntropyD = ["tU5vW7xY", "9zA1bC3d", "E5fG7hJ9", "kL2mN4pQ"].join("");
+
+    const envSource = [
+      `db_password=${highEntropyA}`,
+      `export secret="${highEntropyB}"`,
+      `token=${highEntropyC}`,
+      `const password = "${highEntropyD}";`,
+      `my_key=${highEntropyA}`,
+    ].join("\n");
+
+    const fileFindings = scanFileContent("deploy.env", envSource, { isTestFile: false });
+    expect(fileFindings.map((f) => f.line)).toEqual([1, 2, 3, 4, 5]);
+    expect(fileFindings.every((f) => f.ruleId === "secret.high-entropy-assignment")).toBe(true);
+    for (const finding of fileFindings) {
+      expect(finding.redactedSnippet).not.toContain(highEntropyA);
+      expect(finding.redactedSnippet).not.toContain(highEntropyB);
+      expect(finding.redactedSnippet).not.toContain(highEntropyC);
+      expect(finding.redactedSnippet).not.toContain(highEntropyD);
+    }
+
+    const outboundFindings = scanFileContent("cowork-reply.out", envSource, {
+      isOutboundScrubber: true,
+    });
+    expect(outboundFindings.map((f) => f.line)).toEqual([1, 2, 3, 4, 5]);
+  });
 });

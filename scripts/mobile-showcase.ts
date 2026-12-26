@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Host-side simulator and emulator automation uses Node subprocess and timing APIs directly.
 
-import { PAIRING_TOKEN_PARAM } from "@t3tools/contracts/alsteadContract";
+import { PAIRING_TOKEN_PARAM } from "@alstead/contracts/alsteadContract";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
@@ -423,7 +423,7 @@ function printUsage(config: ShowcaseConfig): void {
   NodeProcess.stdout.write(`App screenshot showcase
 
 Usage:
-  pnpm --filter @t3tools/mobile screenshots [options]
+  pnpm --filter @alstead/mobile screenshots [options]
 
 Options:
   --platform ios|android|all  Capture one platform (repeatable)

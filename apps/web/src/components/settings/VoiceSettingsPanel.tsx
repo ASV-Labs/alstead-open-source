@@ -7,8 +7,8 @@ import {
   selectEnvironmentSpeechModel,
   updateEnvironmentSpeechAcceleration,
   updateEnvironmentSpeechModelUnloadTimeout,
-} from "@t3tools/client-runtime/voice-input";
-import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+} from "@alstead/client-runtime/voice-input";
+import type { PreparedConnection } from "@alstead/client-runtime/connection";
 import {
   AuthSettingsWriteScope,
   DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
@@ -20,9 +20,9 @@ import {
   type SpeechCustomWords,
   type SpeechModelUnloadTimeout,
   type VoiceShortcutMode,
-} from "@t3tools/contracts";
-import { createModelSelection } from "@t3tools/shared/model";
-import { resolveSpeechPostProcessingModelSelection } from "@t3tools/shared/serverSettings";
+} from "@alstead/contracts";
+import { createModelSelection } from "@alstead/shared/model";
+import { resolveSpeechPostProcessingModelSelection } from "@alstead/shared/serverSettings";
 import {
   AudioLinesIcon,
   CheckIcon,
@@ -478,11 +478,11 @@ function CleanupModelRow() {
       serverScoped
       settingKeys={["speechPostProcessingModelSelection"]}
       {...searchableSetting("speech-post-processing-model")}
-      title="Cleanup model"
+      title="Post-processing model"
       description={
         dedicated
-          ? `Drafts on ${environment?.label ?? "this computer"} use this model for cleanup instead of the computer’s text generation model.`
-          : `Cleanup currently uses the text generation model on ${environment?.label ?? "this computer"}. Pick another model if you want a cheaper or faster one.`
+          ? `Drafts on ${environment?.label ?? "this computer"} use this model for everyday cleanup and the Slop-to-Prompt override toggle instead of the computer’s text generation model.`
+          : `Everyday cleanup and the Slop-to-Prompt override toggle currently use the text generation model on ${environment?.label ?? "this computer"}. Pick another model if you want a cheaper or faster one.`
       }
       resetAction={
         dedicated ? (
@@ -1135,8 +1135,7 @@ export function VoiceSettingsPanel() {
           : !model || model.state === "missing-model"
             ? "speech-models"
             : undefined,
-        "speech-post-processing-model":
-          cleanupEnabled && settingsScope ? undefined : "speech-post-processing",
+        "speech-post-processing-model": settingsScope ? undefined : "speech-post-processing",
         "speech-correction-word": cleanupEnabled ? undefined : "speech-post-processing",
       }}
     >
@@ -1422,7 +1421,7 @@ export function VoiceSettingsPanel() {
             />
           </SettingsRow>
         ) : null}
-        {cleanupEnabled && settingsScope !== null ? <CleanupModelRow /> : null}
+        {settingsScope !== null ? <CleanupModelRow /> : null}
         {cleanupEnabled ? (
           <SettingsRow
             {...searchableSetting("speech-correction-word")}

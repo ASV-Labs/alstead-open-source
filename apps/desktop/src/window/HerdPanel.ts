@@ -1,5 +1,7 @@
+import * as Option from "effect/Option";
 import * as Electron from "electron";
 
+import * as ElectronShell from "../electron/ElectronShell.ts";
 import { HERD_PANEL_SHOWN_CHANNEL } from "../ipc/channels.ts";
 
 /**
@@ -121,12 +123,32 @@ function createPanel(options: HerdPanelWindowOptions): Electron.BrowserWindow {
   window.on("closed", () => {
     if (panel === window) panel = null;
   });
-  // Links inside the panel open in the browser, never in the panel.
+  // Links inside the panel open in the browser via strict URL validation, never in the panel.
+  const panelUrl = herdPanelUrl(options.applicationUrl);
+  const panelOrigin = new URL(panelUrl).origin;
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) void Electron.shell.openExternal(url);
+    const safeExternal = ElectronShell.parseSafeExternalUrl(url);
+    if (Option.isSome(safeExternal)) {
+      void Electron.shell.openExternal(safeExternal.value);
+    }
     return { action: "deny" };
   });
-  void window.loadURL(herdPanelUrl(options.applicationUrl)).catch(() => undefined);
+  window.webContents.on("will-navigate", (event, url) => {
+    let targetOrigin: string | null = null;
+    try {
+      targetOrigin = new URL(url).origin;
+    } catch {
+      targetOrigin = null;
+    }
+    if (targetOrigin !== panelOrigin) {
+      event.preventDefault();
+      const safeExternal = ElectronShell.parseSafeExternalUrl(url);
+      if (Option.isSome(safeExternal)) {
+        void Electron.shell.openExternal(safeExternal.value);
+      }
+    }
+  });
+  void window.loadURL(panelUrl).catch(() => undefined);
   return window;
 }
 

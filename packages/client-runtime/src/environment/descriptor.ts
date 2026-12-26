@@ -1,4 +1,4 @@
-import { LEGACY_DESCRIPTOR_PATH } from "@t3tools/contracts/alsteadContract";
+import { LEGACY_DESCRIPTOR_PATH } from "@alstead/contracts/alsteadContract";
 import * as Effect from "effect/Effect";
 
 import { environmentEndpointUrl } from "./endpoint.ts";

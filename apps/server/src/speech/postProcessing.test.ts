@@ -13,9 +13,9 @@ import {
   ProviderInstanceId,
   type ModelSelection,
   type ServerProvider,
-} from "@t3tools/contracts";
-import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
-import { createModelSelection } from "@t3tools/shared/model";
+} from "@alstead/contracts";
+import type { ProviderInstance } from "@alstead/provider-core/server/driver";
+import { createModelSelection } from "@alstead/shared/model";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -46,7 +46,11 @@ const snapshot = (
   ...overrides,
 });
 
-const instanceFor = (provider: ServerProvider, calls: Array<ModelSelection>): ProviderInstance =>
+const instanceFor = (
+  provider: ServerProvider,
+  calls: Array<ModelSelection>,
+  prompts: Array<string>,
+): ProviderInstance =>
   ({
     instanceId: provider.instanceId,
     driverKind: provider.driver,
@@ -67,6 +71,7 @@ const instanceFor = (provider: ServerProvider, calls: Array<ModelSelection>): Pr
       generateTranscriptionPostProcessing: (input) =>
         Effect.sync(() => {
           calls.push(input.modelSelection);
+          prompts.push(input.prompt);
           return { transcription: `cleaned by ${provider.instanceId}` };
         }),
     }),
@@ -76,9 +81,13 @@ const cleanUp = (input: {
   readonly markLocal: boolean;
   readonly local?: Partial<ServerProvider>;
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  readonly intent?: "cleanup" | "prompt";
+  readonly transcript?: string;
+  readonly customPrompt?: { mode: "default" | "custom"; customInstructions: string };
 }) =>
   Effect.gen(function* () {
     const calls: Array<ModelSelection> = [];
+    const prompts: Array<string> = [];
     const local = snapshot(localId, pi, {
       models: [
         { slug: "default", name: "Default", isCustom: false, capabilities: null },
@@ -88,7 +97,7 @@ const cleanUp = (input: {
       ...input.local,
     });
     const codex = snapshot(codexId, ProviderDriverKind.make("codex"), {});
-    const instances = [instanceFor(codex, calls), instanceFor(local, calls)];
+    const instances = [instanceFor(codex, calls, prompts), instanceFor(local, calls, prompts)];
     const registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"] = {
       getInstance: (id) => Effect.succeed(instances.find((instance) => instance.instanceId === id)),
       listInstances: Effect.succeed(instances),
@@ -127,13 +136,17 @@ const cleanUp = (input: {
       return yield* postProcessing.process({
         options: {
           speechCustomWords: [],
-          speechPostProcessingPrompt: { mode: "default", customInstructions: "" },
+          speechPostProcessingPrompt: input.customPrompt ?? {
+            mode: "default",
+            customInstructions: "",
+          },
+          ...(input.intent ? { intent: input.intent } : {}),
         },
-        transcript: "um so add the local model switch",
+        transcript: input.transcript ?? "um so add the local model switch",
         draft: { text: "", selection: { start: 0, end: 0 } },
       });
     }).pipe(Effect.provide(layer), Effect.result);
-    return { calls, result };
+    return { calls, prompts, result };
   });
 
 describe("transcript cleanup with local models", () => {
@@ -181,5 +194,34 @@ describe("transcript cleanup with local models", () => {
       expect(automatic.calls).toEqual([DEFAULT_SERVER_SETTINGS.textGenerationModelSelection]);
       expect(pinned.calls).toEqual([picked]);
     }),
+  );
+
+  it.effect(
+    "uses Slop-to-Prompt instructions when intent is prompt, decoupled from custom cleanup instructions",
+    () =>
+      Effect.gen(function* () {
+        const { prompts, result } = yield* cleanUp({
+          markLocal: true,
+          intent: "prompt",
+          customPrompt: { mode: "custom", customInstructions: "NEVER USE THIS IN PROMPT MODE" },
+        });
+        expect(Result.isSuccess(result)).toBe(true);
+        expect(prompts[0]).toContain("dictation-to-prompt structurer");
+        expect(prompts[0]).not.toContain("NEVER USE THIS IN PROMPT MODE");
+      }),
+  );
+
+  it.effect(
+    "short-circuits filler-only transcripts in prompt mode without invoking the model",
+    () =>
+      Effect.gen(function* () {
+        const { calls, result } = yield* cleanUp({
+          markLocal: true,
+          intent: "prompt",
+          transcript: "um uh like okay",
+        });
+        expect(calls).toEqual([]);
+        expect(Result.isSuccess(result) && result.success.text).toBe("");
+      }),
   );
 });

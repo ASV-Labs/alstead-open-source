@@ -1,5 +1,5 @@
 import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
-import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
+import { historyResponseItems } from "@alstead/provider-core/server/handoffBudget";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import {
   mcpToolPresentation,
@@ -12,7 +12,7 @@ import {
   completeCodexTurnTokenUsage,
   type CodexTurnTokenUsageState,
 } from "../../provider/CodexTurnTokenUsage.ts";
-import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
+import type { ManagedServerProvider } from "@alstead/provider-core/server/snapshot";
 import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
 import {
   buildCodexInitializeParams,
@@ -31,13 +31,13 @@ import {
   OrchestrationV2ProviderGoal,
   ProviderDriverKind,
   type ProviderSetupError,
-} from "@t3tools/contracts";
-import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
-import { AgentScope } from "@t3tools/shared/AgentScope";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { dynamicToolTitle } from "@t3tools/shared/toolActivity";
-import { getModelSelectionStringOptionValue, modelSelectionsEqual } from "@t3tools/shared/model";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+} from "@alstead/contracts";
+import { SKILL_MENTION_PATTERN } from "@alstead/shared/composerInlineTokens";
+import { AgentScope } from "@alstead/shared/AgentScope";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { dynamicToolTitle } from "@alstead/shared/toolActivity";
+import { getModelSelectionStringOptionValue, modelSelectionsEqual } from "@alstead/shared/model";
+import { resolveSpawnCommand } from "@alstead/shared/shell";
 import type {
   ChatAttachment,
   OrchestrationV2AppThread,
@@ -65,7 +65,7 @@ import type {
   RuntimeMode,
   RuntimeRequestId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as CodexSchema from "effect-codex-app-server/schema";
@@ -91,13 +91,14 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { expandHomePath } from "@alstead/provider-core/server/pathExpansion";
 import {
   buildCodexAdditionalContext,
   buildCodexDeveloperInstructions,
 } from "../../provider/CodexDeveloperInstructions.ts";
 import {
   describeMcpElicitation,
+  isAlsteadHaloToolElicitation,
   toMcpElicitationResponse,
 } from "../../provider/CodexMcpElicitation.ts";
 import {
@@ -108,48 +109,53 @@ import {
   boundProviderEventForLogging,
   shouldPersistProviderEvent,
 } from "../../provider/EventNdjsonLogger.ts";
-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ProviderEventLoggers from "@alstead/provider-core/server/ProviderEventLoggers";
 import { codexAppServerArgs, resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
 import {
   type CodexGatewayLaunch,
   type CodexGatewaySource,
   makeCodexGatewaySource,
 } from "../../provider/codexGateway.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import type { McpToolProfile } from "@t3tools/provider-core/server/mcpToolProfile";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import {
+  mergeProviderInstanceEnvironment,
+  providerEnvAllowlistForDriver,
+  sanitizeProviderBaseEnvironment,
+} from "@alstead/provider-core/server/instanceEnvironment";
+import * as McpProviderSession from "@alstead/provider-core/server/mcpSession";
+import type { McpToolProfile } from "@alstead/provider-core/server/mcpToolProfile";
+import * as McpProviderSessions from "@alstead/provider-core/server/McpProviderSessions";
 import {
   MCP_APP_EXTENSION_ID,
   MCP_APP_MIME_TYPE,
   MCP_APP_OUTPUT_KEY,
   MCP_APP_RESOURCE_SCHEME,
-} from "@t3tools/shared/mcpApp";
+} from "@alstead/shared/mcpApp";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriver,
   type ProviderAdapterDriverCreateInput,
-} from "@t3tools/provider-core/server/adapterDriver";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import { backgroundWorkNotification } from "@t3tools/provider-core/server/notification";
+} from "@alstead/provider-core/server/adapterDriver";
+import * as ProviderContinuationRequests from "@alstead/provider-core/server/ProviderContinuationRequests";
+import { backgroundWorkNotification } from "@alstead/provider-core/server/notification";
 import {
+  classifyProviderFailure,
   makeProviderFailure,
   makeProviderFailureTurnItem,
   makeProviderRetryTurnItem,
-} from "@t3tools/provider-core/server/failure";
-import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+} from "@alstead/provider-core/server/failure";
+import { turnScopedSelectionTransition } from "@alstead/provider-core/server/selectionTransition";
 import {
   isProviderNativeImageAttachment,
   providerMessageTextWithAttachmentPaths,
-} from "@t3tools/provider-core/server/attachmentPrompt";
+} from "@alstead/provider-core/server/attachmentPrompt";
 import {
   makeSubagentChildThread,
   makeSubagentConversationArtifacts,
   subagentThreadTitle,
-} from "@t3tools/provider-core/server/subagentProjection";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+} from "@alstead/provider-core/server/subagentProjection";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
 
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
 export const CODEX_DRIVER_KIND = CODEX_PROVIDER;
@@ -1304,7 +1310,7 @@ export interface CodexAppServerClientFactoryShape {
 export class CodexAppServerClientFactory extends Context.Service<
   CodexAppServerClientFactory,
   CodexAppServerClientFactoryShape
->()("t3/orchestration-v2/Adapters/CodexAdapterV2/CodexAppServerClientFactory") {}
+>()("@alstead/server/orchestration-v2/Adapters/CodexAdapterV2/CodexAppServerClientFactory") {}
 
 /**
  * Config overrides sent with every `thread/start`, `thread/resume` and `thread/fork`.
@@ -1332,7 +1338,7 @@ export function codexThreadRuntimeParams(input: {
         ? {}
         : {
             mcp_servers: {
-              "t3-code": {
+              alstead: {
                 url: mcpSession.endpoint,
                 http_headers: {
                   Authorization: mcpSession.authorizationHeader,
@@ -1476,12 +1482,10 @@ function redactCodexProtocolValue(value: unknown): unknown {
       return "[REDACTED]";
     }
     const trimmed = value.trim();
-    if (
-      !(
-        (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-        (trimmed.startsWith("[") && trimmed.endsWith("]"))
-      )
-    ) {
+    if (!(
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    )) {
       return value;
     }
     try {
@@ -1626,7 +1630,9 @@ export const createCodexAdapterV2 = (
     return yield* makeCodexAdapterV2({
       instanceId,
       settings,
-      environment: yield* mergeProviderInstanceEnvironment(environment, hostEnvironment),
+      environment: yield* mergeProviderInstanceEnvironment(environment, hostEnvironment, {
+        allowlist: providerEnvAllowlistForDriver(CODEX_DRIVER_KIND),
+      }),
       clientFactory,
       crypto,
       fileSystem,
@@ -1679,7 +1685,10 @@ const layer: Layer.Layer<
     return yield* makeCodexAdapterV2({
       instanceId: CODEX_DEFAULT_INSTANCE_ID,
       settings: DEFAULT_CODEX_SETTINGS,
-      environment: hostEnvironment,
+      environment: sanitizeProviderBaseEnvironment(
+        hostEnvironment,
+        providerEnvAllowlistForDriver(CODEX_DRIVER_KIND),
+      ),
       clientFactory,
       crypto,
       fileSystem,
@@ -4552,17 +4561,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const notificationCode = codexErrorInfoCode(payload.error.codexErrorInfo);
             if (!payload.willRetry) {
+              const failureMessage =
+                payload.error.additionalDetails?.trim() || payload.error.message;
               context.latestProviderFailure = {
                 nativeMessage: payload.error.message,
-                failure: makeProviderFailure({
-                  message: payload.error.additionalDetails?.trim() || payload.error.message,
-                  code: notificationCode,
-                  class:
-                    notificationCode === "usageLimitExceeded" ||
+                failure: classifyProviderFailure(
+                  { code: notificationCode, message: failureMessage },
+                  {
+                    message: failureMessage,
+                    code: notificationCode,
+                    ...(notificationCode === "usageLimitExceeded" ||
                     notificationCode === "rateLimitExceeded"
-                      ? "usage_limit"
-                      : "provider_error",
-                }),
+                      ? { class: "usage_limit" as const }
+                      : {}),
+                  },
+                ).failure,
               };
               return;
             }
@@ -4576,20 +4589,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             };
             const code = codexErrorInfoCode(payload.error.codexErrorInfo);
             const additionalDetails = payload.error.additionalDetails?.trim();
-            const failure = makeProviderFailure({
-              message:
-                additionalDetails === undefined || additionalDetails.length === 0
-                  ? payload.error.message
-                  : additionalDetails,
-              code,
-              class:
-                code === "usageLimitExceeded" || code === "rateLimitExceeded"
-                  ? "usage_limit"
+            const retryMessage =
+              additionalDetails === undefined || additionalDetails.length === 0
+                ? payload.error.message
+                : additionalDetails;
+            const failure = classifyProviderFailure(
+              { code, message: retryMessage },
+              {
+                message: retryMessage,
+                code,
+                ...(code === "usageLimitExceeded" || code === "rateLimitExceeded"
+                  ? { class: "usage_limit" as const }
                   : code?.startsWith("http") === true || code?.startsWith("responseStream") === true
-                    ? "transport_error"
-                    : "provider_error",
-              retryable: true,
-            });
+                    ? { class: "transport_error" as const }
+                    : {}),
+                retryable: true,
+              },
+            ).failure;
             const itemOrdinal =
               previous?.itemOrdinal ??
               (yield* resolveItemOrdinal(context, `terminal-failure:${context.providerTurnId}`));
@@ -5306,6 +5322,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 action: "decline",
               } satisfies CodexSchema.McpServerElicitationRequestResponse;
             }
+            if (isAlsteadHaloToolElicitation(payload)) {
+              // HALO desktop tools enforce their own armed-state check,
+              // HaloGuard policy, FocusLease, and Voice HUD approval boundary.
+              return toMcpElicitationResponse(payload, "accept");
+            }
             const context =
               payload.turnId === undefined || payload.turnId === null
                 ? undefined
@@ -5575,15 +5596,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (input.failureCode === undefined ||
                   input.failureCode === previousFailure.failure.code)
                   ? previousFailure.failure
-                  : makeProviderFailure({
-                      message: input.failureMessage,
-                      code: input.failureCode,
-                      class:
-                        input.failureCode === "usageLimitExceeded" ||
+                  : classifyProviderFailure(
+                      { code: input.failureCode, message: input.failureMessage },
+                      {
+                        message: input.failureMessage,
+                        code: input.failureCode,
+                        ...(input.failureCode === "usageLimitExceeded" ||
                         input.failureCode === "rateLimitExceeded"
-                          ? "usage_limit"
-                          : "provider_error",
-                    });
+                          ? { class: "usage_limit" as const }
+                          : {}),
+                      },
+                    ).failure;
               return {
                 type: "turn.terminal",
                 driver: CODEX_PROVIDER,
@@ -6075,11 +6098,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Effect.flatMap((error) =>
             Effect.gen(function* () {
               const completedAt = yield* DateTime.now;
-              const failure = makeProviderFailure({
+              const failure = classifyProviderFailure(error, {
                 message: error.message,
                 class: "transport_error",
                 retryable: true,
-              });
+              }).failure;
               const interrupting = yield* Ref.get(interruptingNativeTurns);
               for (const context of (yield* Ref.get(activeTurns)).values()) {
                 yield* interrupting.has(context.nativeTurnId)

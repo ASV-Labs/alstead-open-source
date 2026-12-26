@@ -1,4 +1,4 @@
-import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@alstead/contracts";
 
 const COMPOSER_THREAD_RESULT_LIMIT = 5;
 

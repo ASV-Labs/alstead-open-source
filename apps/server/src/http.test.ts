@@ -13,7 +13,14 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Tracer from "effect/Tracer";
-import { HttpClient, HttpClientRequest, HttpRouter, HttpServerResponse } from "effect/http";
+import {
+  HttpBody,
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServerResponse,
+} from "effect/http";
+import { OtlpSerialization } from "effect/observability";
 import { openMediaFile } from "./assets/MediaFile.ts";
 
 import {
@@ -21,18 +28,20 @@ import {
   injectMcpAppCookieBootstrap,
   injectMcpAppThemeBootstrap,
   MCP_APP_MAX_HTML_BYTES,
-} from "@t3tools/shared/mcpApp";
+} from "@alstead/shared/mcpApp";
 import {
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSessionId,
   ORCHESTRATION_PROTOCOL_HEADER,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerConfig from "./config.ts";
 import * as CoworkService from "./cowork/CoworkService.ts";
+import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
 import { runMigrations } from "./persistence/Migrations.ts";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "@alstead/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import {
@@ -945,5 +954,53 @@ describe("A2A Agent Card route (GET /.well-known/agent-card.json)", () => {
           ),
         ),
       ),
+  );
+});
+
+describe("OTLP traces proxy route (POST /api/observability/v1/traces)", () => {
+  it.effect(
+    "rejects oversized payloads with 413, malformed JSON with 400, and accepts small JSON with 204",
+    () =>
+      Effect.gen(function* () {
+        const testAuthLayer = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          authenticateHttpRequest: () =>
+            Effect.succeed({
+              sessionId: AuthSessionId.make("sess_otlp_test"),
+              subject: "test-user",
+              method: "bearer-access-token" as const,
+              scopes: [AuthOrchestrationOperateScope],
+            }),
+        });
+        const testCollectorLayer = Layer.succeed(
+          BrowserTraceCollector.BrowserTraceCollector,
+          BrowserTraceCollector.BrowserTraceCollector.of({ record: () => Effect.void }),
+        );
+        const services = yield* Layer.build(
+          HttpRouter.serve(ServerHttp.layerOtlpTracesProxyRoute, { disableListenLog: true }).pipe(
+            Layer.provide(testAuthLayer),
+            Layer.provide(testCollectorLayer),
+            Layer.provide(OtlpSerialization.layerJson),
+            Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-http-otlp-test-" })),
+            Layer.provideMerge(NodeHttpServer.layerTest),
+          ),
+        );
+        const client = Context.get(services, HttpClient.HttpClient);
+
+        const oversized = `{"pad":"${"a".repeat(ServerHttp.OTLP_TRACES_MAX_BODY_BYTES)}"}`;
+        const res413 = yield* client.post("/api/observability/v1/traces", {
+          body: HttpBody.text(oversized, "application/json"),
+        });
+        expect(res413.status).toBe(413);
+
+        const res400 = yield* client.post("/api/observability/v1/traces", {
+          body: HttpBody.text("{not-json", "application/json"),
+        });
+        expect(res400.status).toBe(400);
+
+        const res204 = yield* client.post("/api/observability/v1/traces", {
+          body: HttpBody.text('{"resourceSpans":[]}', "application/json"),
+        });
+        expect(res204.status).toBe(204);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

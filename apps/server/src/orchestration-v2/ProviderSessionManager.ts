@@ -1,6 +1,6 @@
-import { AgentScope } from "@t3tools/shared/AgentScope";
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { AgentScope } from "@alstead/shared/AgentScope";
+import * as KeyedLock from "@alstead/shared/KeyedLock";
+import { resolveProjectSettings } from "@alstead/shared/projectSettings";
 import {
   ModelSelection,
   OrchestrationV2DomainEvent,
@@ -12,7 +12,7 @@ import {
   type ServerSettings as ContractServerSettings,
   ThreadId,
   type ProviderThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -42,19 +42,20 @@ import {
 } from "../observability/Metrics.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import * as McpProviderSessions from "@alstead/provider-core/server/McpProviderSessions";
+import type { McpProviderSessionConfig } from "@alstead/provider-core/server/mcpSession";
 import {
   type McpToolProfile,
   sessionToolProfile,
-} from "@t3tools/provider-core/server/mcpToolProfile";
+} from "@alstead/provider-core/server/mcpToolProfile";
 import * as ServerSettings from "../serverSettings.ts";
+import * as HaloService from "../halo/HaloService.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as InferenceServerRegistry from "../inference/InferenceServerRegistry.ts";
 import * as EventSink from "./EventSink.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -204,7 +205,7 @@ export interface ProviderSessionManagerV2Shape {
 export class ProviderSessionManagerV2 extends Context.Service<
   ProviderSessionManagerV2,
   ProviderSessionManagerV2Shape
->()("t3/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2") {}
+>()("@alstead/server/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2") {}
 
 interface LiveSessionEntry {
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
@@ -555,11 +556,20 @@ export const layerWithOptions = (
                 // The user's own Browser and Device panels never use this credential.
                 const browserToolsAvailable = access.browser && toolProfile === "full";
                 const deviceToolsAvailable = access.device && toolProfile === "full";
+                const haloServiceOption = yield* Effect.serviceOption(HaloService.HaloService);
+                const haloState = Option.isSome(haloServiceOption)
+                  ? yield* haloServiceOption.value.getState
+                  : undefined;
+                const haloToolsAvailable =
+                  haloState !== undefined &&
+                  haloState.supported &&
+                  (toolProfile === "full" || haloState.settings.includeInLeanProfile);
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests"]);
                 if (browserToolsAvailable) capabilities.add("preview");
                 if (deviceToolsAvailable) capabilities.add("device");
+                if (haloToolsAvailable) capabilities.add("halo");
                 const inferenceServer = yield* linkedInferenceServer(providerInstanceId);
                 const existing = yield* mcpSessions.read(threadId);
                 const keepsRoute =
@@ -587,8 +597,11 @@ export const layerWithOptions = (
                     resolved.thread.providerInstanceId === providerInstanceId &&
                     // A flipped browser-access setting must not survive through
                     // credential reuse: rotate so the new scope reflects it.
+                    // HALO armed state is evaluated live on every /mcp request,
+                    // so toggling HALO never rotates/revokes a live thread's token.
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
                     resolved.capabilities.has("device") === deviceToolsAvailable &&
+                    resolved.capabilities.has("halo") === haloToolsAvailable &&
                     (resolved.toolProfile ?? "full") === toolProfile &&
                     keepsRoute
                   ) {

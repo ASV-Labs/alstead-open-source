@@ -45,20 +45,24 @@ import {
   type UnifiedMemoryTelemetry,
   type UnloadLocalModelInput,
   type UnloadLocalModelResult,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
 import * as InferenceRequests from "../persistence/InferenceRequests.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ComputerHardware from "../resourceTelemetry/ComputerHardware.ts";
 import * as Settings from "../serverSettings.ts";
+import * as InferenceAdmission from "./InferenceAdmission.ts";
 import * as InferenceServerRegistry from "./InferenceServerRegistry.ts";
 import { getRecentDecodeTokensPerSecond } from "./inferenceUsage.ts";
 import {
@@ -86,6 +90,12 @@ const CMD_MAX_BYTES = 32 * 1024;
 const IOREG_MAX_BYTES = 64 * 1024;
 const OLLAMA_PS_TIMEOUT = Duration.seconds(2);
 const OLLAMA_PS_MAX_BYTES = 256 * 1024;
+/** Short-TTL single-flight cache for telemetry probes so polling never spawns subprocess storms. */
+export const DEFAULT_TELEMETRY_CACHE_TTL_MS = 2_000;
+/** Negative-cache backoff when loopback Ollama discovery fails / is unreachable. */
+export const DEFAULT_LOOPBACK_NEGATIVE_CACHE_TTL_MS = 15_000;
+const LEADER_ABORTED = Symbol("LocalComputeTelemetry.LEADER_ABORTED");
+type SingleFlightValue<T> = T | typeof LEADER_ABORTED;
 const DEFAULT_BENCHMARK_MAX_MODELS = 6;
 const MIN_BENCHMARK_MAX_MODELS = 1;
 const MAX_BENCHMARK_MAX_MODELS = 10;
@@ -258,6 +268,33 @@ export function parseNvidiaSmiOutput(stdout: string): ParsedNvidiaSmi | undefine
     ...(utilizationPercent !== undefined ? { utilizationPercent } : {}),
     displaySummary,
   };
+}
+
+/** Parses LM Studio's `GET /api/v0/models` JSON response into currently loaded (`state === "loaded"`) models. */
+export function parseLmStudioLoadedModels(
+  json: unknown,
+  serverId: InferenceServerId,
+  engine = "LM Studio",
+): ReadonlyArray<LoadedLocalModel> {
+  if (!isRecord(json) || !Array.isArray(json.data)) return [];
+  const out: Array<LoadedLocalModel> = [];
+  for (const raw of json.data) {
+    if (!isRecord(raw)) continue;
+    const state = typeof raw.state === "string" ? raw.state.trim().toLowerCase() : "";
+    if (state !== "loaded") continue;
+    const rawId = typeof raw.id === "string" && raw.id.trim() !== "" ? raw.id.trim() : undefined;
+    if (rawId === undefined) continue;
+    const sizeBytes = nonNegativeInt(raw.size_bytes) ?? nonNegativeInt(raw.size);
+    const sizeVramBytes = nonNegativeInt(raw.vram_bytes) ?? nonNegativeInt(raw.size_vram);
+    out.push({
+      serverId,
+      modelId: rawId,
+      ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+      ...(sizeVramBytes !== undefined ? { sizeVramBytes } : {}),
+      engine,
+    });
+  }
+  return out;
 }
 
 /** Parses Ollama's `GET /api/ps` JSON response into currently resident `LoadedLocalModel[]`. */
@@ -552,9 +589,39 @@ async function runStreamingChatBenchmark(input: {
     let contentChunks = 0;
     let contentChars = 0;
     let usageCompletionTokens = 0;
+    let nativeTokensPerSecond: number | null = null;
 
     const processParsedChunk = (parsed: unknown): void => {
       if (!isRecord(parsed)) return;
+      // Native Ollama timings (eval_count / eval_duration in nanoseconds)
+      const evalCount = nonNegativeInt(parsed.eval_count);
+      const evalDurationNs =
+        typeof parsed.eval_duration === "number" &&
+        Number.isFinite(parsed.eval_duration) &&
+        parsed.eval_duration > 0
+          ? parsed.eval_duration
+          : undefined;
+      if (evalCount !== undefined && evalCount > usageCompletionTokens) {
+        usageCompletionTokens = evalCount;
+      }
+      if (evalCount !== undefined && evalCount > 0 && evalDurationNs !== undefined) {
+        const computed = round1(evalCount / (evalDurationNs / 1e9));
+        if (computed > 0) nativeTokensPerSecond = computed;
+      }
+      // Native llama.cpp timings (`timings.predicted_per_second`)
+      if (isRecord(parsed.timings)) {
+        const predictedTps =
+          typeof parsed.timings.predicted_per_second === "number" &&
+          Number.isFinite(parsed.timings.predicted_per_second) &&
+          parsed.timings.predicted_per_second > 0
+            ? round1(parsed.timings.predicted_per_second)
+            : undefined;
+        if (predictedTps !== undefined) nativeTokensPerSecond = predictedTps;
+        const predictedN = nonNegativeInt(parsed.timings.predicted_n);
+        if (predictedN !== undefined && predictedN > usageCompletionTokens) {
+          usageCompletionTokens = predictedN;
+        }
+      }
       if (isRecord(parsed.usage)) {
         const comp = nonNegativeInt(parsed.usage.completion_tokens);
         if (comp !== undefined && comp > usageCompletionTokens) {
@@ -566,10 +633,37 @@ async function runStreamingChatBenchmark(input: {
       if (!isRecord(firstChoice)) return;
 
       let text = "";
-      if (isRecord(firstChoice.delta) && typeof firstChoice.delta.content === "string") {
-        text = firstChoice.delta.content;
-      } else if (isRecord(firstChoice.message) && typeof firstChoice.message.content === "string") {
-        text = firstChoice.message.content;
+      if (isRecord(firstChoice.delta)) {
+        if (typeof firstChoice.delta.content === "string" && firstChoice.delta.content.length > 0) {
+          text = firstChoice.delta.content;
+        } else if (
+          typeof firstChoice.delta.reasoning === "string" &&
+          firstChoice.delta.reasoning.length > 0
+        ) {
+          text = firstChoice.delta.reasoning;
+        } else if (
+          typeof firstChoice.delta.reasoning_content === "string" &&
+          firstChoice.delta.reasoning_content.length > 0
+        ) {
+          text = firstChoice.delta.reasoning_content;
+        }
+      } else if (isRecord(firstChoice.message)) {
+        if (
+          typeof firstChoice.message.content === "string" &&
+          firstChoice.message.content.length > 0
+        ) {
+          text = firstChoice.message.content;
+        } else if (
+          typeof firstChoice.message.reasoning === "string" &&
+          firstChoice.message.reasoning.length > 0
+        ) {
+          text = firstChoice.message.reasoning;
+        } else if (
+          typeof firstChoice.message.reasoning_content === "string" &&
+          firstChoice.message.reasoning_content.length > 0
+        ) {
+          text = firstChoice.message.reasoning_content;
+        }
       }
 
       if (text.length > 0) {
@@ -660,14 +754,24 @@ async function runStreamingChatBenchmark(input: {
       };
     }
 
-    const decodeWindowMs =
-      firstContentMs !== null && lastContentMs !== null && lastContentMs > firstContentMs
-        ? lastContentMs - firstContentMs
-        : firstContentMs !== null && finishedMs > firstContentMs
-          ? finishedMs - firstContentMs
-          : totalMs;
+    const hasStreamingDecodeWindow =
+      firstContentMs !== null && lastContentMs !== null && lastContentMs > firstContentMs;
+    const decodeWindowMs = hasStreamingDecodeWindow
+      ? lastContentMs! - firstContentMs!
+      : firstContentMs !== null && finishedMs > firstContentMs
+        ? finishedMs - firstContentMs
+        : totalMs;
+    // Exclude the first token already accounted for in TTFT when measuring decode window after first content.
+    const decodeTokens =
+      firstContentMs !== null && decodeWindowMs !== totalMs
+        ? Math.max(1, outputTokens - 1)
+        : outputTokens;
     const tokensPerSecond =
-      decodeWindowMs > 0 ? round1((outputTokens / decodeWindowMs) * 1000) : null;
+      nativeTokensPerSecond !== null
+        ? nativeTokensPerSecond
+        : decodeWindowMs > 0
+          ? round1((decodeTokens / decodeWindowMs) * 1000)
+          : null;
 
     return {
       status: "ok",
@@ -796,7 +900,7 @@ export class LocalComputeTelemetry extends Context.Service<
       input: BenchmarkLocalModelsInput,
     ) => Effect.Effect<BenchmarkLocalModelsResult, TaskRoutingError>;
   }
->()("t3/inference/LocalComputeTelemetry") {}
+>()("@alstead/server/inference/LocalComputeTelemetry") {}
 
 export interface LocalComputeTelemetryOptions {
   readonly totalMemory?: () => number;
@@ -811,6 +915,10 @@ export interface LocalComputeTelemetryOptions {
    * registered yet (fresh install). Strictly validated as loopback-only; set `null` to disable.
    */
   readonly defaultLoopbackOllamaUrl?: string | null;
+  /** Short-TTL single-flight cache for host memory & residency probes (ms; default 2000ms, 0 disables). */
+  readonly snapshotCacheTtlMs?: number;
+  /** Negative-cache backoff TTL when loopback Ollama is unreachable (ms; default 15000ms, 0 disables). */
+  readonly loopbackNegativeCacheTtlMs?: number;
 }
 
 export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
@@ -821,6 +929,7 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
     const requestLog = yield* InferenceRequests.InferenceRequestLog;
     const hardware = yield* ComputerHardware.ComputerHardware;
     const router = yield* TaskModelRouter.TaskModelRouter;
+    const admissionOption = yield* Effect.serviceOption(InferenceAdmission.InferenceAdmission);
     const processRunner = yield* ProcessRunner.ProcessRunner;
     const platform = yield* HostProcess.Platform;
 
@@ -835,7 +944,51 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
       options.defaultLoopbackOllamaUrl === undefined
         ? DEFAULT_LOOPBACK_OLLAMA_URL
         : options.defaultLoopbackOllamaUrl;
+    const snapshotCacheTtlMs = Math.max(
+      0,
+      options.snapshotCacheTtlMs ?? DEFAULT_TELEMETRY_CACHE_TTL_MS,
+    );
+    const loopbackNegativeCacheTtlMs = Math.max(
+      0,
+      options.loopbackNegativeCacheTtlMs ?? DEFAULT_LOOPBACK_NEGATIVE_CACHE_TTL_MS,
+    );
     let switchReceiptSeq = 0;
+
+    // Single-flight + short-TTL caches for subprocess memory telemetry, loaded-model residency,
+    // and negative-cached unreachable loopback Ollama probes.
+    const memoryCacheRef = yield* Ref.make<{
+      readonly value: UnifiedMemoryTelemetry;
+      readonly expiresAtMs: number;
+    } | null>(null);
+    const memoryInFlightRef = yield* Ref.make<Deferred.Deferred<
+      SingleFlightValue<UnifiedMemoryTelemetry>
+    > | null>(null);
+
+    const loadedCacheRef = yield* Ref.make<{
+      readonly key: string;
+      readonly value: ReadonlyArray<LoadedLocalModel>;
+      readonly expiresAtMs: number;
+    } | null>(null);
+    const loadedInFlightRef = yield* Ref.make<
+      Map<string, Deferred.Deferred<SingleFlightValue<ReadonlyArray<LoadedLocalModel>>>>
+    >(new Map());
+
+    const loopbackDiscoveryCacheRef = yield* Ref.make<{
+      readonly value: InferenceServerSnapshot | null;
+      readonly expiresAtMs: number;
+    } | null>(null);
+    const loopbackInFlightRef = yield* Ref.make<Deferred.Deferred<
+      SingleFlightValue<InferenceServerSnapshot | null>
+    > | null>(null);
+
+    const snapshotInFlightRef = yield* Ref.make<Deferred.Deferred<
+      SingleFlightValue<LocalComputeTelemetrySnapshot>
+    > | null>(null);
+
+    const invalidateResidencyCaches = Effect.all(
+      [Ref.set(loadedCacheRef, null), Ref.set(loopbackDiscoveryCacheRef, null)],
+      { discard: true },
+    );
 
     const runQuickCommand = (
       command: string,
@@ -873,7 +1026,7 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
       }),
     );
 
-    const readUnifiedMemory = (): Effect.Effect<UnifiedMemoryTelemetry> =>
+    const readUnifiedMemoryUncached = (): Effect.Effect<UnifiedMemoryTelemetry> =>
       Effect.gen(function* () {
         const hw = yield* hardware.read.pipe(Effect.option);
         const currentArch = arch();
@@ -1004,7 +1157,71 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
         };
       });
 
-    const queryLoadedModels = (
+    /** Single-flight + short-TTL cached host memory probe to prevent vm_stat/memory_pressure storms. */
+    const readUnifiedMemory = (): Effect.Effect<UnifiedMemoryTelemetry> =>
+      Effect.gen(function* () {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const now = nowMs();
+          if (snapshotCacheTtlMs > 0) {
+            const cached = yield* Ref.get(memoryCacheRef);
+            if (cached !== null && now < cached.expiresAtMs) {
+              return cached.value;
+            }
+          }
+          const singleFlightOutcome = yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const created = yield* Deferred.make<SingleFlightValue<UnifiedMemoryTelemetry>>();
+              const leaderOrExisting = yield* Ref.modify(
+                memoryInFlightRef,
+                (
+                  existing,
+                ): readonly [
+                  {
+                    readonly isLeader: boolean;
+                    readonly deferred: Deferred.Deferred<SingleFlightValue<UnifiedMemoryTelemetry>>;
+                  },
+                  Deferred.Deferred<SingleFlightValue<UnifiedMemoryTelemetry>> | null,
+                ] =>
+                  existing !== null
+                    ? [{ isLeader: false, deferred: existing }, existing]
+                    : [{ isLeader: true, deferred: created }, created],
+              );
+              if (!leaderOrExisting.isLeader) {
+                return yield* restore(Deferred.await(leaderOrExisting.deferred));
+              }
+              return yield* restore(readUnifiedMemoryUncached()).pipe(
+                Effect.onExit((exit) =>
+                  Effect.gen(function* () {
+                    yield* Ref.update(memoryInFlightRef, (current) =>
+                      current === created ? null : current,
+                    );
+                    if (Exit.isSuccess(exit)) {
+                      if (snapshotCacheTtlMs > 0) {
+                        yield* Ref.set(memoryCacheRef, {
+                          value: exit.value,
+                          expiresAtMs: nowMs() + snapshotCacheTtlMs,
+                        });
+                      }
+                      yield* Deferred.succeed(created, exit.value);
+                    } else if (Exit.hasInterrupts(exit)) {
+                      yield* Deferred.succeed(created, LEADER_ABORTED);
+                    } else {
+                      yield* Deferred.done(created, exit);
+                    }
+                  }),
+                ),
+              );
+            }),
+          );
+          if (singleFlightOutcome !== LEADER_ABORTED) {
+            return singleFlightOutcome;
+          }
+          continue;
+        }
+        return yield* readUnifiedMemoryUncached();
+      });
+
+    const queryLoadedModelsUncached = (
       snapshots: ReadonlyArray<InferenceServerSnapshot>,
     ): Effect.Effect<ReadonlyArray<LoadedLocalModel>> =>
       Effect.gen(function* () {
@@ -1013,7 +1230,9 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           (server) =>
             server.enabled &&
             server.status === "ready" &&
-            (server.engine === undefined || server.engine === "Ollama"),
+            (server.engine === undefined ||
+              server.engine === "Ollama" ||
+              server.engine === "LM Studio"),
         );
         if (candidates.length === 0) return [];
 
@@ -1028,6 +1247,23 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
               return Effect.succeed<ReadonlyArray<LoadedLocalModel>>([]);
             }
             const apiKey = config?.apiKey.trim() ?? "";
+            if (server.engine === "LM Studio") {
+              return InferenceServerRegistry.probeRequest(
+                client,
+                HttpClientRequest.get(`${parsed.origin}/api/v0/models`),
+                apiKey,
+                OLLAMA_PS_TIMEOUT,
+                OLLAMA_PS_MAX_BYTES,
+              ).pipe(
+                Effect.map((fetched) =>
+                  parseLmStudioLoadedModels(
+                    InferenceServerRegistry.jsonOf(fetched),
+                    server.id,
+                    server.engine ?? "LM Studio",
+                  ),
+                ),
+              );
+            }
             return InferenceServerRegistry.probeRequest(
               client,
               HttpClientRequest.get(`${parsed.origin}/api/ps`),
@@ -1047,6 +1283,89 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           { concurrency: 4 },
         );
         return perServer.flat();
+      });
+
+    const queryLoadedModels = (
+      snapshots: ReadonlyArray<InferenceServerSnapshot>,
+    ): Effect.Effect<ReadonlyArray<LoadedLocalModel>> =>
+      Effect.gen(function* () {
+        const key = snapshots
+          .filter((s) => s.enabled && s.status === "ready")
+          .map((s) => `${s.id}:${s.engine ?? ""}:${s.baseUrl}`)
+          .join("|");
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const now = nowMs();
+          if (snapshotCacheTtlMs > 0) {
+            const cached = yield* Ref.get(loadedCacheRef);
+            if (cached !== null && cached.key === key && now < cached.expiresAtMs) {
+              return cached.value;
+            }
+          }
+          const singleFlightOutcome = yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const created =
+                yield* Deferred.make<SingleFlightValue<ReadonlyArray<LoadedLocalModel>>>();
+              type LoadedLeader = {
+                readonly isLeader: boolean;
+                readonly deferred: Deferred.Deferred<
+                  SingleFlightValue<ReadonlyArray<LoadedLocalModel>>
+                >;
+              };
+              const leaderOrExisting = yield* Ref.modify(
+                loadedInFlightRef,
+                (
+                  all,
+                ): readonly [
+                  LoadedLeader,
+                  Map<
+                    string,
+                    Deferred.Deferred<SingleFlightValue<ReadonlyArray<LoadedLocalModel>>>
+                  >,
+                ] => {
+                  const existing = all.get(key);
+                  if (existing !== undefined) {
+                    return [{ isLeader: false, deferred: existing }, all];
+                  }
+                  return [{ isLeader: true, deferred: created }, new Map(all).set(key, created)];
+                },
+              );
+              if (!leaderOrExisting.isLeader) {
+                return yield* restore(Deferred.await(leaderOrExisting.deferred));
+              }
+              return yield* restore(queryLoadedModelsUncached(snapshots)).pipe(
+                Effect.onExit((exit) =>
+                  Effect.gen(function* () {
+                    yield* Ref.update(loadedInFlightRef, (all) => {
+                      if (all.get(key) !== created) return all;
+                      const next = new Map(all);
+                      next.delete(key);
+                      return next;
+                    });
+                    if (Exit.isSuccess(exit)) {
+                      if (snapshotCacheTtlMs > 0) {
+                        yield* Ref.set(loadedCacheRef, {
+                          key,
+                          value: exit.value,
+                          expiresAtMs: nowMs() + snapshotCacheTtlMs,
+                        });
+                      }
+                      yield* Deferred.succeed(created, exit.value);
+                    } else if (Exit.hasInterrupts(exit)) {
+                      yield* Deferred.succeed(created, LEADER_ABORTED);
+                    } else {
+                      yield* Deferred.done(created, exit);
+                    }
+                  }),
+                ),
+              );
+            }),
+          );
+          if (singleFlightOutcome !== LEADER_ABORTED) {
+            return singleFlightOutcome;
+          }
+          continue;
+        }
+        return yield* queryLoadedModelsUncached(snapshots);
       });
 
     const readTokensPerSecond = (
@@ -1075,6 +1394,89 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
         return p50 !== null && Number.isFinite(p50) && p50 > 0 ? round1(p50) : null;
       });
 
+    const discoverLoopbackCached = (): Effect.Effect<InferenceServerSnapshot | null> =>
+      Effect.gen(function* () {
+        if (defaultLoopbackOllamaUrl === null) return null;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const now = nowMs();
+          const cached = yield* Ref.get(loopbackDiscoveryCacheRef);
+          if (cached !== null && now < cached.expiresAtMs) {
+            return cached.value;
+          }
+          const singleFlightOutcome = yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const created =
+                yield* Deferred.make<SingleFlightValue<InferenceServerSnapshot | null>>();
+              const leaderOrExisting = yield* Ref.modify(
+                loopbackInFlightRef,
+                (
+                  existing,
+                ): readonly [
+                  {
+                    readonly isLeader: boolean;
+                    readonly deferred: Deferred.Deferred<
+                      SingleFlightValue<InferenceServerSnapshot | null>
+                    >;
+                  },
+                  Deferred.Deferred<SingleFlightValue<InferenceServerSnapshot | null>> | null,
+                ] =>
+                  existing !== null
+                    ? [{ isLeader: false, deferred: existing }, existing]
+                    : [{ isLeader: true, deferred: created }, created],
+              );
+              if (!leaderOrExisting.isLeader) {
+                return yield* restore(Deferred.await(leaderOrExisting.deferred));
+              }
+              return yield* restore(
+                Effect.promise((signal) =>
+                  discoverLoopbackOllamaServer({
+                    baseUrl: defaultLoopbackOllamaUrl,
+                    fetchImpl,
+                    nowIso,
+                    signal,
+                  }),
+                ),
+              ).pipe(
+                Effect.onExit((exit) =>
+                  Effect.gen(function* () {
+                    yield* Ref.update(loopbackInFlightRef, (current) =>
+                      current === created ? null : current,
+                    );
+                    if (Exit.isSuccess(exit)) {
+                      const ttl =
+                        exit.value === null ? loopbackNegativeCacheTtlMs : snapshotCacheTtlMs;
+                      if (ttl > 0) {
+                        yield* Ref.set(loopbackDiscoveryCacheRef, {
+                          value: exit.value,
+                          expiresAtMs: nowMs() + ttl,
+                        });
+                      }
+                      yield* Deferred.succeed(created, exit.value);
+                    } else if (Exit.hasInterrupts(exit)) {
+                      yield* Deferred.succeed(created, LEADER_ABORTED);
+                    } else {
+                      yield* Deferred.done(created, exit);
+                    }
+                  }),
+                ),
+              );
+            }),
+          );
+          if (singleFlightOutcome !== LEADER_ABORTED) {
+            return singleFlightOutcome;
+          }
+          continue;
+        }
+        return yield* Effect.promise((signal) =>
+          discoverLoopbackOllamaServer({
+            baseUrl: defaultLoopbackOllamaUrl,
+            fetchImpl,
+            nowIso,
+            signal,
+          }),
+        );
+      });
+
     const resolveEffectiveServers = (
       snapshots: ReadonlyArray<InferenceServerSnapshot>,
     ): Effect.Effect<ReadonlyArray<InferenceServerSnapshot>> =>
@@ -1085,20 +1487,14 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
         if (hasReadyServer || defaultLoopbackOllamaUrl === null) {
           return snapshots;
         }
-        const discovered = yield* Effect.promise(() =>
-          discoverLoopbackOllamaServer({
-            baseUrl: defaultLoopbackOllamaUrl,
-            fetchImpl,
-            nowIso,
-          }),
-        );
+        const discovered = yield* discoverLoopbackCached();
         if (discovered === null) {
           return snapshots;
         }
         return [...snapshots, discovered];
       });
 
-    const getSnapshot = (): Effect.Effect<LocalComputeTelemetrySnapshot> =>
+    const computeSnapshot = (): Effect.Effect<LocalComputeTelemetrySnapshot> =>
       Effect.gen(function* () {
         const [rawSnapshots, memory, policy, latestReceipt, storedActive] = yield* Effect.all(
           [
@@ -1170,6 +1566,59 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
         };
       });
 
+    const getSnapshot = (): Effect.Effect<LocalComputeTelemetrySnapshot> =>
+      Effect.gen(function* () {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const singleFlightOutcome = yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const created =
+                yield* Deferred.make<SingleFlightValue<LocalComputeTelemetrySnapshot>>();
+              const leaderOrExisting = yield* Ref.modify(
+                snapshotInFlightRef,
+                (
+                  existing,
+                ): readonly [
+                  {
+                    readonly isLeader: boolean;
+                    readonly deferred: Deferred.Deferred<
+                      SingleFlightValue<LocalComputeTelemetrySnapshot>
+                    >;
+                  },
+                  Deferred.Deferred<SingleFlightValue<LocalComputeTelemetrySnapshot>> | null,
+                ] =>
+                  existing !== null
+                    ? [{ isLeader: false, deferred: existing }, existing]
+                    : [{ isLeader: true, deferred: created }, created],
+              );
+              if (!leaderOrExisting.isLeader) {
+                return yield* restore(Deferred.await(leaderOrExisting.deferred));
+              }
+              return yield* restore(computeSnapshot()).pipe(
+                Effect.onExit((exit) =>
+                  Effect.gen(function* () {
+                    yield* Ref.update(snapshotInFlightRef, (current) =>
+                      current === created ? null : current,
+                    );
+                    if (Exit.isSuccess(exit)) {
+                      yield* Deferred.succeed(created, exit.value);
+                    } else if (Exit.hasInterrupts(exit)) {
+                      yield* Deferred.succeed(created, LEADER_ABORTED);
+                    } else {
+                      yield* Deferred.done(created, exit);
+                    }
+                  }),
+                ),
+              );
+            }),
+          );
+          if (singleFlightOutcome !== LEADER_ABORTED) {
+            return singleFlightOutcome;
+          }
+          continue;
+        }
+        return yield* computeSnapshot();
+      });
+
     const getPolicy = () => router.getPolicy;
 
     const updatePolicy = (patch: TaskRoutingPolicyPatch) =>
@@ -1198,9 +1647,14 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           { concurrency: "unbounded" },
         );
         const snapshots = yield* resolveEffectiveServers(rawSnapshots);
-        const tokensPerSecond = yield* readTokensPerSecond(storedActive);
+        const [loadedModels, tokensPerSecond] = yield* Effect.all(
+          [queryLoadedModels(snapshots), readTokensPerSecond(storedActive)],
+          { concurrency: "unbounded" },
+        );
         const receipt = yield* router.route(input, {
           servers: snapshots,
+          loadedModels,
+          memory,
           unifiedRamGb: memory.usedGb,
           tokensPerSecond,
           nowIso,
@@ -1280,19 +1734,21 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
         const isRegistered = rawSnapshots.some((candidate) => candidate.id === input.serverId);
         let result: UnloadLocalModelResult;
         if (!isRegistered && defaultLoopbackOllamaUrl !== null) {
-          const discovered = yield* Effect.promise(() =>
+          const discovered = yield* Effect.promise((signal) =>
             discoverLoopbackOllamaServer({
               baseUrl: defaultLoopbackOllamaUrl,
               fetchImpl,
               nowIso,
+              signal,
             }),
           );
           if (discovered !== null && discovered.id === input.serverId) {
-            const unloaded = yield* Effect.promise(() =>
+            const unloaded = yield* Effect.promise((signal) =>
               unloadLoopbackOllamaModel({
                 baseUrl: discovered.baseUrl,
                 modelId: input.modelId,
                 fetchImpl,
+                signal,
               }),
             );
             result = {
@@ -1309,6 +1765,7 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
         } else {
           result = yield* registry.unloadModel(input.serverId, input.modelId);
         }
+        yield* invalidateResidencyCaches;
         if (result.unloaded) {
           const current = yield* router.getActiveModel;
           if (
@@ -1387,11 +1844,12 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           input.serverId === undefined &&
           defaultLoopbackOllamaUrl !== null
         ) {
-          const discovered = yield* Effect.promise(() =>
+          const discovered = yield* Effect.promise((signal) =>
             discoverLoopbackOllamaServer({
               baseUrl: defaultLoopbackOllamaUrl,
               fetchImpl,
               nowIso,
+              signal,
             }),
           );
           if (discovered !== null) {
@@ -1423,6 +1881,29 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
 
         const rawOutcomes: Array<RawBenchmarkOutcome> = [];
 
+        const uniqueCandidateServers: Array<InferenceServerSnapshot> = [];
+        const seenCandidateServerIds = new Set<string>();
+        for (const candidate of orderedCandidates) {
+          if (
+            candidate.chatCompletionsUrl !== undefined &&
+            !seenCandidateServerIds.has(candidate.server.id)
+          ) {
+            seenCandidateServerIds.add(candidate.server.id);
+            uniqueCandidateServers.push(candidate.server);
+          }
+        }
+        const preLoadedModels =
+          uniqueCandidateServers.length > 0
+            ? yield* queryLoadedModels(uniqueCandidateServers).pipe(
+                Effect.timeoutOption(Duration.millis(500)),
+                Effect.map((opt) => (Option.isSome(opt) ? opt.value : [])),
+                Effect.orElseSucceed(() => [] as ReadonlyArray<LoadedLocalModel>),
+              )
+            : ([] as ReadonlyArray<LoadedLocalModel>);
+        const preResidentKeys = new Set(
+          preLoadedModels.map((entry) => `${entry.serverId}::${entry.modelId}`),
+        );
+
         // Strictly sequential 1-at-a-time execution (respects OLLAMA_MAX_LOADED_MODELS=1)
         for (const candidate of orderedCandidates) {
           const { server, model, chatCompletionsUrl } = candidate;
@@ -1453,33 +1934,41 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
 
           let unloadedAfterRun = false;
           const attemptStartMs = nowMs();
-          const unloadCandidate: Effect.Effect<void> = candidate.autoDiscovered
-            ? Effect.promise(() =>
+          const wasPreResident = preResidentKeys.has(`${server.id}::${model.id}`);
+          const unloadCandidate: Effect.Effect<void> = Effect.gen(function* () {
+            // Never evict a model that was already hot/resident before the benchmark started.
+            if (wasPreResident) return;
+            // Never evict while interactive chat traffic is waiting or active on this server.
+            if (
+              Option.isSome(admissionOption) &&
+              admissionOption.value.getQueueStats !== undefined
+            ) {
+              const stats = yield* admissionOption.value
+                .getQueueStats(server.id)
+                .pipe(Effect.orElseSucceed(() => null));
+              if (stats !== null && stats.interactiveCount > 0) {
+                return;
+              }
+            }
+            if (candidate.autoDiscovered) {
+              const unloaded = yield* Effect.promise((signal) =>
                 unloadLoopbackOllamaModel({
                   baseUrl: candidate.effectiveBaseUrl,
                   modelId: model.id,
                   fetchImpl,
+                  signal,
                 }),
-              ).pipe(
-                Effect.tap((unloaded) =>
-                  Effect.sync(() => {
-                    unloadedAfterRun = unloaded;
-                  }),
-                ),
-                Effect.asVoid,
-                Effect.catchCause(() => Effect.void),
-              )
-            : registry.unloadModel(server.id, model.id).pipe(
-                Effect.tap((unloadResult) =>
-                  Effect.sync(() => {
-                    unloadedAfterRun = unloadResult.unloaded;
-                  }),
-                ),
-                Effect.asVoid,
-                Effect.catchCause(() => Effect.void),
-              );
+              ).pipe(Effect.catchCause(() => Effect.succeed(false)));
+              unloadedAfterRun = unloaded;
+            } else {
+              const unloadResult = yield* registry
+                .unloadModel(server.id, model.id)
+                .pipe(Effect.catchCause(() => Effect.succeed({ unloaded: false })));
+              unloadedAfterRun = unloadResult.unloaded;
+            }
+          });
 
-          const attemptOption = yield* Effect.promise((signal) =>
+          const runCandidateAttempt = Effect.promise((signal) =>
             runStreamingChatBenchmark({
               url: chatCompletionsUrl,
               modelId: model.id,
@@ -1492,16 +1981,60 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
             Effect.ensuring(unloadCandidate),
           );
 
-          const attempt: SingleBenchmarkAttempt = Option.isSome(attemptOption)
-            ? attemptOption.value
-            : {
+          let attempt: SingleBenchmarkAttempt;
+          if (Option.isSome(admissionOption)) {
+            const admitted = yield* Effect.scoped(
+              Effect.gen(function* () {
+                yield* admissionOption.value.admit({
+                  serverId: server.id,
+                  purpose: "background",
+                });
+                return yield* runCandidateAttempt;
+              }),
+            ).pipe(
+              Effect.map((opt) => ({ admitted: true as const, opt })),
+              Effect.catchTags({
+                InferenceAdmissionError: (error) =>
+                  Effect.succeed({
+                    admitted: false as const,
+                    message: error.message,
+                  }),
+              }),
+            );
+            if (!admitted.admitted) {
+              attempt = {
                 status: "error",
                 ttftMs: null,
                 tokensPerSecond: null,
                 totalMs: round1(Math.max(0, nowMs() - attemptStartMs)),
                 outputTokens: 0,
-                error: `Benchmark timed out after ${Math.max(1, Math.round(benchmarkTimeoutMs / 1000))}s.`,
+                error: admitted.message,
               };
+            } else {
+              attempt = Option.isSome(admitted.opt)
+                ? admitted.opt.value
+                : {
+                    status: "error",
+                    ttftMs: null,
+                    tokensPerSecond: null,
+                    totalMs: round1(Math.max(0, nowMs() - attemptStartMs)),
+                    outputTokens: 0,
+                    error: `Benchmark timed out after ${Math.max(1, Math.round(benchmarkTimeoutMs / 1000))}s.`,
+                  };
+            }
+          } else {
+            const attemptOption = yield* runCandidateAttempt;
+            attempt = Option.isSome(attemptOption)
+              ? attemptOption.value
+              : {
+                  status: "error",
+                  ttftMs: null,
+                  tokensPerSecond: null,
+                  totalMs: round1(Math.max(0, nowMs() - attemptStartMs)),
+                  outputTokens: 0,
+                  error: `Benchmark timed out after ${Math.max(1, Math.round(benchmarkTimeoutMs / 1000))}s.`,
+                };
+          }
 
           const sizeBytes = nonNegativeInt(model.sizeBytes);
           rawOutcomes.push({
@@ -1553,6 +2086,7 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           appliedPolicy = updated.policy;
         }
 
+        yield* invalidateResidencyCaches;
         const completedAt = nowIso();
         const totalDurationMs = round1(Math.max(0, nowMs() - suiteStartMs));
 

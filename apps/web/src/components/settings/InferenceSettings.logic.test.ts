@@ -4,7 +4,7 @@ import {
   InferenceServerId,
   type InferenceServerConfig,
   type InferenceServerSnapshot,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Result from "effect/Result";
 
 import {

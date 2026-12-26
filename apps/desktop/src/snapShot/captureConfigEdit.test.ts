@@ -116,6 +116,44 @@ describe("Hyprland capture config edits", () => {
       editCaptureConfig("bind = SHIFT CTRL, 2, exec, kitty\n", "hyprland", app, "install"),
     ).toThrow("already used");
   });
+  it("does not steal an existing hyprland-lua global or exec shortcut", () => {
+    expect(() =>
+      editCaptureConfig(
+        'hl.bind("CTRL + SHIFT + 2", hl.dsp.global("other.app:capture-window"))\n',
+        "hyprland-lua",
+        app,
+        "install",
+        "Ctrl+Shift+2",
+      ),
+    ).toThrow("already used");
+    expect(() =>
+      editCaptureConfig(
+        'hl.bind("SHIFT + CTRL + 2", hl.dsp.exec("kitty"))\n',
+        "hyprland-lua",
+        app,
+        "install",
+        "Ctrl+Shift+2",
+      ),
+    ).toThrow("already used");
+  });
+  it.each([
+    'hl.bind(\n  "CTRL+SHIFT+2",\n  hl.dsp.exec("kitty")\n)\n',
+    'local x = 1; hl.bind("CTRL+SHIFT+2", hl.dsp.exec("kitty"))\n',
+    'hl.bind ("CTRL+SHIFT+2", hl.dsp.exec("kitty"))\n',
+  ])("detects multiline, semicolon-prefixed, and spaced hyprland-lua conflicts: %s", (source) => {
+    expect(() => editCaptureConfig(source, "hyprland-lua", app, "install", "Ctrl+Shift+2")).toThrow(
+      "already used",
+    );
+  });
+  it("ignores commented and string-literal hyprland-lua bindings", () => {
+    const source = [
+      '-- hl.bind("CTRL+SHIFT+2", hl.dsp.exec("kitty"))',
+      'local example = \'hl.bind("CTRL+SHIFT+2", hl.dsp.exec("kitty"))\'',
+      "",
+    ].join("\n");
+    const result = editCaptureConfig(source, "hyprland-lua", app, "install", "Ctrl+Shift+2");
+    expect(result.after).toContain(captureConfigBinding("hyprland-lua", app, "Ctrl+Shift+2"));
+  });
   it("leaves commented bindings alone", () => {
     const before = "# bind = CTRL SHIFT, 2, global, com.t3tools.T3Code:capture-window\n";
     expect(editCaptureConfig(before, "hyprland", app, "remove").after).toBe(before);

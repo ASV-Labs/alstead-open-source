@@ -1,4 +1,4 @@
-import { parseKeybindingShortcut } from "@t3tools/shared/keybindings";
+import { parseKeybindingShortcut } from "@alstead/shared/keybindings";
 import { readKdlNodes, type KdlNode } from "./captureConfigKdl.ts";
 import { niriCaptureBinding } from "./linuxCaptureSession.ts";
 
@@ -68,20 +68,135 @@ function niriCaptureNode(node: KdlNode, appId: string) {
   );
 }
 
+function skipLuaTrivia(source: string, start: number): number {
+  let index = start;
+  while (index < source.length) {
+    const ch = source[index]!;
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      index += 1;
+      continue;
+    }
+    if (ch === "-" && source[index + 1] === "-") {
+      const newline = source.indexOf("\n", index + 2);
+      index = newline === -1 ? source.length : newline + 1;
+      continue;
+    }
+    break;
+  }
+  return index;
+}
+
+function readLuaString(source: string, start: number): { value: string; end: number } | null {
+  const quote = source[start];
+  if (quote !== '"' && quote !== "'") return null;
+  let index = start + 1;
+  let value = "";
+  while (index < source.length) {
+    const ch = source[index]!;
+    if (ch === "\\") {
+      if (index + 1 >= source.length) return null;
+      value += source[index + 1]!;
+      index += 2;
+      continue;
+    }
+    if (ch === quote) return { value, end: index + 1 };
+    if (ch === "\n" || ch === "\r") return null;
+    value += ch;
+    index += 1;
+  }
+  return null;
+}
+
+function findLuaCallClose(source: string, openParen: number): number {
+  let depth = 1;
+  let index = openParen + 1;
+  while (index < source.length) {
+    const ch = source[index]!;
+    if (ch === "-" && source[index + 1] === "-") {
+      const newline = source.indexOf("\n", index + 2);
+      index = newline === -1 ? source.length : newline + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const str = readLuaString(source, index);
+      index = str ? str.end : index + 1;
+      continue;
+    }
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+    index += 1;
+  }
+  return -1;
+}
+
+function hyprlandLuaBinds(source: string) {
+  const bindings: { start: number; end: number; keys: string; action: string }[] = [];
+  const modernGlobalPattern =
+    /^hl\.bind\s*\(\s*(["'])([^"']*)\1\s*,\s*hl\.dsp\.global\s*\(\s*(["'])([^"']*)\3\s*\)\s*\)$/;
+  let index = 0;
+  while (index < source.length) {
+    const ch = source[index]!;
+    if (ch === "-" && source[index + 1] === "-") {
+      const newline = source.indexOf("\n", index + 2);
+      index = newline === -1 ? source.length : newline + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const str = readLuaString(source, index);
+      index = str ? str.end : index + 1;
+      continue;
+    }
+    if (source.startsWith("hl.bind", index)) {
+      const prev = index > 0 ? source[index - 1]! : "";
+      const afterToken = index + "hl.bind".length;
+      const next = afterToken < source.length ? source[afterToken]! : "";
+      if (!/[A-Za-z0-9_.:]/.test(prev) && !/[A-Za-z0-9_]/.test(next)) {
+        const openParen = skipLuaTrivia(source, afterToken);
+        if (source[openParen] === "(") {
+          const argStart = skipLuaTrivia(source, openParen + 1);
+          const keyToken = readLuaString(source, argStart);
+          if (keyToken) {
+            const afterKey = skipLuaTrivia(source, keyToken.end);
+            if (source[afterKey] === ",") {
+              const closeParen = findLuaCallClose(source, openParen);
+              if (closeParen !== -1) {
+                let end = closeParen + 1;
+                const afterClose = skipLuaTrivia(source, end);
+                if (source[afterClose] === ";") {
+                  end = afterClose + 1;
+                }
+                const callText = source.slice(index, closeParen + 1);
+                const globalMatch = modernGlobalPattern.exec(callText);
+                bindings.push({
+                  start: index,
+                  end,
+                  keys: keyToken.value,
+                  action: globalMatch ? globalMatch[4]! : "",
+                });
+                index = end;
+                continue;
+              }
+            }
+          }
+        }
+      }
+    }
+    index += 1;
+  }
+  return bindings;
+}
+
 function hyprlandBinds(source: string, lua: boolean) {
+  if (lua) return hyprlandLuaBinds(source);
   const bindings: { start: number; end: number; keys: string; action: string }[] = [];
   let start = 0;
   for (const line of source.split(/(?<=\n)/)) {
-    const legacy =
-      !lua &&
-      /^\s*bind[a-z]*\s*=\s*([^,]*),\s*([^,]*),\s*([^,]*),\s*(.*?)\s*(?:#.*)?$/.exec(
-        line.trimEnd(),
-      );
-    const modern =
-      lua &&
-      /^\s*hl\.bind\(\s*(["'])(.*?)\1\s*,\s*hl\.dsp\.global\(\s*(["'])(.*?)\3\s*\)\s*\)\s*;?\s*(?:--.*)?$/.exec(
-        line.trimEnd(),
-      );
+    const legacy = /^\s*bind[a-z]*\s*=\s*([^,]*),\s*([^,]*),\s*([^,]*),\s*(.*?)\s*(?:#.*)?$/.exec(
+      line.trimEnd(),
+    );
     if (legacy)
       bindings.push({
         start,
@@ -89,8 +204,6 @@ function hyprlandBinds(source: string, lua: boolean) {
         keys: `${legacy[1]!.trim().replace(/\s+/g, "+")}+${legacy[2]!.trim()}`,
         action: legacy[3]!.trim() === "global" ? legacy[4]!.trim() : "",
       });
-    if (modern)
-      bindings.push({ start, end: start + line.length, keys: modern[2]!, action: modern[4]! });
     start += line.length;
   }
   return bindings;
@@ -163,7 +276,7 @@ export function editCaptureConfig(
   if (operation === "remove") return { after, shortcut: keys };
   const conflict = niri
     ? niriConfigConflict(after, appId, keys)
-    : hyprlandBinds(after, false).some((bind) => sameKeys(bind.keys, keys));
+    : hyprlandBinds(after, format === "hyprland-lua").some((bind) => sameKeys(bind.keys, keys));
   if (conflict) throw new Error(`${keys} is already used in this config. Choose another shortcut.`);
   const newline = source.includes("\r\n") ? "\r\n" : "\n";
   const binding = captureConfigBinding(format, appId, keys);

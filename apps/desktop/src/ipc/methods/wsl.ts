@@ -1,4 +1,4 @@
-import { DesktopWslStateSchema, type DesktopWslState } from "@t3tools/contracts";
+import { DesktopWslStateSchema, type DesktopWslState } from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -40,6 +40,7 @@ const readWslState: Effect.Effect<
 
 export const getWslState = makeIpcMethod({
   channel: IpcChannels.GET_WSL_STATE_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.Void,
   result: DesktopWslStateSchema,
   handler: Effect.fn("desktop.ipc.wsl.getState")(function* () {
@@ -49,6 +50,7 @@ export const getWslState = makeIpcMethod({
 
 export const setWslBackendEnabled = makeIpcMethod({
   channel: IpcChannels.SET_WSL_BACKEND_ENABLED_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.Boolean,
   result: DesktopWslStateSchema,
   handler: Effect.fn("desktop.ipc.wsl.setEnabled")(function* (enabled) {
@@ -78,9 +80,18 @@ export const setWslBackendEnabled = makeIpcMethod({
   }),
 });
 
+const WslDistroNameSchema = Schema.String.check(
+  Schema.makeFilter(
+    (value) =>
+      DesktopWslEnvironment.isValidWslDistroName(value) ||
+      "WSL distro name must start with an alphanumeric character and contain only [A-Za-z0-9._-] without '..' or leading '-'.",
+  ),
+);
+
 export const setWslDistro = makeIpcMethod({
   channel: IpcChannels.SET_WSL_DISTRO_CHANNEL,
-  payload: Schema.NullOr(Schema.String),
+  requireMainWindow: true,
+  payload: Schema.NullOr(WslDistroNameSchema),
   result: DesktopWslStateSchema,
   handler: Effect.fn("desktop.ipc.wsl.setDistro")(function* (distro) {
     const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
@@ -103,6 +114,7 @@ export const setWslDistro = makeIpcMethod({
 
 export const setWslOnly = makeIpcMethod({
   channel: IpcChannels.SET_WSL_ONLY_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.Boolean,
   result: DesktopWslStateSchema,
   handler: Effect.fn("desktop.ipc.wsl.setOnly")(function* (enabled) {

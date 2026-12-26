@@ -6,12 +6,12 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import {
   type EnvironmentProject,
   type EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
+} from "@alstead/client-runtime/state/shell";
 import {
   threadSearchMatchKey,
   type EnvironmentThreadSearchMatch,
-} from "@t3tools/client-runtime/state/thread-search";
-import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/thread-search";
+import { type EnvironmentId, type SidebarProjectGroupingMode } from "@alstead/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useFocusEffect } from "@react-navigation/native";
 import { use, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
@@ -62,6 +62,7 @@ import {
   buildThreadListV2Items,
   getThreadListV2OrderedSection,
   buildThreadListV2ListItems,
+  isThreadListV2ListItem,
   threadListV2ListItemsAreEqual,
   threadListInboxReturns,
   THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
@@ -79,7 +80,14 @@ import { createSwipeRowActivation } from "./swipe-row-activation";
 import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "./thread-swipe-actions";
 import { useMaterialFabScroll } from "./MaterialFabScrollContext";
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
-import { HomeBotsStrip } from "./HomeBotsStrip";
+import {
+  HomeBotsListRow,
+  HomeBotsStrip,
+  homeBotsListItemsAreEqual,
+  isHomeBotsListItem,
+  useHomeBotsListItems,
+  type HomeBotsListItem,
+} from "./HomeBotsStrip";
 import { ThreadListFilters } from "./ThreadListFilters";
 import { useAllBoardBotsSummary } from "../board/useBoardState";
 
@@ -688,6 +696,11 @@ export function HomeScreen(props: HomeScreenProps) {
       v2SearchQuery,
     ],
   );
+  const {
+    items: homeBotListItems,
+    toggleExpanded: toggleHomeBotsExpanded,
+    openBoard: openHomeBotsBoard,
+  } = useHomeBotsListItems(!hasSearchQuery);
   const threadListV2Items = useMemo(
     () =>
       buildThreadListV2ListItems({
@@ -721,6 +734,10 @@ export function HomeScreen(props: HomeScreenProps) {
       workingShelfExpanded,
     ],
   );
+  const homeDisplayListItems = useMemo<readonly (HomeBotsListItem | ThreadListV2ListItem)[]>(
+    () => (threadListV2Items.length > 0 ? [...homeBotListItems, ...threadListV2Items] : []),
+    [homeBotListItems, threadListV2Items],
+  );
 
   useThreadJumpShortcuts(threadListV2Items, props.onSelectThread);
   useEffect(() => {
@@ -728,7 +745,17 @@ export function HomeScreen(props: HomeScreenProps) {
   }, [activateVisibleRows, swipeEnabled, threadListV2Items]);
 
   const renderV2Item = useCallback(
-    ({ item }: { readonly item: ThreadListV2ListItem }) => {
+    ({ item }: { readonly item: HomeBotsListItem | ThreadListV2ListItem }) => {
+      if (isHomeBotsListItem(item)) {
+        return (
+          <HomeBotsListRow
+            item={item}
+            sidebar={primaryColumn !== null}
+            onToggleExpanded={toggleHomeBotsExpanded}
+            onOpenBoard={openHomeBotsBoard}
+          />
+        );
+      }
       if (item.type === "v2-pending") {
         const pendingScopeKey = scopedProjectKey(
           item.pendingTask.environmentId,
@@ -872,6 +899,7 @@ export function HomeScreen(props: HomeScreenProps) {
       pinningEnvironmentIds,
       autoSettleOptOutEnvironmentIds,
       machineByEnvironmentId,
+      openHomeBotsBoard,
       pinReorderEnvironmentIds,
       projectByKey,
       props.onArchiveThread,
@@ -889,6 +917,7 @@ export function HomeScreen(props: HomeScreenProps) {
       snoozeEnvironmentIds,
       threadSearchMatchByKey,
       titleRegenerationEnvironmentIds,
+      toggleHomeBotsExpanded,
       toggleSettledShelf,
       toggleSnoozedShelf,
       toggleWorkingShelf,
@@ -897,7 +926,10 @@ export function HomeScreen(props: HomeScreenProps) {
       workingShelfEnabled,
     ],
   );
-  const v2KeyExtractor = useCallback((item: ThreadListV2ListItem) => item.key, []);
+  const v2KeyExtractor = useCallback(
+    (item: HomeBotsListItem | ThreadListV2ListItem) => item.key,
+    [],
+  );
 
   // FlatList/LegendList treat a changed extraData identity as "re-render every
   // visible row", so an inline object literal would invalidate all rows on
@@ -1002,10 +1034,8 @@ export function HomeScreen(props: HomeScreenProps) {
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
 
-  const inlineTopBotsStrip = Platform.OS === "android" || primaryColumn !== null;
-
   const v2ListHeader = (
-    <View key={`home-header-${bots.length}:${totalOpenCards}`}>
+    <View>
       {listHeader}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
@@ -1019,7 +1049,6 @@ export function HomeScreen(props: HomeScreenProps) {
           onNeedsAttentionChange={props.onNeedsAttentionChange}
         />
       ) : null}
-      {!inlineTopBotsStrip ? <HomeBotsStrip sidebar={false} /> : null}
     </View>
   );
 
@@ -1086,7 +1115,6 @@ export function HomeScreen(props: HomeScreenProps) {
         {/* Shared with the iPad sidebar: cells are reused across data
             rebuilds and `itemsAreEqual` keeps a minute tick (or an unrelated
             shell update) from re-rendering untouched rows. */}
-        {inlineTopBotsStrip ? <HomeBotsStrip sidebar={primaryColumn !== null} /> : null}
         <SwipeableScrollGateProvider enabled={swipeEnabled} activation={swipeRowActivation}>
           <GestureDetector gesture={homeScrollGesture}>
             <LegendList
@@ -1096,11 +1124,19 @@ export function HomeScreen(props: HomeScreenProps) {
               onTouchEnd={(event) => trackListTouches(event, false)}
               onTouchCancel={(event) => trackListTouches(event, false)}
               renderScrollComponent={Platform.OS === "ios" ? renderHomeScrollView : undefined}
-              data={threadListV2Items}
+              data={homeDisplayListItems}
               renderItem={renderV2Item}
               keyExtractor={v2KeyExtractor}
               getItemType={(item) => item.type}
-              itemsAreEqual={threadListV2ListItemsAreEqual}
+              itemsAreEqual={(previous, next) => {
+                if (isHomeBotsListItem(previous) && isHomeBotsListItem(next)) {
+                  return homeBotsListItemsAreEqual(previous, next);
+                }
+                if (isThreadListV2ListItem(previous) && isThreadListV2ListItem(next)) {
+                  return threadListV2ListItemsAreEqual(previous, next);
+                }
+                return false;
+              }}
               estimatedItemSize={ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT}
               drawDistance={THREAD_LIST_V2_DRAW_DISTANCE}
               recycleItems

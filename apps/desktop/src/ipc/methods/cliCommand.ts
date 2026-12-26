@@ -1,4 +1,4 @@
-import { DesktopCliCommandStateSchema } from "@t3tools/contracts";
+import { DesktopCliCommandStateSchema } from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -8,6 +8,7 @@ import { makeIpcMethod } from "../DesktopIpc.ts";
 
 export const getCliCommandState = makeIpcMethod({
   channel: IpcChannels.CLI_COMMAND_GET_STATE_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.Void,
   result: DesktopCliCommandStateSchema,
   handler: Effect.fn("desktop.ipc.cliCommand.getState")(function* () {
@@ -17,6 +18,7 @@ export const getCliCommandState = makeIpcMethod({
 
 export const installCliCommand = makeIpcMethod({
   channel: IpcChannels.CLI_COMMAND_INSTALL_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.Void,
   result: DesktopCliCommandStateSchema,
   handler: Effect.fn("desktop.ipc.cliCommand.install")(function* () {
@@ -26,6 +28,7 @@ export const installCliCommand = makeIpcMethod({
 
 export const uninstallCliCommand = makeIpcMethod({
   channel: IpcChannels.CLI_COMMAND_UNINSTALL_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.Void,
   result: DesktopCliCommandStateSchema,
   handler: Effect.fn("desktop.ipc.cliCommand.uninstall")(function* () {

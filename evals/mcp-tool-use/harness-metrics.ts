@@ -5,7 +5,7 @@
  */
 import * as NodeCrypto from "node:crypto";
 
-import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@alstead/provider-core/server/orchestrationInstructions";
 
 import { inferenceStaticPrefix } from "../../apps/server/src/inference/InferenceGateway.ts";
 

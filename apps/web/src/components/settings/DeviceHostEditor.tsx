@@ -1,6 +1,6 @@
 import { useState } from "react";
 import * as Option from "effect/Option";
-import type { SshDeviceHostConfig } from "@t3tools/contracts";
+import type { SshDeviceHostConfig } from "@alstead/contracts";
 import { CheckIcon, MonitorIcon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -81,7 +81,7 @@ export function DeviceHostEditor({
               value={draft.label}
               disabled={busy}
               onChange={(event) => setDraft({ ...draft, label: event.target.value })}
-              placeholder="Mac mini"
+              placeholder="Dev machine"
             />
           </label>
           <label className="block space-y-1.5 text-sm">
@@ -196,12 +196,12 @@ export function DeviceHostEditor({
                         </div>
                       ) : null}
                       {result.status === "failed" ? (
-                        <details className="mt-1.5 text-muted-foreground">
-                          <summary className="cursor-pointer">Show error</summary>
-                          <p className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words">
-                            {result.error}
-                          </p>
-                        </details>
+                        <p
+                          role="alert"
+                          className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-words text-destructive"
+                        >
+                          {result.error}
+                        </p>
                       ) : null}
                     </li>
                   );

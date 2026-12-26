@@ -9,7 +9,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -508,6 +508,25 @@ it("readThread, sendToThread, and scheduleTask deny threads in other projects fo
       .pipe(Effect.flip);
     expect(foreignSchedule.code).toBe("capability_denied");
 
+    // Cross-project scheduled task listing, update, and deletion are strictly denied for thread-scoped tokens.
+    const foreignList = yield* service
+      .listScheduledTasks(makeScope(), { projectId: foreignProjectId })
+      .pipe(Effect.flip);
+    expect(foreignList.code).toBe("capability_denied");
+
+    const foreignUpdate = yield* service
+      .updateScheduledTask(makeScope(), {
+        scheduledTaskId: ScheduledTaskId.make("task-foreign"),
+        enabled: false,
+      })
+      .pipe(Effect.flip);
+    expect(foreignUpdate.code).toBe("capability_denied");
+
+    const foreignDelete = yield* service
+      .deleteScheduledTask(makeScope(), { scheduledTaskId: ScheduledTaskId.make("task-foreign") })
+      .pipe(Effect.flip);
+    expect(foreignDelete.code).toBe("capability_denied");
+
     // Once the caller's run ends, scheduled task mutations in another project remain denied.
     parentRuns = [];
     const staleUpdate = yield* service
@@ -516,10 +535,10 @@ it("readThread, sendToThread, and scheduleTask deny threads in other projects fo
         enabled: false,
       })
       .pipe(Effect.flip);
-    expect(staleUpdate.code).toBe("parent_not_active");
+    expect(staleUpdate.code).toBe("capability_denied");
     const staleDelete = yield* service
       .deleteScheduledTask(makeScope(), { scheduledTaskId: ScheduledTaskId.make("task-foreign") })
       .pipe(Effect.flip);
-    expect(staleDelete.code).toBe("parent_not_active");
+    expect(staleDelete.code).toBe("capability_denied");
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });

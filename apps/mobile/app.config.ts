@@ -1,3 +1,4 @@
+import * as NodeChildProcess from "node:child_process";
 import type { ExpoConfig } from "expo/config";
 
 import { BRAND_ASSET_PATHS } from "../../scripts/lib/brand-assets.ts";
@@ -13,14 +14,14 @@ const repoEnv = loadRepoEnv();
 Object.assign(process.env, repoEnv);
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
-const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
+const isIosPersonalTeamBuild = repoEnv.ALSTEAD_IOS_PERSONAL_TEAM === "1";
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
 
-const personalTeamBundleIdentifier = repoEnv.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
-const appleTeamId = repoEnv.T3CODE_APPLE_TEAM_ID?.trim() || undefined;
-const alsteadEasProjectId = repoEnv.T3CODE_MOBILE_EAS_PROJECT_ID?.trim() || undefined;
+const personalTeamBundleIdentifier = repoEnv.ALSTEAD_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
+const appleTeamId = repoEnv.ALSTEAD_APPLE_TEAM_ID?.trim() || undefined;
+const alsteadEasProjectId = repoEnv.ALSTEAD_MOBILE_EAS_PROJECT_ID?.trim() || undefined;
 const alsteadUpdatesUrl = alsteadEasProjectId
   ? `https://u.expo.dev/${alsteadEasProjectId}`
   : undefined;
@@ -31,20 +32,20 @@ const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 // Personal-team iOS builds cannot carry associated domains, so they keep the scheme too.
 const alsteadIssuerOrigin = (() => {
   try {
-    return repoEnv.T3CODE_ALSTEAD_AUTH_URL ? new URL(repoEnv.T3CODE_ALSTEAD_AUTH_URL).origin : null;
+    return repoEnv.ALSTEAD_AUTH_URL ? new URL(repoEnv.ALSTEAD_AUTH_URL).origin : null;
   } catch {
     return null;
   }
 })();
 const alsteadVerifiedRedirect = (() => {
-  const raw = repoEnv.T3CODE_ALSTEAD_MOBILE_REDIRECT_URL?.trim();
+  const raw = repoEnv.ALSTEAD_MOBILE_REDIRECT_URL?.trim();
   if (!raw || isIosPersonalTeamBuild) return null;
   try {
     if (!alsteadIssuerOrigin) throw new Error();
     return verifiedRedirectFrom(raw, alsteadIssuerOrigin);
   } catch {
     throw new Error(
-      "T3CODE_ALSTEAD_MOBILE_REDIRECT_URL must be an https URL on the T3CODE_ALSTEAD_AUTH_URL origin with a plain path and no query, such as https://alstead.example.com/connect/callback/mobile.",
+      "ALSTEAD_MOBILE_REDIRECT_URL must be an https URL on the ALSTEAD_AUTH_URL origin with a plain path and no query, such as https://alstead.example.com/connect/callback/mobile.",
     );
   }
 })();
@@ -63,7 +64,7 @@ if (
     !IOS_BUNDLE_IDENTIFIER_PATTERN.test(personalTeamBundleIdentifier))
 ) {
   throw new Error(
-    "T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID must be a reverse-DNS identifier such as com.example.alstead when T3CODE_IOS_PERSONAL_TEAM=1.",
+    "ALSTEAD_IOS_PERSONAL_TEAM_BUNDLE_ID must be a reverse-DNS identifier such as com.example.alstead when ALSTEAD_IOS_PERSONAL_TEAM=1.",
   );
 }
 
@@ -130,15 +131,42 @@ const variant = VARIANT_CONFIG[APP_VARIANT];
  * mobile client ID the app would throw at launch, so a development build drops sign-in with a
  * warning and a preview or production build fails here, at build time.
  */
+function resolveBuildStamp(): { readonly gitSha: string; readonly dirty: boolean } {
+  try {
+    const gitSha = NodeChildProcess.execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    const porcelain = NodeChildProcess.execFileSync("git", ["status", "--porcelain"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return { gitSha: gitSha || "unknown", dirty: porcelain.length > 0 };
+  } catch {
+    return { gitSha: "unknown", dirty: false };
+  }
+}
+
 function resolveAlsteadBuildConfig() {
-  const issuer = repoEnv.T3CODE_ALSTEAD_AUTH_URL?.trim() || null;
-  const clientId = repoEnv.T3CODE_ALSTEAD_MOBILE_CLIENT_ID?.trim() || null;
+  const issuer = repoEnv.ALSTEAD_AUTH_URL?.trim() || null;
+  const clientId = repoEnv.ALSTEAD_MOBILE_CLIENT_ID?.trim() || null;
+  const relayUrl = repoEnv.ALSTEAD_RELAY_URL?.trim() || null;
+  const allowNoCloud =
+    repoEnv.ALSTEAD_MOBILE_ALLOW_NO_CLOUD === "1" ||
+    process.env.ALSTEAD_MOBILE_ALLOW_NO_CLOUD === "1" ||
+    process.env.VITEST === "true" ||
+    process.env.NODE_ENV === "test";
   if (Boolean(issuer) !== Boolean(clientId)) {
     const message =
-      "Mobile Sign in with Alstead needs both T3CODE_ALSTEAD_AUTH_URL and T3CODE_ALSTEAD_MOBILE_CLIENT_ID; only one is set.";
+      "Mobile Sign in with Alstead needs both ALSTEAD_AUTH_URL and ALSTEAD_MOBILE_CLIENT_ID; only one is set.";
     if (APP_VARIANT !== "development") throw new Error(message);
     console.warn(message);
     return { issuer: null, clientId: null, redirectUri: null };
+  }
+  if ((!issuer || !clientId || !relayUrl) && APP_VARIANT === "production" && !allowNoCloud) {
+    throw new Error(
+      "Production mobile build requires ALSTEAD_AUTH_URL, ALSTEAD_MOBILE_CLIENT_ID, and ALSTEAD_RELAY_URL (Sign in with Alstead & Relay). Pass all three, or set ALSTEAD_MOBILE_ALLOW_NO_CLOUD=1 explicitly for direct-pairing builds.",
+    );
   }
   const config = {
     issuer,
@@ -285,19 +313,20 @@ const config: ExpoConfig = {
   // Over-the-air updates only come from an EAS project you own. Alstead ships
   // none by default; a hosted project URL here would pull remote JS into Alstead.
   updates: {
-    enabled: Boolean(alsteadUpdatesUrl) && repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
+    enabled: Boolean(alsteadUpdatesUrl) && repoEnv.ALSTEAD_MOBILE_UPDATES_ENABLED !== "0",
     ...(alsteadUpdatesUrl ? { url: alsteadUpdatesUrl } : {}),
     checkAutomatically: "ON_LOAD",
     fallbackToCacheTimeout: 0,
   },
   ios: {
     icon: variant.assets.iosIcon,
+    buildNumber: "2",
     supportsTablet: true,
     // Multitasking-capable iPad apps cannot rotate programmatically, so the
     // showcase capture build requires full screen (see infoPlist below).
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,
-    // Your Apple team signs device builds (T3CODE_APPLE_TEAM_ID). Simulator
+    // Your Apple team signs device builds (ALSTEAD_APPLE_TEAM_ID). Simulator
     // builds need none. The only associated domains (applinks and
     // webcredentials) are for the optional verified Sign in with Alstead redirect.
     ...(appleTeamId ? { appleTeamId } : {}),
@@ -343,8 +372,9 @@ const config: ExpoConfig = {
   android: {
     icon: variant.assets.appIcon,
     package: variant.androidPackage,
-    ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
-      ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
+    versionCode: 2,
+    ...(repoEnv.ALSTEAD_ANDROID_GOOGLE_SERVICES_FILE
+      ? { googleServicesFile: repoEnv.ALSTEAD_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),
     adaptiveIcon: {
       backgroundColor: variant.assets.androidAdaptiveBackgroundColor,
@@ -358,8 +388,12 @@ const config: ExpoConfig = {
     // JS back handling survives it via react-native's Android 16 shim plus
     // withAndroidPredictiveBackCompat on Android 13-15.
     predictiveBackGestureEnabled: true,
-    // expo-sensors declares this for its pedometer, which the app does not use.
-    blockedPermissions: ["android.permission.ACTIVITY_RECOGNITION"],
+    // expo-sensors declares ACTIVITY_RECOGNITION for its pedometer (unused);
+    // strip SYSTEM_ALERT_WINDOW from non-dev manifests so release APKs never request overlay access.
+    blockedPermissions: [
+      "android.permission.ACTIVITY_RECOGNITION",
+      ...(APP_VARIANT !== "development" ? ["android.permission.SYSTEM_ALERT_WINDOW"] : []),
+    ],
     ...(alsteadVerifiedRedirectNative
       ? { intentFilters: [alsteadVerifiedRedirectNative.androidIntentFilter] }
       : {}),
@@ -368,6 +402,9 @@ const config: ExpoConfig = {
     favicon: variant.assets.appIcon,
   },
   plugins: [
+    // Must stay first so its withXcodeProject mod runs AFTER expo-sharing and expo-widgets
+    // to give each extension group a unique Info.plist PBXFileReference (required by Xcode 27+).
+    "./plugins/withIosUniqueExtensionFileRefs.cjs",
     "expo-asset",
     [
       "expo-font",
@@ -525,6 +562,7 @@ const config: ExpoConfig = {
     "./plugins/withAndroidPredictiveBackCompat.cjs",
     "./plugins/withAndroidTabletOrientation.cjs",
     "./plugins/withAndroidFoldableContinuity.cjs",
+    "./plugins/withAndroidReleaseSigning.cjs",
     "./plugins/withIosMultiWindowScenes.cjs",
     ...(isIosPersonalTeamBuild ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"] : []),
   ],
@@ -535,9 +573,10 @@ const config: ExpoConfig = {
     // and as an Android intent filter. Unset issuer and client ID: no sign-in.
     alstead: resolveAlsteadBuildConfig(),
     appVariant: APP_VARIANT,
+    buildStamp: resolveBuildStamp(),
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
     relay: {
-      url: repoEnv.T3CODE_RELAY_URL ?? null,
+      url: repoEnv.ALSTEAD_RELAY_URL ?? null,
     },
     ...(alsteadEasProjectId ? { eas: { projectId: alsteadEasProjectId } } : {}),
   },

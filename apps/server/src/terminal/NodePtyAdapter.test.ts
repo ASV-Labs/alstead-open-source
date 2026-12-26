@@ -3,7 +3,7 @@ import * as NodeNet from "node:net";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -14,7 +14,7 @@ import * as Scheduler from "effect/Scheduler";
 import { expect, vi } from "vite-plus/test";
 
 import * as NodePtyAdapter from "./NodePtyAdapter.ts";
-import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
+import * as PtyAdapter from "@alstead/shared/PtyAdapter";
 
 function makeNativeProcess(pid = 42) {
   const events = new NodeEvents.EventEmitter();
@@ -45,7 +45,7 @@ function makeNativeProcess(pid = 42) {
   };
 }
 
-const spawn = vi.fn(() => makeNativeProcess());
+const spawn = vi.fn((..._args: ReadonlyArray<unknown>) => makeNativeProcess());
 
 function preparePendingProcess() {
   const nativeProcess = makeNativeProcess(0);
@@ -362,4 +362,52 @@ it.effect.each(["spawn", "interrupt"] as const)(
       assert.equal(nativeProcess.events.listenerCount("exit"), 0);
       assert.equal(nativeProcess._socket.listenerCount("ready_datapipe"), 0);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "clamps negative, float, non-finite, and oversized PTY dimensions on spawn and resize",
+  () =>
+    Effect.gen(function* () {
+      spawn.mockClear();
+      const adapter = yield* PtyAdapter.PtyAdapter;
+      const process = yield* adapter.spawn({
+        shell: "sh",
+        cwd: ".",
+        cols: -5,
+        rows: 100_000,
+        env: {},
+      });
+      const nativeProcess = spawn.mock.results.at(-1)!.value;
+      expect(spawn.mock.calls[0]?.[2]).toMatchObject({ cols: 1, rows: 500 });
+
+      process.resize(80.7, 24.3);
+      process.resize(Number.NaN, Number.POSITIVE_INFINITY);
+      process.resize(100_000, 0);
+
+      expect(nativeProcess.resize.mock.calls).toEqual([
+        [81, 24],
+        [80, 24],
+        [1_000, 1],
+      ]);
+    }).pipe(Effect.provide(layerTestFor("darwin"))),
+);
+
+it.effect("does not fall back to signaling the leader PID after exit on POSIX", () =>
+  Effect.gen(function* () {
+    const adapter = yield* PtyAdapter.PtyAdapter;
+    const process = yield* adapter.spawn({
+      shell: "sh",
+      cwd: ".",
+      cols: 80,
+      rows: 24,
+      env: {},
+    });
+    const nativeProcess = spawn.mock.results.at(-1)!.value;
+    nativeProcess.pid = 2_147_483_640;
+    nativeProcess.events.emit("exit", { exitCode: 0 });
+
+    process.kill("SIGKILL");
+
+    expect(nativeProcess.kill.mock.calls).toEqual([]);
+  }).pipe(Effect.provide(layerTestFor("darwin"))),
 );

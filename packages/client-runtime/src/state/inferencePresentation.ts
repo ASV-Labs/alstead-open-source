@@ -6,8 +6,8 @@ import type {
   InferenceThreadLastRequest,
   InferenceUsageRow,
   InferenceUsageWindow,
-} from "@t3tools/contracts";
-import { formatPercent, formatTokens } from "@t3tools/shared/usageFormat";
+} from "@alstead/contracts";
+import { formatPercent, formatTokens } from "@alstead/shared/usageFormat";
 
 // Measurements the gateway records per request.
 
@@ -112,12 +112,14 @@ export function inferenceServerSnapshotName(
 const PURPOSE_ORDER: Readonly<Record<InferenceRequestPurpose, number>> = {
   interactive: 0,
   scheduled: 1,
-  background: 2,
+  persistent: 2,
+  background: 3,
 };
 
 export const INFERENCE_PURPOSE_LABELS: Readonly<Record<InferenceRequestPurpose, string>> = {
   interactive: "Chat",
   scheduled: "Scheduled",
+  persistent: "Persistent",
   background: "Background",
 };
 

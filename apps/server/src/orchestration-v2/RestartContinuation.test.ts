@@ -11,10 +11,12 @@ import {
   RunAttemptId,
   RunId,
   RuntimeRequestId,
+  ScheduledTaskId,
   ThreadId,
   type OrchestrationV2Command,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -24,7 +26,7 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as EventSink from "./EventSink.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 
@@ -965,6 +967,237 @@ it.effect.each(["completed", "failed", "interrupted"] as const)(
           providerTurns: [{ ...cut.providerTurns[0]!, status }],
         }),
         [],
+      );
+    }),
+);
+
+it.effect("resumes an unheld autonomous queued run via queue.resume on restart continuation", () =>
+  Effect.gen(function* () {
+    const queuedRunId = RunId.make("run:autonomous-queued");
+    const dispatches: Array<OrchestrationV2ServerCommand> = [];
+    const base = makeProjection();
+    const projection = {
+      ...base,
+      runs: [
+        {
+          id: queuedRunId,
+          ordinal: 1,
+          providerInstanceId: instanceId,
+          providerThreadId,
+          status: "queued",
+          queueHeld: false,
+          userMessageId: MessageId.make("scheduled-task-message:1"),
+          modelSelection: base.runs[0]!.modelSelection,
+        },
+      ],
+      providerTurns: [],
+      runtimeRequests: [],
+      turnItems: [],
+      messages: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadRecords: () => Effect.succeed(projection as never),
+      dispatch: (command) => {
+        dispatches.push(command);
+        return Effect.succeed({ sequence: dispatches.length, storedEvents: [] } as never);
+      },
+      recoverDelegatedTask: () => Effect.void,
+    });
+    yield* continueRestartedRun({ threadId, sourceRunId: queuedRunId }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          threads,
+          ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+        ),
+      ),
+    );
+    assert.deepEqual(
+      dispatches.map((c) => c.type),
+      ["queue.resume"],
+    );
+  }),
+);
+
+it.effect(
+  "preserves scheduledTaskId and senderThreadId metadata when continuing a restarted run",
+  () =>
+    Effect.gen(function* () {
+      const dispatches: Array<OrchestrationV2ServerCommand> = [];
+      const scheduledTaskId = ScheduledTaskId.make("scheduled-task:nightly");
+      const senderThreadId = ThreadId.make("thread:parent-agent");
+      const cut = cutMidTurn();
+      const projection = {
+        ...cut,
+        messages: [
+          {
+            id: MessageId.make("message:user"),
+            threadId,
+            runId,
+            nodeId: null,
+            role: "user",
+            text: "Run nightly check",
+            attachments: [],
+            streaming: false,
+            createdAt: now,
+            updatedAt: now,
+            createdBy: "system",
+            creationSource: "server",
+            scheduledTaskId,
+            senderThreadId,
+          },
+        ],
+      } as unknown as OrchestrationV2ThreadProjection;
+      const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadRecords: () => Effect.succeed(projection as never),
+        dispatch: (command) => {
+          dispatches.push(command);
+          return Effect.succeed({ sequence: dispatches.length, storedEvents: [] } as never);
+        },
+        recoverDelegatedTask: () => Effect.void,
+      });
+      yield* continueRestartedRun({ threadId, sourceRunId: runId }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            threads,
+            ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+          ),
+        ),
+      );
+      assert.equal(dispatches.length, 1);
+      const dispatched = dispatches[0];
+      assert.equal(dispatched?.type, "message.dispatch");
+      if (dispatched?.type === "message.dispatch") {
+        assert.equal(dispatched.scheduledTaskId, scheduledTaskId);
+        assert.equal(dispatched.senderThreadId, senderThreadId);
+      }
+    }),
+);
+
+it.effect(
+  "continues autonomous preparing/starting runs with their original prompt and drains unheld queues when continuation chain hits cap",
+  () =>
+    Effect.gen(function* () {
+      // 1. Autonomous board run interrupted in `preparing` before provider thread materialized.
+      const base = makeProjection();
+      const preparingProjection = {
+        ...base,
+        thread: { ...base.thread, createdBy: "system", creationSource: "server" },
+        runs: [
+          {
+            ...base.runs[0]!,
+            status: "preparing",
+            providerThreadId: null,
+            userMessageId: MessageId.make("agent-board-message:prep-1"),
+          },
+        ],
+        providerThreads: [],
+        providerSessions: [],
+        providerTurns: [],
+      } as unknown as OrchestrationV2ThreadProjection;
+      assert.equal(restartContinuationRun(preparingProjection, now)?.id, runId);
+
+      // Deliver continuation for that cancelled pre-start run -> replays original prompt text!
+      const prepDispatches: Array<OrchestrationV2ServerCommand> = [];
+      const prepCut = {
+        ...preparingProjection,
+        runs: [{ ...preparingProjection.runs[0]!, status: "cancelled" }],
+        messages: [
+          {
+            id: MessageId.make("agent-board-message:prep-1"),
+            threadId,
+            runId,
+            role: "user",
+            text: "Build the migration script.",
+            attachments: [],
+            streaming: false,
+            createdAt: now,
+            updatedAt: now,
+            createdBy: "system",
+            creationSource: "server",
+          },
+        ],
+      } as unknown as OrchestrationV2ThreadProjection;
+      yield* continueRestartedRun({ threadId, sourceRunId: runId }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadRecords: () => Effect.succeed(prepCut as never),
+              dispatch: (command) => {
+                prepDispatches.push(command);
+                return Effect.succeed({ sequence: 1, storedEvents: [] } as never);
+              },
+              recoverDelegatedTask: () => Effect.void,
+            }),
+            ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+          ),
+        ),
+      );
+      assert.equal(prepDispatches.length, 1);
+      assert.equal(
+        prepDispatches[0]?.type === "message.dispatch" ? prepDispatches[0].text : null,
+        "Build the migration script.",
+      );
+
+      // 2. Continuation chain at MAX_CONTINUATION_CHAIN (3) with an unheld queued autonomous run behind it -> dispatches queue.resume!
+      const capDispatches: Array<OrchestrationV2ServerCommand> = [];
+      const r0 = RunId.make("run:c0");
+      const r1 = RunId.make("run:c1");
+      const r2 = RunId.make("run:c2");
+      const r3 = RunId.make("run:c3");
+      const q1 = RunId.make("run:q1");
+      const capCut = {
+        ...cutMidTurn(),
+        runs: [
+          { ...base.runs[0]!, id: r0, ordinal: 1, status: "cancelled" },
+          {
+            ...base.runs[0]!,
+            id: r1,
+            ordinal: 2,
+            status: "cancelled",
+            restartContinuationOfRunId: r0,
+          },
+          {
+            ...base.runs[0]!,
+            id: r2,
+            ordinal: 3,
+            status: "cancelled",
+            restartContinuationOfRunId: r1,
+          },
+          {
+            ...base.runs[0]!,
+            id: r3,
+            ordinal: 4,
+            status: "cancelled",
+            restartContinuationOfRunId: r2,
+          },
+          {
+            ...base.runs[0]!,
+            id: q1,
+            ordinal: 5,
+            status: "queued",
+            queueHeld: false,
+            userMessageId: MessageId.make("agent-board-message:queued-after-cap"),
+          },
+        ],
+      } as unknown as OrchestrationV2ThreadProjection;
+      yield* continueRestartedRun({ threadId, sourceRunId: r3 }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadRecords: () => Effect.succeed(capCut as never),
+              dispatch: (command) => {
+                capDispatches.push(command);
+                return Effect.succeed({ sequence: 1, storedEvents: [] } as never);
+              },
+              recoverDelegatedTask: () => Effect.void,
+            }),
+            ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+          ),
+        ),
+      );
+      assert.deepEqual(
+        capDispatches.map((c) => c.type),
+        ["queue.resume"],
       );
     }),
 );

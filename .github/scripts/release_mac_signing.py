@@ -3,7 +3,7 @@
 Servers download a runtime's SHA256SUMS from the same place as the archive, so the sums prove
 nothing on their own. Release CI signs the exact SHA256SUMS bytes with the WORKSHOP_RUNTIME_SIGNING_KEY
 secret and publishes the signature beside it as SHA256SUMS.sig. Servers bake the matching public key
-(T3CODE_RELEASE_SIGNING_PUBLIC_KEY) and use no digest until the signature verifies.
+(ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY) and use no digest until the signature verifies.
 
 Formats (also read by packages/shared/src/cliRelease.ts):
 - private key: PKCS#8 PEM, as written by `openssl genpkey -algorithm ed25519`.

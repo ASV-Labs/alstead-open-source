@@ -63,7 +63,7 @@ export class ConnectionDriver extends Context.Service<
       route: ConnectionRoute,
     ) => Effect.Effect<boolean>;
   }
->()("@t3tools/client-runtime/connection/driver/ConnectionDriver") {}
+>()("@alstead/client-runtime/connection/driver/ConnectionDriver") {}
 
 /**
  * Connects over the first route, in preference order, that is worth trying.
@@ -127,11 +127,11 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   }
   return yield* (
     transient ??
-      blocked ??
-      new ConnectionTransientError({
-        reason: "endpoint-unavailable",
-        detail: `${entry.target.label} did not answer on any saved route.`,
-      })
+    blocked ??
+    new ConnectionTransientError({
+      reason: "endpoint-unavailable",
+      detail: `${entry.target.label} did not answer on any saved route.`,
+    })
   );
 });
 

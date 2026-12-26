@@ -1,6 +1,6 @@
-import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operations/projects";
-import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { canCreateProjectInEnvironment } from "@alstead/client-runtime/operations/projects";
+import type { EnvironmentConnectionPhase } from "@alstead/client-runtime/connection";
+import type { EnvironmentId } from "@alstead/contracts";
 
 export function resolveAddProjectEnvironment<
   T extends {

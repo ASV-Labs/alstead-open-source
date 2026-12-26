@@ -1,5 +1,5 @@
 import { assert } from "@effect/vitest";
-import type { ProviderReplayTranscript } from "@t3tools/contracts";
+import type { ProviderReplayTranscript } from "@alstead/contracts";
 
 import type { OrchestratorV2ScenarioResult } from "../../OrchestratorScenario.ts";
 import {
@@ -34,7 +34,7 @@ export function assertGrokPromptErrorOutput(
   );
   if (errorItem?.type !== "error") throw new Error("expected an error item on the failed run");
   assert.equal(errorItem.failure.message, GROK_PROMPT_ERROR_TEXT);
-  assert.equal(errorItem.failure.class, "provider_error");
+  assert.equal(errorItem.failure.class, "validation_error");
 
   // The error does not poison the session: the follow-up reaches the model.
   const recoveredRun = projection.runs.find((run) => run.ordinal === 2);

@@ -3,8 +3,8 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import type { ChatAttachment } from "@t3tools/contracts";
-import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
+import type { ChatAttachment } from "@alstead/contracts";
+import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@alstead/shared/toolOutput";
 
 import {
   normalizeAttachmentRelativePath,
@@ -14,6 +14,8 @@ import { inferImageExtension, SAFE_IMAGE_FILE_EXTENSIONS } from "./imageMime.ts"
 
 const ATTACHMENT_FILENAME_EXTENSIONS = [...SAFE_IMAGE_FILE_EXTENSIONS, ".bin"];
 const ATTACHMENT_ID_THREAD_SEGMENT_MAX_CHARS = 80;
+const ATTACHMENT_ID_THREAD_HASH_CHARS = 8;
+const SAFE_SEGMENT_SOURCE_PATTERN = /^[a-z0-9._-]+$/i;
 const ATTACHMENT_ID_THREAD_SEGMENT_PATTERN = "[a-z0-9_]+(?:-[a-z0-9_]+)*";
 const ATTACHMENT_ID_UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const ATTACHMENT_ID_FILE_EXTENSION_PATTERN = "[a-z0-9]{1,10}";
@@ -27,16 +29,38 @@ const PENDING_ATTACHMENT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const PARTIAL_UPLOAD_MAX_AGE_MS = 60 * 60 * 1000;
 
 export function toSafeThreadAttachmentSegment(threadId: string): string | null {
-  const segment = threadId
-    .trim()
+  const trimmed = threadId.trim();
+  const normalized = trimmed
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/gi, "-")
     .replace(/-+/g, "-")
-    .replace(/^[-_]+|[-_]+$/g, "")
-    .slice(0, ATTACHMENT_ID_THREAD_SEGMENT_MAX_CHARS)
-    .replace(/[-_]+$/g, "");
-  if (segment.length === 0) {
+    .replace(/^[-_]+|[-_]+$/g, "");
+  if (normalized.length === 0) {
     return null;
+  }
+  const hasAmbiguousNormalization =
+    trimmed.includes("..") ||
+    /--/.test(trimmed) ||
+    /\.-|-\./.test(trimmed) ||
+    /^[-_.]|[-_.]$/.test(trimmed);
+  // Note: single internal '.' is intentionally left unhashed to preserve the existing
+  // 'thread.a' -> 'thread-a' and 'Thread.Foo' -> 'thread-foo' contract in attachmentStore.test.ts.
+  const needsDisambiguatingHash =
+    normalized.length > ATTACHMENT_ID_THREAD_SEGMENT_MAX_CHARS ||
+    !SAFE_SEGMENT_SOURCE_PATTERN.test(trimmed) ||
+    hasAmbiguousNormalization;
+  let segment: string;
+  if (needsDisambiguatingHash) {
+    const hash = NodeCrypto.createHash("sha256")
+      .update(trimmed)
+      .digest("hex")
+      .slice(0, ATTACHMENT_ID_THREAD_HASH_CHARS);
+    const maxPrefixLen =
+      ATTACHMENT_ID_THREAD_SEGMENT_MAX_CHARS - ATTACHMENT_ID_THREAD_HASH_CHARS - 1;
+    const prefix = normalized.slice(0, maxPrefixLen).replace(/[-_]+$/g, "");
+    segment = prefix.length > 0 ? `${prefix}-${hash}` : hash;
+  } else {
+    segment = normalized;
   }
   return segment === PENDING_ATTACHMENT_THREAD_SEGMENT ? "_pending" : segment;
 }
@@ -282,8 +306,12 @@ export function sweepStalePendingAttachments(input: {
       continue;
     }
     try {
+      const stat = NodeFS.lstatSync(resolved);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        continue;
+      }
       const maxAgeMs = isPartial ? PARTIAL_UPLOAD_MAX_AGE_MS : PENDING_ATTACHMENT_MAX_AGE_MS;
-      if (input.nowMs - NodeFS.statSync(resolved).mtimeMs > maxAgeMs) {
+      if (input.nowMs - stat.mtimeMs > maxAgeMs) {
         NodeFS.unlinkSync(resolved);
         deleted += 1;
       }

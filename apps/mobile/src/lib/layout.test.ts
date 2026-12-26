@@ -161,6 +161,52 @@ describe("deriveLayout", () => {
     expect(deriveLayout({ width: 1_024, height: 768 }).listPaneWidth).toBe(328);
     expect(deriveLayout({ width: 1_600, height: 1_000 }).listPaneWidth).toBe(380);
   });
+
+  it("subtracts reserved leading rail width so foldable sidebars stay off the vertical hinge", () => {
+    const foldableMetrics = {
+      width: 616,
+      height: 816,
+      hasHinge: true,
+      posture: "book" as const,
+      horizontalSizeClass: "regular" as const,
+      verticalBarEdge: "none" as const,
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      reservedRegions: [{ kind: "division" as const, x: 304, y: 0, width: 8, height: 816 }],
+    };
+
+    const withoutRail = deriveLayout({
+      width: 616,
+      height: 816,
+      nativeMetrics: foldableMetrics,
+    });
+    expect(withoutRail).toMatchObject({
+      variant: "split",
+      usesSplitView: true,
+      listPaneWidth: 304,
+      listPaneGap: 8,
+    });
+
+    const withRail = deriveLayout({
+      width: 616,
+      height: 816,
+      nativeMetrics: foldableMetrics,
+      reservedLeadingWidth: 80,
+    });
+    expect(withRail).toMatchObject({
+      variant: "split",
+      usesSplitView: true,
+      listPaneWidth: 224,
+      listPaneGap: 8,
+    });
+    const panes = deriveWorkspacePaneLayout({
+      layout: withRail,
+      viewportWidth: 616 - 80,
+      primarySidebarPreferredVisible: true,
+      auxiliaryPanePreferredVisible: false,
+    });
+    expect(80 + (withRail.listPaneWidth ?? 0)).toBe(304);
+    expect(panes.contentPaneWidth).toBe(304);
+  });
 });
 
 describe("deriveWorkspacePaneLayout", () => {
@@ -221,7 +267,7 @@ describe("deriveWorkspacePaneLayout", () => {
       contentPaneWidth: 1_024,
       supportsAuxiliaryPane: true,
       auxiliaryPaneVisible: true,
-      auxiliaryPaneWidth: 260,
+      auxiliaryPaneWidth: 287,
     });
   });
 
@@ -399,5 +445,215 @@ describe("deriveWindowSizeClass", () => {
     expect(deriveWindowSizeClass(EXPANDED_WINDOW_MIN_WIDTH - 1)).toBe("medium");
     expect(deriveWindowSizeClass(EXPANDED_WINDOW_MIN_WIDTH)).toBe("expanded");
     expect(deriveWindowSizeClass(1_024)).toBe("expanded");
+  });
+});
+
+describe("foldable Hinge-Split Dual-Canvas mode", () => {
+  it("enables hinge-aligned Dual-Canvas on an unfolded Galaxy Z Fold (~673dp) by auto-suppressing the sidebar", () => {
+    const foldMetrics = {
+      width: 673,
+      height: 841,
+      hasHinge: true,
+      posture: "book" as const,
+      horizontalSizeClass: "regular" as const,
+      verticalBarEdge: "none" as const,
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      reservedRegions: [{ kind: "division" as const, x: 332, y: 0, width: 9, height: 841 }],
+    };
+    const layout = deriveLayout({ ...foldMetrics, nativeMetrics: foldMetrics });
+    expect(layout.usesSplitView).toBe(true);
+    expect(layout.hasHinge).toBe(true);
+    expect(layout.verticalDivision).toEqual({ x: 332, width: 9 });
+
+    const inspector = deriveFileInspectorPaneLayout({ layout, viewportWidth: 673 });
+    expect(inspector).toEqual({ supported: true, width: 332 });
+
+    const panes = deriveWorkspacePaneLayout({
+      layout,
+      viewportWidth: 673,
+      primarySidebarPreferredVisible: true,
+      auxiliaryPanePreferredVisible: true,
+      auxiliaryPaneRole: "inspector",
+    });
+    expect(panes).toEqual({
+      primarySidebarVisible: false,
+      primarySidebarSuppressedByAuxiliary: true,
+      contentPaneWidth: 673,
+      supportsAuxiliaryPane: true,
+      auxiliaryPaneVisible: true,
+      auxiliaryPaneWidth: 332,
+      auxiliaryPaneGap: 9,
+      hingeAligned: true,
+    });
+  });
+
+  it("splits 50/50 on a flat unfolded hinge foldable without a physical gap", () => {
+    const flatFoldMetrics = {
+      width: 712,
+      height: 800,
+      hasHinge: true,
+      posture: "flat" as const,
+      horizontalSizeClass: "regular" as const,
+      verticalBarEdge: "none" as const,
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      reservedRegions: [],
+    };
+    const layout = deriveLayout({ ...flatFoldMetrics, nativeMetrics: flatFoldMetrics });
+    const panes = deriveWorkspacePaneLayout({
+      layout,
+      viewportWidth: 712,
+      primarySidebarPreferredVisible: true,
+      auxiliaryPanePreferredVisible: true,
+      auxiliaryPaneRole: "inspector",
+    });
+    expect(panes.primarySidebarVisible).toBe(false);
+    expect(panes.primarySidebarSuppressedByAuxiliary).toBe(true);
+    expect(panes.supportsAuxiliaryPane).toBe(true);
+    expect(panes.auxiliaryPaneVisible).toBe(true);
+    expect(panes.auxiliaryPaneWidth).toBe(342);
+    expect(panes.auxiliaryPaneGap).toBeUndefined();
+  });
+
+  it("aligns Dual-Canvas to the hinge on wide 4:3 foldables (896dp) when sidebar suppresses", () => {
+    const fold43Metrics = {
+      width: 896,
+      height: 672,
+      hasHinge: true,
+      posture: "book" as const,
+      horizontalSizeClass: "regular" as const,
+      verticalBarEdge: "none" as const,
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      reservedRegions: [{ kind: "division" as const, x: 444, y: 0, width: 8, height: 672 }],
+    };
+    const layout = deriveLayout({ ...fold43Metrics, nativeMetrics: fold43Metrics });
+    const panes = deriveWorkspacePaneLayout({
+      layout,
+      viewportWidth: 896,
+      primarySidebarPreferredVisible: true,
+      auxiliaryPanePreferredVisible: true,
+      auxiliaryPaneRole: "inspector",
+    });
+    expect(panes.primarySidebarSuppressedByAuxiliary).toBe(true);
+    expect(panes.primarySidebarVisible).toBe(false);
+    expect(panes.auxiliaryPaneWidth).toBe(444);
+    expect(panes.auxiliaryPaneGap).toBe(8);
+    expect(panes.hingeAligned).toBe(true);
+  });
+
+  it("snaps flat-unfolded Z Fold (765dp and 842dp + 80dp rail) to the 50% crease (P1-4, P2-2)", () => {
+    const zfold765 = {
+      width: 765,
+      height: 765,
+      hasHinge: true,
+      posture: "flat" as const,
+      horizontalSizeClass: "regular" as const,
+      verticalBarEdge: "none" as const,
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      reservedRegions: [{ kind: "crease" as const, x: 382.5, y: 0, width: 0, height: 765 }],
+    };
+    const layout765 = deriveLayout({ ...zfold765, nativeMetrics: zfold765 });
+    expect(layout765.listPaneWidth).toBe(383);
+    expect(layout765.verticalCrease).toEqual({ x: 382.5, width: 0 });
+    const panes765 = deriveWorkspacePaneLayout({
+      layout: layout765,
+      viewportWidth: 765,
+      primarySidebarPreferredVisible: true,
+      auxiliaryPanePreferredVisible: true,
+      auxiliaryPaneRole: "inspector",
+    });
+    expect(panes765.auxiliaryPaneWidth).toBe(383);
+    expect(panes765.hingeAligned).toBe(true);
+    expect(panes765.auxiliaryPaneGap).toBeUndefined();
+
+    // Expanded 842.4dp with 80dp Android rail -> rail (80) + list (341) = 421dp on the crease
+    const zfold842 = {
+      width: 842.4,
+      height: 842.4,
+      hasHinge: true,
+      posture: "flat" as const,
+      horizontalSizeClass: "regular" as const,
+      verticalBarEdge: "none" as const,
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      reservedRegions: [{ kind: "crease" as const, x: 421.2, y: 0, width: 0, height: 842.4 }],
+    };
+    const layout842 = deriveLayout({
+      ...zfold842,
+      nativeMetrics: zfold842,
+      leadingChromeWidth: 80,
+    });
+    expect(layout842.listPaneWidth).toBe(341);
+    const dualCanvas842 = deriveWorkspacePaneLayout({
+      layout: deriveLayout({ ...zfold842, nativeMetrics: zfold842 }),
+      viewportWidth: 842.4,
+      primarySidebarPreferredVisible: true,
+      auxiliaryPanePreferredVisible: true,
+      auxiliaryPaneRole: "inspector",
+    });
+    expect(dualCanvas842.auxiliaryPaneWidth).toBe(421);
+    expect(dualCanvas842.hingeAligned).toBe(true);
+  });
+
+  it("accounts for leading 80dp rail in book posture >= 840dp (P2-2)", () => {
+    const book841 = {
+      width: 841,
+      height: 700,
+      hasHinge: true,
+      posture: "book" as const,
+      horizontalSizeClass: "regular" as const,
+      verticalBarEdge: "none" as const,
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      reservedRegions: [{ kind: "division" as const, x: 420.5, y: 0, width: 0, height: 700 }],
+    };
+    const layout = deriveLayout({ ...book841, nativeMetrics: book841, leadingChromeWidth: 80 });
+    expect(layout.listPaneWidth).toBe(341);
+  });
+
+  it("keeps 32% thread list when flat crease exceeds 420dp unless snapCreaseToPane is set (P1-4)", () => {
+    const wideFold = {
+      width: 950,
+      height: 740,
+      hasHinge: true,
+      posture: "flat" as const,
+      horizontalSizeClass: "regular" as const,
+      verticalBarEdge: "none" as const,
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      reservedRegions: [{ kind: "crease" as const, x: 475, y: 0, width: 0, height: 740 }],
+    };
+    expect(deriveLayout({ ...wideFold, nativeMetrics: wideFold }).listPaneWidth).toBe(304);
+    expect(
+      deriveLayout({ ...wideFold, nativeMetrics: wideFold, snapCreaseToPane: true }).listPaneWidth,
+    ).toBe(475);
+  });
+
+  it("avoids 260dp width cliff on plain tablets (820-1199dp) after suppressing the sidebar (P2-1)", () => {
+    const tabletLayout = deriveLayout({ width: 900, height: 700 });
+    const panes = deriveWorkspacePaneLayout({
+      layout: tabletLayout,
+      viewportWidth: 900,
+      primarySidebarPreferredVisible: true,
+      auxiliaryPanePreferredVisible: true,
+      auxiliaryPaneRole: "inspector",
+      auxiliaryPanePreferredWidth: 330,
+    });
+    expect(panes.primarySidebarSuppressedByAuxiliary).toBe(true);
+    expect(panes.primarySidebarVisible).toBe(false);
+    expect(panes.auxiliaryPaneWidth).toBe(330);
+  });
+
+  it("keeps cover-screen windows compact when foldInWindow is false even after hasHinge latches (P3-9)", () => {
+    const coverLandscape = {
+      width: 680,
+      height: 410,
+      hasHinge: true,
+      foldInWindow: false,
+      posture: "flat" as const,
+      horizontalSizeClass: "regular" as const,
+      verticalBarEdge: "none" as const,
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      reservedRegions: [],
+    };
+    const layout = deriveLayout({ ...coverLandscape, nativeMetrics: coverLandscape });
+    expect(layout.usesSplitView).toBe(false);
+    expect(layout.variant).toBe("compact");
   });
 });

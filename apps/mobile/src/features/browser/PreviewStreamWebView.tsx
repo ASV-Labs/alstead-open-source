@@ -1,4 +1,4 @@
-import previewStreamScript from "@t3tools/mobile-preview-stream";
+import previewStreamScript from "@alstead/mobile-preview-stream";
 import {
   previewStreamControlLabel,
   previewStreamHostSetupMessage,
@@ -6,8 +6,8 @@ import {
   type PreviewStreamDownload,
   type PreviewStreamFileChooser,
   type PreviewStreamInput,
-} from "@t3tools/client-runtime/preview/server-browser-stream";
-import type { EnvironmentId, PreviewStreamHostSetup } from "@t3tools/contracts";
+} from "@alstead/client-runtime/preview/server-browser-stream";
+import type { EnvironmentId, PreviewStreamHostSetup } from "@alstead/contracts";
 import {
   useEffect,
   useEffectEvent,

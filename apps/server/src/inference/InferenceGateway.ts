@@ -22,10 +22,15 @@ import {
   type InferenceApiProtocol,
   type InferenceRequestPurpose,
   InferenceServerId,
+  type InferenceServerModel,
+  type InferenceServerSnapshot,
+  isPrivateNetworkAddress,
+  type LoadedLocalModel,
   type RouteTaskInput,
   type RoutingReceipt,
   type RunId,
-} from "@t3tools/contracts";
+  type UnifiedMemoryTelemetry,
+} from "@alstead/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -148,6 +153,10 @@ const DROPPED_RESPONSE_HEADERS = new Set([
   "x-alstead-routing-model",
   "x-alstead-routing-scorer",
   "x-alstead-stakes-triggered",
+  "x-alstead-cloud-fallback-model",
+  "x-alstead-cloud-fallback-endpoint",
+  "x-alstead-memory-guardrail",
+  "x-alstead-protocol-bridge",
 ]);
 
 /**
@@ -479,42 +488,497 @@ function coalesceResponsesDeveloperMessages(
 }
 
 const CORE_LOCAL_RESPONSES_TOOL_PATTERN =
-  /^(shell|exec|exec_command|write_stdin|apply_patch|update_plan|read_file|write_file|edit_file|list_dir|grep|glob|find|bash)$/i;
+  /^(shell|exec|exec_command|write_stdin|apply_patch|update_plan|read_file|write_file|edit_file|list_dir|grep|glob|find|bash|(?:mcp__alstead__|alstead_)?halo_[a-z0-9_]+)$/i;
 
 const RESPONSES_TRUNCATION_SUFFIX = "\n\n[Truncated to fit local model context window]";
+
+/** Conservative fallback context window when a local server omits `servedContextWindow` (e.g. Ollama without `num_ctx`). */
+export const DEFAULT_CONSERVATIVE_LOCAL_CONTEXT_WINDOW = 32_768;
+
+/**
+ * Fixed character-equivalent budget charged per multimodal image/audio attachment when estimating
+ * prompt context size (~256-340 tokens), so megabytes of base64 bytes are never counted as text.
+ */
+const MULTIMODAL_PART_BUDGET_CHARS = 1_024;
+const DATA_MEDIA_URL_PATTERN = /^data:(?:image|audio|video)\/[^;]+;base64,/i;
+const MULTIMODAL_PART_TYPES = new Set([
+  "image_url",
+  "input_image",
+  "image",
+  "input_audio",
+  "audio",
+]);
+const LOCAL_ENGINE_NAMES = new Set(["ollama", "lm studio", "llama.cpp", "mlx", "vllm", "sglang"]);
+
+function isMultimodalContentPart(part: unknown): boolean {
+  if (!isRecord(part)) return false;
+  const type = typeof part.type === "string" ? part.type.toLowerCase() : "";
+  if (MULTIMODAL_PART_TYPES.has(type)) return true;
+  if (part.image_url !== undefined && part.image_url !== null) return true;
+  if (part.input_image !== undefined && part.input_image !== null) return true;
+  if (part.input_audio !== undefined && part.input_audio !== null) return true;
+  if (
+    isRecord(part.source) &&
+    part.source.type === "base64" &&
+    typeof part.source.data === "string"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Estimates the text/JSON character budget of a request payload WITHOUT counting raw base64 image
+ * or audio payloads as text characters. Each image/audio attachment is billed a bounded token
+ * equivalent (`MULTIMODAL_PART_BUDGET_CHARS`) so multimodal prompts are never misclassified as
+ * context-window overflows.
+ */
+export function estimateJsonBudgetChars(value: unknown, depth = 0): number {
+  if (depth > 32) return 32;
+  if (typeof value === "string") {
+    if (DATA_MEDIA_URL_PATTERN.test(value)) {
+      return MULTIMODAL_PART_BUDGET_CHARS;
+    }
+    return value.length + 2;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value).length;
+  }
+  if (value === null || value === undefined) {
+    return 4;
+  }
+  if (Array.isArray(value)) {
+    let total = 2;
+    for (const item of value) {
+      total += estimateJsonBudgetChars(item, depth + 1) + 1;
+    }
+    return total;
+  }
+  if (isRecord(value)) {
+    if (isMultimodalContentPart(value)) {
+      return MULTIMODAL_PART_BUDGET_CHARS;
+    }
+    // Anthropic/OpenAI inline base64 source objects: { type: "base64", media_type, data }
+    if (value.type === "base64" && typeof value.data === "string") {
+      return MULTIMODAL_PART_BUDGET_CHARS;
+    }
+    let total = 2;
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry === undefined) continue;
+      if (
+        (key === "data" || key === "b64_json" || key === "base64") &&
+        typeof entry === "string" &&
+        entry.length > 2_048 &&
+        /^[A-Za-z0-9+/=\r\n]+$/.test(entry.slice(0, 256))
+      ) {
+        total += key.length + 4 + MULTIMODAL_PART_BUDGET_CHARS;
+        continue;
+      }
+      total += key.length + 4 + estimateJsonBudgetChars(entry, depth + 1);
+    }
+    return total;
+  }
+  return 8;
+}
+
+/**
+ * Resolves a safe effective context window for local context fitting even when Ollama or another
+ * local daemon omits `servedContextWindow`.
+ */
+export function resolveEffectiveContextWindow(
+  model: InferenceServerModel | undefined,
+  server?: InferenceServerSnapshot,
+): number | undefined {
+  if (
+    model?.servedContextWindow !== undefined &&
+    Number.isFinite(model.servedContextWindow) &&
+    model.servedContextWindow > 0
+  ) {
+    return model.servedContextWindow;
+  }
+  if (
+    model?.trainedContextWindow !== undefined &&
+    Number.isFinite(model.trainedContextWindow) &&
+    model.trainedContextWindow > 0
+  ) {
+    return Math.min(model.trainedContextWindow, DEFAULT_CONSERVATIVE_LOCAL_CONTEXT_WINDOW);
+  }
+  if (server !== undefined) {
+    const engineLower = server.engine?.trim().toLowerCase() ?? "";
+    const isLocalServer =
+      server.onThisComputer === true ||
+      LOCAL_ENGINE_NAMES.has(engineLower) ||
+      isPrivateNetworkAddress(server.baseUrl);
+    if (isLocalServer) {
+      return DEFAULT_CONSERVATIVE_LOCAL_CONTEXT_WINDOW;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Truncates oversized text content to `maxChars` WITHOUT flattening multimodal content arrays.
+ * Image/audio parts remain intact inside the returned array while only text parts are trimmed.
+ */
+function truncateContentPreservingMultimodal(content: unknown, maxChars: number): unknown {
+  if (typeof content === "string") {
+    if (content.length <= maxChars) return content;
+    const keep = Math.max(256, maxChars - RESPONSES_TRUNCATION_SUFFIX.length);
+    return `${content.slice(0, keep)}${RESPONSES_TRUNCATION_SUFFIX}`;
+  }
+  if (!Array.isArray(content)) return content;
+
+  let totalTextChars = 0;
+  for (const part of content) {
+    if (typeof part === "string") {
+      totalTextChars += part.length;
+    } else if (isRecord(part) && typeof part.text === "string" && !isMultimodalContentPart(part)) {
+      totalTextChars += part.text.length;
+    }
+  }
+  if (totalTextChars <= maxChars) return content;
+
+  let remaining = Math.max(256, maxChars - RESPONSES_TRUNCATION_SUFFIX.length);
+  let truncatedAny = false;
+  const nextParts: unknown[] = [];
+
+  for (const part of content) {
+    // Always preserve multimodal parts (images, audio) verbatim.
+    if (isMultimodalContentPart(part)) {
+      nextParts.push(part);
+      continue;
+    }
+    if (typeof part === "string") {
+      if (remaining <= 0) {
+        truncatedAny = true;
+        continue;
+      }
+      if (part.length <= remaining) {
+        nextParts.push(part);
+        remaining -= part.length;
+      } else {
+        nextParts.push(`${part.slice(0, remaining)}${RESPONSES_TRUNCATION_SUFFIX}`);
+        remaining = 0;
+        truncatedAny = true;
+      }
+      continue;
+    }
+    if (isRecord(part) && typeof part.text === "string") {
+      if (remaining <= 0) {
+        truncatedAny = true;
+        continue;
+      }
+      if (part.text.length <= remaining) {
+        nextParts.push(part);
+        remaining -= part.text.length;
+      } else {
+        nextParts.push({
+          ...part,
+          text: `${part.text.slice(0, remaining)}${RESPONSES_TRUNCATION_SUFFIX}`,
+        });
+        remaining = 0;
+        truncatedAny = true;
+      }
+      continue;
+    }
+    nextParts.push(part);
+  }
+
+  return truncatedAny ? nextParts : content;
+}
+
+function isAssistantToolCallMessage(msg: unknown): boolean {
+  if (!isRecord(msg) || msg.role !== "assistant") return false;
+  if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) return true;
+  if (isRecord(msg.function_call)) return true;
+  return false;
+}
+
+function isToolReplyMessage(msg: unknown): boolean {
+  return isRecord(msg) && (msg.role === "tool" || msg.role === "function");
+}
+
+/**
+ * Groups non-system chat messages into atomic units so an `assistant` message with `tool_calls`
+ * and its corresponding `role: "tool"` reply(ies) are NEVER split apart during context trimming.
+ */
+function groupAtomicChatMessages(messages: ReadonlyArray<unknown>): Array<Array<unknown>> {
+  const groups: Array<Array<unknown>> = [];
+  let index = 0;
+  while (index < messages.length) {
+    const current = messages[index]!;
+    if (isAssistantToolCallMessage(current)) {
+      const group: Array<unknown> = [current];
+      index += 1;
+      while (index < messages.length && isToolReplyMessage(messages[index])) {
+        group.push(messages[index]!);
+        index += 1;
+      }
+      groups.push(group);
+    } else {
+      groups.push([current]);
+      index += 1;
+    }
+  }
+  return groups;
+}
+
+function isResponsesReasoningItem(item: unknown): boolean {
+  return isRecord(item) && item.type === "reasoning";
+}
+
+function isResponsesToolCallItem(item: unknown): boolean {
+  if (!isRecord(item) || typeof item.type !== "string") return false;
+  return item.type === "function_call" || item.type === "custom_tool_call";
+}
+
+function isResponsesToolOutputItem(item: unknown): boolean {
+  if (!isRecord(item) || typeof item.type !== "string") return false;
+  return item.type === "function_call_output" || item.type === "custom_tool_call_output";
+}
+
+/**
+ * Groups Responses `input` items so reasoning items, tool calls, and their outputs stay atomic
+ * during context-window trimming.
+ */
+function groupAtomicResponsesInput(items: ReadonlyArray<unknown>): Array<Array<unknown>> {
+  const groups: Array<Array<unknown>> = [];
+  let index = 0;
+  while (index < items.length) {
+    const current = items[index]!;
+    if (isResponsesReasoningItem(current)) {
+      let lookahead = index + 1;
+      while (lookahead < items.length && isResponsesReasoningItem(items[lookahead])) {
+        lookahead += 1;
+      }
+      if (lookahead < items.length && isResponsesToolCallItem(items[lookahead])) {
+        const group: Array<unknown> = [];
+        while (index < lookahead) {
+          group.push(items[index]!);
+          index += 1;
+        }
+        while (index < items.length && isResponsesToolCallItem(items[index])) {
+          group.push(items[index]!);
+          index += 1;
+        }
+        while (index < items.length && isResponsesToolOutputItem(items[index])) {
+          group.push(items[index]!);
+          index += 1;
+        }
+        groups.push(group);
+        continue;
+      }
+    }
+    if (isResponsesToolCallItem(current)) {
+      const group: Array<unknown> = [current];
+      index += 1;
+      while (index < items.length && isResponsesToolCallItem(items[index])) {
+        group.push(items[index]!);
+        index += 1;
+      }
+      while (index < items.length && isResponsesToolOutputItem(items[index])) {
+        group.push(items[index]!);
+        index += 1;
+      }
+      groups.push(group);
+    } else {
+      groups.push([current]);
+      index += 1;
+    }
+  }
+  return groups;
+}
+
+const MAX_COMPACT_NON_CORE_TOOL_CHARS = 2_048;
+
+/**
+ * Incrementally prunes oversized tool schemas:
+ * 1. Keep core coding tools first (compacting long descriptions).
+ * 2. Retain compact non-connector custom tools that still fit inside `toolsBudgetChars`,
+ *    dropping bloated host MCP connector (`namespace__tool`) schemas first.
+ */
+function pruneToolsIncrementally(
+  tools: ReadonlyArray<unknown>,
+  toolsBudgetChars: number,
+  toolNameOf: (tool: unknown) => string,
+  compactTool: (tool: unknown) => unknown,
+): Array<unknown> {
+  const coreTools: Array<unknown> = [];
+  const compactNonCoreTools: Array<unknown> = [];
+  for (const tool of tools) {
+    const name = toolNameOf(tool);
+    if (CORE_LOCAL_RESPONSES_TOOL_PATTERN.test(name)) {
+      coreTools.push(tool);
+      continue;
+    }
+    if (name.includes("__")) {
+      continue;
+    }
+    const candidate = compactTool(tool);
+    if (estimateJsonBudgetChars(candidate) <= MAX_COMPACT_NON_CORE_TOOL_CHARS) {
+      compactNonCoreTools.push(candidate);
+    }
+  }
+
+  const keptTools: Array<unknown> = [];
+  let keptChars = 2; // "[]"
+  for (const tool of coreTools) {
+    const candidate = compactTool(tool);
+    const size = estimateJsonBudgetChars(candidate) + 1;
+    if (keptChars + size <= toolsBudgetChars) {
+      keptTools.push(candidate);
+      keptChars += size;
+    }
+  }
+  for (const candidate of compactNonCoreTools) {
+    const size = estimateJsonBudgetChars(candidate) + 1;
+    if (keptChars + size <= toolsBudgetChars) {
+      keptTools.push(candidate);
+      keptChars += size;
+    }
+  }
+  return keptTools;
+}
+
+function truncateStringBudget(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  const keep = Math.max(128, maxChars - RESPONSES_TRUNCATION_SUFFIX.length);
+  return `${value.slice(0, keep)}${RESPONSES_TRUNCATION_SUFFIX}`;
+}
+
+function truncateJsonArgumentsBudget(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  const overhead = 40;
+  const keep = Math.max(64, maxChars - overhead);
+  return JSON.stringify({ _truncated: true, preview: value.slice(0, keep) });
+}
+
+function truncateChatToolCalls(toolCalls: unknown, maxTotalChars: number): unknown {
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return toolCalls;
+  const perCallBudget = Math.max(256, Math.floor(maxTotalChars / toolCalls.length));
+  let changed = false;
+  const next = toolCalls.map((call) => {
+    if (!isRecord(call) || !isRecord(call.function)) return call;
+    if (
+      typeof call.function.arguments !== "string" ||
+      call.function.arguments.length <= perCallBudget
+    ) {
+      return call;
+    }
+    changed = true;
+    return {
+      ...call,
+      function: {
+        ...call.function,
+        arguments: truncateJsonArgumentsBudget(call.function.arguments, perCallBudget),
+      },
+    };
+  });
+  return changed ? next : toolCalls;
+}
+
+function trimResponsesItemToBudget(item: unknown, itemBudgetChars: number): unknown {
+  if (!isRecord(item)) return item;
+  let updated: Record<string, unknown> = item;
+  if (typeof updated.encrypted_content === "string" && updated.encrypted_content.length > 256) {
+    const { encrypted_content: _dropped, ...withoutEncrypted } = updated;
+    updated = withoutEncrypted;
+  }
+
+  const candidateFields: Array<
+    readonly [key: "content" | "summary" | "output" | "arguments" | "text", size: number]
+  > = [];
+  if (updated.content !== undefined) {
+    candidateFields.push(["content", estimateJsonBudgetChars(updated.content)]);
+  }
+  if (updated.summary !== undefined) {
+    candidateFields.push(["summary", estimateJsonBudgetChars(updated.summary)]);
+  }
+  if (typeof updated.output === "string") {
+    candidateFields.push(["output", updated.output.length + 2]);
+  }
+  if (typeof updated.arguments === "string") {
+    candidateFields.push(["arguments", updated.arguments.length + 2]);
+  }
+  if (typeof updated.text === "string") {
+    candidateFields.push(["text", updated.text.length + 2]);
+  }
+
+  const totalFieldChars = candidateFields.reduce((sum, [, size]) => sum + size, 0);
+  if (totalFieldChars <= itemBudgetChars) {
+    return updated;
+  }
+
+  const safeBudget = Math.max(256, itemBudgetChars - 64);
+  const perFieldEqualBudget = Math.max(
+    256,
+    Math.floor(safeBudget / Math.max(1, candidateFields.length)),
+  );
+  const oversizedFields = candidateFields.filter(([, size]) => size > perFieldEqualBudget);
+  const smallUsed = candidateFields
+    .filter(([, size]) => size <= perFieldEqualBudget)
+    .reduce((sum, [, size]) => sum + size, 0);
+  const sharedOversizedBudget = Math.max(
+    256,
+    Math.floor((safeBudget - smallUsed) / Math.max(1, oversizedFields.length)),
+  );
+
+  for (const [key, size] of candidateFields) {
+    if (size <= perFieldEqualBudget) continue;
+    const fieldBudget = Math.max(256, sharedOversizedBudget);
+    if (key === "content" || key === "summary") {
+      updated = {
+        ...updated,
+        [key]: truncateContentPreservingMultimodal(updated[key], fieldBudget),
+      };
+    } else if (key === "arguments" && typeof updated.arguments === "string") {
+      updated = {
+        ...updated,
+        arguments: truncateJsonArgumentsBudget(updated.arguments, fieldBudget),
+      };
+    } else if (typeof updated[key] === "string") {
+      updated = {
+        ...updated,
+        [key]: truncateStringBudget(updated[key], fieldBudget),
+      };
+    }
+  }
+  return updated;
+}
 
 /**
  * Ensures an OpenAI Responses API payload fits inside a local server's `servedContextWindow`
  * (e.g. Ollama's 32,768 window). Returns `undefined` when the payload already fits within the
- * 75% input budget so normal requests pass through untouched.
+ * 65% input budget so normal requests pass through untouched.
  *
  * When Codex CLI or another client attaches huge host MCP tool schemas or oversized instructions
  * (e.g. >300k tokens on a trivial prompt), trims in priority order:
  * 1. Prune bloated non-core tools (preserving core coding tools within budget)
  * 2. Cap oversized `instructions`
- * 3. Trim oldest `input` history items while preserving the latest prompt
+ * 3. Trim oversized string `input` or oldest atomic `input` history groups (including
+ *    `reasoning.summary`, `encrypted_content`, `content`, `output`, and `arguments`),
+ *    preserving the latest prompt and multimodal parts, with a final fallback shrink pass.
  */
 export function fitResponsesBodyToContextWindow(
   body: Record<string, unknown>,
   contextWindow: number,
 ): Record<string, unknown> | undefined {
   if (!Number.isFinite(contextWindow) || contextWindow <= 0) return undefined;
-  const inputBudgetTokens = Math.max(2_048, Math.floor(contextWindow * 0.75));
-  const inputBudgetChars = inputBudgetTokens * 4;
-  if (JSON.stringify(body).length <= inputBudgetChars) return undefined;
+  // Code/JSON tool schemas and dense TypeScript/JS lines tokenize densely (~3 chars/token);
+  // match chat-completions & messages by targeting 65% of context for input.
+  const inputBudgetTokens = Math.max(2_048, Math.floor(contextWindow * 0.65));
+  const inputBudgetChars = inputBudgetTokens * 3;
+  if (estimateJsonBudgetChars(body) <= inputBudgetChars) return undefined;
 
   let next: Record<string, unknown> = { ...body };
 
-  // 1. Prune oversized `tools` array (most common cause of >100k-token local Codex overflow).
+  // 1. Prune oversized `tools` array incrementally (core coding tools first, then compact custom tools).
   if (Array.isArray(next.tools) && next.tools.length > 0) {
     const toolsBudgetChars = Math.floor(inputBudgetChars * 0.3);
-    const toolsJsonLen = JSON.stringify(next.tools).length;
+    const toolsJsonLen = estimateJsonBudgetChars(next.tools);
     if (toolsJsonLen > toolsBudgetChars) {
       const toolNameOf = (tool: unknown): string =>
         isRecord(tool) && typeof tool.name === "string" ? tool.name : "";
-      const coreTools = next.tools.filter((tool) =>
-        CORE_LOCAL_RESPONSES_TOOL_PATTERN.test(toolNameOf(tool)),
-      );
       const compactTool = (tool: unknown): unknown => {
         if (!isRecord(tool)) return tool;
         const description =
@@ -523,23 +987,16 @@ export function fitResponsesBodyToContextWindow(
             : tool.description;
         return description === tool.description ? tool : { ...tool, description };
       };
-      const keptTools: unknown[] = [];
-      let keptChars = 2; // "[]"
-      for (const tool of coreTools) {
-        const candidate = compactTool(tool);
-        const size = JSON.stringify(candidate).length + 1;
-        if (keptChars + size <= toolsBudgetChars) {
-          keptTools.push(candidate);
-          keptChars += size;
-        }
-      }
-      next = { ...next, tools: keptTools };
+      next = {
+        ...next,
+        tools: pruneToolsIncrementally(next.tools, toolsBudgetChars, toolNameOf, compactTool),
+      };
     }
   }
 
   // 2. Cap oversized `instructions` if the body is still over budget.
   if (
-    JSON.stringify(next).length > inputBudgetChars &&
+    estimateJsonBudgetChars(next) > inputBudgetChars &&
     typeof next.instructions === "string" &&
     next.instructions.length > Math.floor(inputBudgetChars * 0.25)
   ) {
@@ -551,27 +1008,90 @@ export function fitResponsesBodyToContextWindow(
     };
   }
 
-  // 3. If still over budget and `input` has multiple items, keep the latest item + newest fitting history.
-  if (
-    JSON.stringify(next).length > inputBudgetChars &&
-    Array.isArray(next.input) &&
-    next.input.length > 1
-  ) {
-    const baseWithoutInput = JSON.stringify({ ...next, input: [] }).length;
+  // 3a. If still over budget and `input` is a string, trim it directly to remaining budget.
+  if (estimateJsonBudgetChars(next) > inputBudgetChars && typeof next.input === "string") {
+    const baseWithoutInput = estimateJsonBudgetChars({ ...next, input: "" });
+    const remainingChars = Math.max(256, inputBudgetChars - baseWithoutInput);
+    next = {
+      ...next,
+      input: truncateStringBudget(next.input, remainingChars),
+    };
+  }
+
+  // 3b. If still over budget and `input` is an array, keep newest fitting atomic groups + latest prompt.
+  if (estimateJsonBudgetChars(next) > inputBudgetChars && Array.isArray(next.input)) {
+    const baseWithoutInput = estimateJsonBudgetChars({ ...next, input: [] });
     const remainingChars = Math.max(2_048, inputBudgetChars - baseWithoutInput);
-    const kept: unknown[] = [];
+    const groups = groupAtomicResponsesInput(next.input);
+    const keptGroups: Array<Array<unknown>> = [];
     let usedChars = 0;
-    for (let index = next.input.length - 1; index >= 0; index -= 1) {
-      const item = next.input[index]!;
-      const itemLen = JSON.stringify(item).length + 1;
-      if (kept.length === 0 || usedChars + itemLen <= remainingChars) {
-        kept.unshift(item);
-        usedChars += itemLen;
+
+    for (let index = groups.length - 1; index >= 0; index -= 1) {
+      let group = groups[index]!;
+      let groupLen = group.reduce<number>(
+        (sum, item) => sum + estimateJsonBudgetChars(item) + 1,
+        0,
+      );
+      if (keptGroups.length === 0 && groupLen > remainingChars) {
+        const perItemBudget = Math.max(
+          512,
+          Math.floor((remainingChars - 256) / Math.max(1, group.length)),
+        );
+        group = group.map((item) => trimResponsesItemToBudget(item, perItemBudget));
+        groupLen = group.reduce<number>((sum, item) => sum + estimateJsonBudgetChars(item) + 1, 0);
+      }
+      if (keptGroups.length === 0 || usedChars + groupLen <= remainingChars) {
+        keptGroups.unshift(group);
+        usedChars += groupLen;
       } else {
         break;
       }
     }
-    next = { ...next, input: kept };
+    const flattened = keptGroups.flat();
+    // Never start kept history with an orphaned tool output whose tool call was trimmed.
+    while (flattened.length > 1 && isResponsesToolOutputItem(flattened[0])) {
+      flattened.shift();
+    }
+    next = { ...next, input: flattened };
+
+    // 4. Fallback shrink pass if multi-field items or tight headers/tools still push over budget.
+    if (estimateJsonBudgetChars(next) > inputBudgetChars) {
+      const shrunk = [...flattened];
+      while (
+        shrunk.length > 1 &&
+        isResponsesReasoningItem(shrunk[0]) &&
+        estimateJsonBudgetChars({ ...next, input: shrunk }) > inputBudgetChars
+      ) {
+        shrunk.shift();
+      }
+      next = { ...next, input: shrunk };
+
+      if (estimateJsonBudgetChars(next) > inputBudgetChars && shrunk.length > 0) {
+        const tightRemaining = Math.max(
+          512,
+          inputBudgetChars - estimateJsonBudgetChars({ ...next, input: [] }),
+        );
+        const tightPerItemBudget = Math.max(
+          256,
+          Math.floor((tightRemaining - 128) / shrunk.length),
+        );
+        next = {
+          ...next,
+          input: shrunk.map((item) => trimResponsesItemToBudget(item, tightPerItemBudget)),
+        };
+      }
+
+      if (
+        estimateJsonBudgetChars(next) > inputBudgetChars &&
+        typeof next.instructions === "string"
+      ) {
+        const tighterInstructionsBudget = Math.max(256, Math.floor(inputBudgetChars * 0.15));
+        next = {
+          ...next,
+          instructions: truncateStringBudget(next.instructions, tighterInstructionsBudget),
+        };
+      }
+    }
   }
 
   return next;
@@ -585,8 +1105,8 @@ export function fitResponsesBodyToContextWindow(
  * conservative input budget:
  * 1. Prune bloated non-core `tools` (preserving core coding tools within budget)
  * 2. Cap oversized `system`/`developer` message content
- * 3. Trim oldest non-system `messages` (preserving system messages + the latest message, truncating
- *    oversized individual message strings if needed)
+ * 3. Trim oldest atomic non-system `messages` groups (preserving system messages, keeping
+ *    assistant `tool_calls` + `role: "tool"` replies atomic, and preserving multimodal image parts)
  */
 export function fitChatCompletionsBodyToContextWindow(
   body: Record<string, unknown>,
@@ -596,14 +1116,14 @@ export function fitChatCompletionsBodyToContextWindow(
   // Code/JSON tool schemas tokenize densely (~3 chars/token); target 65% of context for input.
   const inputBudgetTokens = Math.max(2_048, Math.floor(contextWindow * 0.65));
   const inputBudgetChars = inputBudgetTokens * 3;
-  if (JSON.stringify(body).length <= inputBudgetChars) return undefined;
+  if (estimateJsonBudgetChars(body) <= inputBudgetChars) return undefined;
 
   let next: Record<string, unknown> = { ...body };
 
-  // 1. Prune oversized `tools` array (OpenAI chat-completions uses `{ type: "function", function: { name, description, parameters } }`).
+  // 1. Prune oversized `tools` array incrementally (core coding tools first, then compact custom tools).
   if (Array.isArray(next.tools) && next.tools.length > 0) {
     const toolsBudgetChars = Math.floor(inputBudgetChars * 0.25);
-    const toolsJsonLen = JSON.stringify(next.tools).length;
+    const toolsJsonLen = estimateJsonBudgetChars(next.tools);
     if (toolsJsonLen > toolsBudgetChars) {
       const toolNameOf = (tool: unknown): string => {
         if (!isRecord(tool)) return "";
@@ -613,9 +1133,6 @@ export function fitChatCompletionsBodyToContextWindow(
         }
         return "";
       };
-      const coreTools = next.tools.filter((tool) =>
-        CORE_LOCAL_RESPONSES_TOOL_PATTERN.test(toolNameOf(tool)),
-      );
       const compactTool = (tool: unknown): unknown => {
         if (!isRecord(tool)) return tool;
         if (isRecord(tool.function) && typeof tool.function.description === "string") {
@@ -632,47 +1149,25 @@ export function fitChatCompletionsBodyToContextWindow(
         }
         return tool;
       };
-      const keptTools: unknown[] = [];
-      let keptChars = 2; // "[]"
-      for (const tool of coreTools) {
-        const candidate = compactTool(tool);
-        const size = JSON.stringify(candidate).length + 1;
-        if (keptChars + size <= toolsBudgetChars) {
-          keptTools.push(candidate);
-          keptChars += size;
-        }
-      }
-      next = { ...next, tools: keptTools };
+      next = {
+        ...next,
+        tools: pruneToolsIncrementally(next.tools, toolsBudgetChars, toolNameOf, compactTool),
+      };
     }
   }
 
-  const truncateContent = (content: unknown, maxChars: number): unknown => {
-    if (typeof content === "string" && content.length > maxChars) {
-      const keep = Math.max(256, maxChars - RESPONSES_TRUNCATION_SUFFIX.length);
-      return `${content.slice(0, keep)}${RESPONSES_TRUNCATION_SUFFIX}`;
-    }
-    if (Array.isArray(content)) {
-      const textParts = content
-        .map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
-        .filter((text) => text.length > 0)
-        .join("\n");
-      if (textParts.length > maxChars) {
-        const keep = Math.max(256, maxChars - RESPONSES_TRUNCATION_SUFFIX.length);
-        return `${textParts.slice(0, keep)}${RESPONSES_TRUNCATION_SUFFIX}`;
-      }
-    }
-    return content;
-  };
-
-  // 2. Cap oversized system/developer messages if still over budget.
-  if (JSON.stringify(next).length > inputBudgetChars && Array.isArray(next.messages)) {
-    const systemBudgetChars = Math.max(1_024, Math.floor(inputBudgetChars * 0.25));
+  // 2. Cap TOTAL system/developer messages collectively (never 25% each) if still over budget.
+  if (estimateJsonBudgetChars(next) > inputBudgetChars && Array.isArray(next.messages)) {
+    let remainingSystemChars = Math.max(1_024, Math.floor(inputBudgetChars * 0.25));
     next = {
       ...next,
       messages: next.messages.map((msg) => {
         if (!isRecord(msg)) return msg;
         if (msg.role === "system" || msg.role === "developer") {
-          const trimmed = truncateContent(msg.content, systemBudgetChars);
+          const budgetForThis = Math.max(256, remainingSystemChars);
+          const trimmed = truncateContentPreservingMultimodal(msg.content, budgetForThis);
+          const used = estimateJsonBudgetChars(trimmed);
+          remainingSystemChars = Math.max(0, remainingSystemChars - used);
           return trimmed === msg.content ? msg : { ...msg, content: trimmed };
         }
         return msg;
@@ -680,8 +1175,8 @@ export function fitChatCompletionsBodyToContextWindow(
     };
   }
 
-  // 3. Trim oldest non-system messages while keeping system messages + newest fitting turns.
-  if (JSON.stringify(next).length > inputBudgetChars && Array.isArray(next.messages)) {
+  // 3. Trim oldest atomic non-system message groups while preserving system messages + tool-call pairs + multimodal parts.
+  if (estimateJsonBudgetChars(next) > inputBudgetChars && Array.isArray(next.messages)) {
     const systemMsgs: unknown[] = [];
     const nonSystemMsgs: unknown[] = [];
     for (const msg of next.messages) {
@@ -691,29 +1186,1086 @@ export function fitChatCompletionsBodyToContextWindow(
         nonSystemMsgs.push(msg);
       }
     }
-    const baseWithoutNonSystem = JSON.stringify({ ...next, messages: systemMsgs }).length;
+    const baseWithoutNonSystem = estimateJsonBudgetChars({ ...next, messages: systemMsgs });
     const remainingChars = Math.max(2_048, inputBudgetChars - baseWithoutNonSystem);
-    const kept: unknown[] = [];
+    const groups = groupAtomicChatMessages(nonSystemMsgs);
+    const keptGroups: Array<Array<unknown>> = [];
     let usedChars = 0;
-    for (let index = nonSystemMsgs.length - 1; index >= 0; index -= 1) {
-      let item = nonSystemMsgs[index]!;
-      let itemLen = JSON.stringify(item).length + 1;
-      if (kept.length === 0 && itemLen > remainingChars && isRecord(item)) {
-        const maxItemChars = Math.max(1_024, remainingChars - 256);
-        item = { ...item, content: truncateContent(item.content, maxItemChars) };
-        itemLen = JSON.stringify(item).length + 1;
+
+    for (let index = groups.length - 1; index >= 0; index -= 1) {
+      let group = groups[index]!;
+      let groupLen = group.reduce<number>(
+        (sum, item) => sum + estimateJsonBudgetChars(item) + 1,
+        0,
+      );
+      if (keptGroups.length === 0 && groupLen > remainingChars) {
+        const perMsgBudget = Math.max(
+          1_024,
+          Math.floor((remainingChars - 256) / Math.max(1, group.length)),
+        );
+        group = group.map((item) => {
+          if (!isRecord(item)) return item;
+          let updated: Record<string, unknown> = item;
+          if (updated.content !== undefined) {
+            updated = {
+              ...updated,
+              content: truncateContentPreservingMultimodal(updated.content, perMsgBudget),
+            };
+          }
+          if (Array.isArray(updated.tool_calls)) {
+            const nextCalls = truncateChatToolCalls(updated.tool_calls, perMsgBudget);
+            if (nextCalls !== updated.tool_calls) {
+              updated = { ...updated, tool_calls: nextCalls };
+            }
+          }
+          if (
+            isRecord(updated.function_call) &&
+            typeof updated.function_call.arguments === "string" &&
+            updated.function_call.arguments.length > perMsgBudget
+          ) {
+            updated = {
+              ...updated,
+              function_call: {
+                ...updated.function_call,
+                arguments: truncateJsonArgumentsBudget(
+                  updated.function_call.arguments,
+                  perMsgBudget,
+                ),
+              },
+            };
+          }
+          return updated;
+        });
+        groupLen = group.reduce<number>((sum, item) => sum + estimateJsonBudgetChars(item) + 1, 0);
       }
-      if (kept.length === 0 || usedChars + itemLen <= remainingChars) {
-        kept.unshift(item);
-        usedChars += itemLen;
+      if (keptGroups.length === 0 || usedChars + groupLen <= remainingChars) {
+        keptGroups.unshift(group);
+        usedChars += groupLen;
       } else {
         break;
       }
+    }
+    const kept = keptGroups.flat();
+    // Never leave an orphaned leading `role: "tool"` reply without its preceding assistant tool_calls.
+    while (kept.length > 1 && isToolReplyMessage(kept[0])) {
+      kept.shift();
     }
     next = { ...next, messages: [...systemMsgs, ...kept] };
   }
 
   return next;
+}
+
+function isAnthropicToolUseMessage(msg: unknown): boolean {
+  if (!isRecord(msg) || msg.role !== "assistant" || !Array.isArray(msg.content)) return false;
+  return msg.content.some((part) => isRecord(part) && part.type === "tool_use");
+}
+
+function isAnthropicToolResultMessage(msg: unknown): boolean {
+  if (!isRecord(msg) || msg.role !== "user" || !Array.isArray(msg.content)) return false;
+  return msg.content.some((part) => isRecord(part) && part.type === "tool_result");
+}
+
+/**
+ * Groups Anthropic `/v1/messages` turns so an assistant `tool_use` turn and its immediately
+ * following user `tool_result` turn remain atomic during context-window trimming.
+ */
+function groupAtomicAnthropicMessages(messages: ReadonlyArray<unknown>): Array<Array<unknown>> {
+  const groups: Array<Array<unknown>> = [];
+  let index = 0;
+  while (index < messages.length) {
+    const current = messages[index]!;
+    if (isAnthropicToolUseMessage(current)) {
+      const group: Array<unknown> = [current];
+      index += 1;
+      while (index < messages.length && isAnthropicToolResultMessage(messages[index])) {
+        group.push(messages[index]!);
+        index += 1;
+      }
+      groups.push(group);
+    } else {
+      groups.push([current]);
+      index += 1;
+    }
+  }
+  return groups;
+}
+
+function truncateAnthropicContent(content: unknown, maxChars: number): unknown {
+  if (typeof content === "string") {
+    return truncateStringBudget(content, maxChars);
+  }
+  if (!Array.isArray(content)) return content;
+  const perBlockBudget = Math.max(256, Math.floor(maxChars / Math.max(1, content.length)));
+  let changed = false;
+  const mapped = content.map((part) => {
+    if (!isRecord(part) || isMultimodalContentPart(part)) return part;
+    if (part.type === "tool_result" && part.content !== undefined) {
+      const trimmed = truncateContentPreservingMultimodal(part.content, perBlockBudget);
+      if (trimmed !== part.content) {
+        changed = true;
+        return { ...part, content: trimmed };
+      }
+    }
+    if (part.type === "tool_use" && isRecord(part.input)) {
+      if (estimateJsonBudgetChars(part.input) > perBlockBudget) {
+        changed = true;
+        return {
+          ...part,
+          input: {
+            truncated: truncateStringBudget(JSON.stringify(part.input), perBlockBudget),
+          },
+        };
+      }
+    }
+    return part;
+  });
+  return truncateContentPreservingMultimodal(changed ? mapped : content, maxChars);
+}
+
+/**
+ * Fits an Anthropic `/v1/messages` request body inside a local model's context window.
+ * Preserves base64 image/document blocks and atomic `tool_use`/`tool_result` pairs.
+ */
+export function fitMessagesBodyToContextWindow(
+  body: Record<string, unknown>,
+  contextWindow: number,
+): Record<string, unknown> | undefined {
+  if (!Number.isFinite(contextWindow) || contextWindow <= 0) return undefined;
+  const inputBudgetTokens = Math.max(2_048, Math.floor(contextWindow * 0.65));
+  const inputBudgetChars = inputBudgetTokens * 3;
+  if (estimateJsonBudgetChars(body) <= inputBudgetChars) return undefined;
+
+  let next: Record<string, unknown> = { ...body };
+
+  // 1. Prune oversized `tools` incrementally (core tools first, then compact custom tools).
+  if (Array.isArray(next.tools) && next.tools.length > 0) {
+    const toolsBudgetChars = Math.floor(inputBudgetChars * 0.25);
+    if (estimateJsonBudgetChars(next.tools) > toolsBudgetChars) {
+      const toolNameOf = (tool: unknown): string =>
+        isRecord(tool) && typeof tool.name === "string" ? tool.name : "";
+      const compactTool = (tool: unknown): unknown => {
+        if (!isRecord(tool)) return tool;
+        if (typeof tool.description === "string" && tool.description.length > 200) {
+          return { ...tool, description: `${tool.description.slice(0, 197)}...` };
+        }
+        return tool;
+      };
+      next = {
+        ...next,
+        tools: pruneToolsIncrementally(next.tools, toolsBudgetChars, toolNameOf, compactTool),
+      };
+    }
+  }
+
+  // 2. Cap top-level `system` (string or block array) collectively.
+  if (estimateJsonBudgetChars(next) > inputBudgetChars && next.system !== undefined) {
+    const systemBudgetChars = Math.max(1_024, Math.floor(inputBudgetChars * 0.25));
+    const trimmedSystem = truncateContentPreservingMultimodal(next.system, systemBudgetChars);
+    if (trimmedSystem !== next.system) {
+      next = { ...next, system: trimmedSystem };
+    }
+  }
+
+  // 3. Trim oldest atomic message groups while preserving tool_use/tool_result pairs & images.
+  if (estimateJsonBudgetChars(next) > inputBudgetChars && Array.isArray(next.messages)) {
+    const baseWithoutMessages = estimateJsonBudgetChars({ ...next, messages: [] });
+    const remainingChars = Math.max(2_048, inputBudgetChars - baseWithoutMessages);
+    const groups = groupAtomicAnthropicMessages(next.messages);
+    const keptGroups: Array<Array<unknown>> = [];
+    let usedChars = 0;
+
+    for (let index = groups.length - 1; index >= 0; index -= 1) {
+      let group = groups[index]!;
+      let groupLen = group.reduce<number>(
+        (sum, item) => sum + estimateJsonBudgetChars(item) + 1,
+        0,
+      );
+      if (keptGroups.length === 0 && groupLen > remainingChars) {
+        const perMsgBudget = Math.max(
+          1_024,
+          Math.floor((remainingChars - 256) / Math.max(1, group.length)),
+        );
+        group = group.map((item) => {
+          if (!isRecord(item) || item.content === undefined) return item;
+          return {
+            ...item,
+            content: truncateAnthropicContent(item.content, perMsgBudget),
+          };
+        });
+        groupLen = group.reduce<number>((sum, item) => sum + estimateJsonBudgetChars(item) + 1, 0);
+      }
+      if (keptGroups.length === 0 || usedChars + groupLen <= remainingChars) {
+        keptGroups.unshift(group);
+        usedChars += groupLen;
+      } else {
+        break;
+      }
+    }
+    const kept = keptGroups.flat();
+    while (kept.length > 1 && isAnthropicToolResultMessage(kept[0])) {
+      kept.shift();
+    }
+    next = { ...next, messages: kept };
+  }
+
+  return next;
+}
+
+/**
+ * Translates an OpenAI `/v1/responses` request body to an OpenAI `/v1/chat/completions` body
+ * so clients targeting `/v1/responses` seamlessly work on local servers that only implement
+ * `/v1/chat/completions`.
+ */
+function toChatImageUrlPart(part: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(part)) return undefined;
+  const type = typeof part.type === "string" ? part.type.toLowerCase() : "";
+  if (type === "image_url" || type === "input_image") {
+    const url =
+      typeof part.image_url === "string"
+        ? part.image_url
+        : isRecord(part.image_url) && typeof part.image_url.url === "string"
+          ? part.image_url.url
+          : undefined;
+    if (url !== undefined && url.trim() !== "") {
+      return { type: "image_url", image_url: { url } };
+    }
+  }
+  if (type === "image") {
+    if (typeof part.data === "string" && part.data.trim() !== "") {
+      const mimeType =
+        typeof part.mimeType === "string" && part.mimeType.trim() !== ""
+          ? part.mimeType.trim()
+          : typeof part.mime_type === "string" && part.mime_type.trim() !== ""
+            ? part.mime_type.trim()
+            : "image/png";
+      const url = part.data.startsWith("data:")
+        ? part.data
+        : `data:${mimeType};base64,${part.data}`;
+      return { type: "image_url", image_url: { url } };
+    }
+    if (isRecord(part.source) && typeof part.source.data === "string") {
+      const mimeType =
+        typeof part.source.media_type === "string" && part.source.media_type.trim() !== ""
+          ? part.source.media_type.trim()
+          : "image/png";
+      return {
+        type: "image_url",
+        image_url: { url: `data:${mimeType};base64,${part.source.data}` },
+      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Separates multimodal image parts from a tool output payload (array of text/image blocks) so
+ * `role: "tool"` messages stay pure text strings while extracted images can be hoisted into a
+ * schema-valid follow-up `role: "user"` message (required by Ollama `/v1/chat/completions`).
+ */
+function splitToolContentAndImages(content: unknown): {
+  readonly text: string;
+  readonly images: ReadonlyArray<Record<string, unknown>>;
+} {
+  if (typeof content === "string") {
+    return { text: content, images: [] };
+  }
+  if (!Array.isArray(content)) {
+    return { text: JSON.stringify(content ?? ""), images: [] };
+  }
+  const textParts: Array<string> = [];
+  const images: Array<Record<string, unknown>> = [];
+  for (const part of content) {
+    if (typeof part === "string") {
+      if (part.length > 0) textParts.push(part);
+      continue;
+    }
+    const imagePart = toChatImageUrlPart(part);
+    if (imagePart !== undefined) {
+      images.push(imagePart);
+      continue;
+    }
+    if (isRecord(part) && typeof part.text === "string") {
+      if (part.text.length > 0) textParts.push(part.text);
+      continue;
+    }
+    textParts.push(JSON.stringify(part));
+  }
+  return {
+    text: textParts.length > 0 ? textParts.join("\n") : images.length > 0 ? "[Image returned]" : "",
+    images,
+  };
+}
+
+/**
+ * Hoists `image_url` / `input_image` / `image` parts out of `role: "tool"` messages into a
+ * follow-up `role: "user"` message emitted immediately after each contiguous run of `role: "tool"`
+ * replies. Ollama's OpenAI-compatible `/v1/chat/completions` endpoint ignores or rejects images
+ * inside `role: "tool"` messages, so hoisting ensures local vision models actually see screenshots
+ * returned by MCP tools like `halo_screenshot` and `halo_zoom`.
+ *
+ * Returns `undefined` when no tool message contains image parts.
+ */
+export function hoistToolImagesForChatCompletions(
+  body: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  if (!Array.isArray(body.messages) || body.messages.length === 0) return undefined;
+  let changed = false;
+  const nextMessages: Array<unknown> = [];
+  let pendingImages: Array<Record<string, unknown>> = [];
+
+  const flushPendingImages = () => {
+    if (pendingImages.length === 0) return;
+    nextMessages.push({
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: "[Attached screenshot image(s) returned by the tool result above.]",
+        },
+        ...pendingImages,
+      ],
+    });
+    pendingImages = [];
+  };
+
+  for (const msg of body.messages) {
+    if (isToolReplyMessage(msg) && isRecord(msg) && Array.isArray(msg.content)) {
+      const { text, images } = splitToolContentAndImages(msg.content);
+      if (images.length > 0) {
+        changed = true;
+        pendingImages.push(...images);
+        nextMessages.push({ ...msg, content: text });
+        continue;
+      }
+    }
+    if (!isToolReplyMessage(msg)) {
+      flushPendingImages();
+    }
+    nextMessages.push(msg);
+  }
+  flushPendingImages();
+
+  if (!changed) return undefined;
+  return { ...body, messages: nextMessages };
+}
+
+export function translateResponsesRequestToChatCompletions(
+  body: Record<string, unknown>,
+): Record<string, unknown> {
+  const messages: Array<Record<string, unknown>> = [];
+  if (typeof body.instructions === "string" && body.instructions.trim() !== "") {
+    messages.push({ role: "system", content: body.instructions });
+  }
+
+  const mapContentPart = (part: unknown): unknown => {
+    if (typeof part === "string") return { type: "text", text: part };
+    if (!isRecord(part)) return part;
+    const type = typeof part.type === "string" ? part.type.toLowerCase() : "";
+    if (
+      (type === "input_text" || type === "output_text" || type === "text") &&
+      typeof part.text === "string"
+    ) {
+      return { type: "text", text: part.text };
+    }
+    const imagePart = toChatImageUrlPart(part);
+    if (imagePart !== undefined) {
+      return imagePart;
+    }
+    return part;
+  };
+
+  const mapContent = (content: unknown): unknown => {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    if (
+      content.every(
+        (part) =>
+          isRecord(part) &&
+          (part.type === "input_text" || part.type === "output_text" || part.type === "text") &&
+          typeof part.text === "string",
+      )
+    ) {
+      return content.map((part) => (part as { readonly text: string }).text).join("\n");
+    }
+    return content.map(mapContentPart);
+  };
+
+  if (typeof body.input === "string") {
+    messages.push({ role: "user", content: body.input });
+  } else if (Array.isArray(body.input)) {
+    let pendingToolCalls: Array<Record<string, unknown>> = [];
+    let pendingToolImages: Array<Record<string, unknown>> = [];
+    const flushToolCalls = () => {
+      if (pendingToolCalls.length > 0) {
+        messages.push({ role: "assistant", content: null, tool_calls: pendingToolCalls });
+        pendingToolCalls = [];
+      }
+    };
+    const flushToolImages = () => {
+      if (pendingToolImages.length > 0) {
+        messages.push({
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "[Attached screenshot image(s) returned by the tool result above.]",
+            },
+            ...pendingToolImages,
+          ],
+        });
+        pendingToolImages = [];
+      }
+    };
+
+    for (const item of body.input) {
+      if (typeof item === "string") {
+        flushToolCalls();
+        flushToolImages();
+        messages.push({ role: "user", content: item });
+        continue;
+      }
+      if (!isRecord(item)) continue;
+      if (item.type === "function_call" || item.type === "custom_tool_call") {
+        flushToolImages();
+        const callId =
+          typeof item.call_id === "string" && item.call_id !== ""
+            ? item.call_id
+            : typeof item.id === "string" && item.id !== ""
+              ? item.id
+              : `call_${pendingToolCalls.length}`;
+        const name = typeof item.name === "string" ? item.name : "";
+        const args =
+          typeof item.arguments === "string"
+            ? item.arguments
+            : JSON.stringify(item.arguments ?? {});
+        pendingToolCalls.push({
+          id: callId,
+          type: "function",
+          function: { name, arguments: args },
+        });
+        continue;
+      }
+      flushToolCalls();
+      if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
+        const callId = typeof item.call_id === "string" ? item.call_id : "";
+        const { text, images } = splitToolContentAndImages(item.output);
+        if (images.length > 0) {
+          pendingToolImages.push(...images);
+        }
+        messages.push({ role: "tool", tool_call_id: callId, content: text });
+        continue;
+      }
+      flushToolImages();
+      const roleRaw = typeof item.role === "string" ? item.role : undefined;
+      if (roleRaw !== undefined) {
+        const role = roleRaw === "developer" ? "system" : roleRaw;
+        messages.push({ role, content: mapContent(item.content) });
+      }
+    }
+    flushToolCalls();
+    flushToolImages();
+  }
+
+  const chatBody: Record<string, unknown> = {
+    model: body.model,
+    messages,
+    stream: body.stream === true,
+  };
+  if (body.stream === true) {
+    chatBody.stream_options = { include_usage: true };
+  }
+  if (typeof body.max_output_tokens === "number") {
+    chatBody.max_tokens = body.max_output_tokens;
+  } else if (typeof body.max_tokens === "number") {
+    chatBody.max_tokens = body.max_tokens;
+  }
+  if (typeof body.temperature === "number") chatBody.temperature = body.temperature;
+  if (typeof body.top_p === "number") chatBody.top_p = body.top_p;
+  if (body.stop !== undefined) chatBody.stop = body.stop;
+  if (body.tool_choice !== undefined) {
+    if (
+      isRecord(body.tool_choice) &&
+      body.tool_choice.type === "function" &&
+      typeof body.tool_choice.name === "string" &&
+      !isRecord(body.tool_choice.function)
+    ) {
+      chatBody.tool_choice = {
+        type: "function",
+        function: { name: body.tool_choice.name },
+      };
+    } else {
+      chatBody.tool_choice = body.tool_choice;
+    }
+  }
+
+  if (Array.isArray(body.tools) && body.tools.length > 0) {
+    const mappedTools: Array<Record<string, unknown>> = [];
+    for (const tool of body.tools) {
+      if (!isRecord(tool)) continue;
+      if (tool.type === "function" && isRecord(tool.function)) {
+        mappedTools.push(tool);
+      } else if (typeof tool.name === "string") {
+        mappedTools.push({
+          type: "function",
+          function: {
+            name: tool.name,
+            ...(typeof tool.description === "string" ? { description: tool.description } : {}),
+            ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}),
+          },
+        });
+      }
+    }
+    if (mappedTools.length > 0) {
+      chatBody.tools = mappedTools;
+    }
+  }
+  return chatBody;
+}
+
+function extractUpstreamError(
+  errorValue: unknown,
+  fallbackMessage: string,
+): { readonly code: string; readonly message: string } | null {
+  if (errorValue === undefined || errorValue === null) return null;
+  if (typeof errorValue === "string") {
+    const trimmed = errorValue.trim();
+    return {
+      code: "upstream_error",
+      message: trimmed !== "" ? trimmed : fallbackMessage,
+    };
+  }
+  if (isRecord(errorValue)) {
+    const message =
+      typeof errorValue.message === "string" && errorValue.message.trim() !== ""
+        ? errorValue.message.trim()
+        : fallbackMessage;
+    const code =
+      typeof errorValue.code === "string" && errorValue.code.trim() !== ""
+        ? errorValue.code.trim()
+        : typeof errorValue.type === "string" && errorValue.type.trim() !== ""
+          ? errorValue.type.trim()
+          : "upstream_error";
+    return { code, message };
+  }
+  return { code: "upstream_error", message: fallbackMessage };
+}
+
+/**
+ * Translates a non-streaming OpenAI `/v1/chat/completions` JSON response into a `/v1/responses`
+ * response object.
+ */
+export function translateChatCompletionsResponseToResponses(
+  chatBody: Record<string, unknown>,
+  fallbackModel: string,
+): Record<string, unknown> {
+  const rawId = typeof chatBody.id === "string" && chatBody.id !== "" ? chatBody.id : "translated";
+  const responseId = rawId.startsWith("resp_") ? rawId : `resp_${rawId}`;
+  const model =
+    typeof chatBody.model === "string" && chatBody.model !== "" ? chatBody.model : fallbackModel;
+  const upstreamError = extractUpstreamError(
+    chatBody.error,
+    "The model server returned an error in a bridged chat completion.",
+  );
+  if (upstreamError !== null) {
+    return {
+      id: responseId,
+      object: "response",
+      status: "failed",
+      model,
+      output: [],
+      output_text: "",
+      error: upstreamError,
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+      },
+    };
+  }
+  const choices = Array.isArray(chatBody.choices) ? chatBody.choices : [];
+  const firstChoice = choices.length > 0 && isRecord(choices[0]) ? choices[0] : undefined;
+  const message =
+    firstChoice !== undefined && isRecord(firstChoice.message) ? firstChoice.message : undefined;
+  const contentText = typeof message?.content === "string" ? message.content : "";
+  const output: Array<Record<string, unknown>> = [];
+
+  if (
+    contentText !== "" ||
+    !Array.isArray(message?.tool_calls) ||
+    message.tool_calls.length === 0
+  ) {
+    output.push({
+      type: "message",
+      id: `msg_${rawId}`,
+      status: "completed",
+      role: "assistant",
+      content: [{ type: "output_text", text: contentText, annotations: [] }],
+    });
+  }
+  if (Array.isArray(message?.tool_calls)) {
+    for (const [idx, call] of message.tool_calls.entries()) {
+      if (!isRecord(call)) continue;
+      const fn = isRecord(call.function) ? call.function : undefined;
+      const callId = typeof call.id === "string" && call.id !== "" ? call.id : `call_${idx}`;
+      output.push({
+        type: "function_call",
+        id: `fc_${callId}`,
+        call_id: callId,
+        status: "completed",
+        name: typeof fn?.name === "string" ? fn.name : "",
+        arguments: typeof fn?.arguments === "string" ? fn.arguments : "{}",
+      });
+    }
+  }
+
+  const rawUsage = isRecord(chatBody.usage) ? chatBody.usage : undefined;
+  const inputTokens = typeof rawUsage?.prompt_tokens === "number" ? rawUsage.prompt_tokens : 0;
+  const outputTokens =
+    typeof rawUsage?.completion_tokens === "number" ? rawUsage.completion_tokens : 0;
+  const totalTokens =
+    typeof rawUsage?.total_tokens === "number" ? rawUsage.total_tokens : inputTokens + outputTokens;
+
+  return {
+    id: responseId,
+    object: "response",
+    status: "completed",
+    model,
+    output,
+    output_text: contentText,
+    usage: {
+      input_tokens: inputTokens,
+      output_tokens: outputTokens,
+      total_tokens: totalTokens,
+    },
+  };
+}
+
+const FALLBACK_UPSTREAM_500_BODY = JSON.stringify({
+  error: {
+    type: "upstream_error",
+    code: "upstream_500",
+    message: "The model server returned HTTP 500 and its error body could not be read.",
+  },
+});
+
+function encodeJsonUint8Array(value: Record<string, unknown>): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify(value));
+}
+
+function decodeJsonUnknown(text: string): unknown {
+  return JSON.parse(text) as unknown;
+}
+
+function translateChatCompletionsRawResponseToResponses(
+  rawChatText: string,
+  fallbackModel: string,
+): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(rawChatText) as unknown;
+    return isRecord(parsed)
+      ? translateChatCompletionsResponseToResponses(parsed, fallbackModel)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+const MAX_BRIDGE_LINE_BUFFER_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Stateful streaming SSE translator that converts OpenAI `/v1/chat/completions` SSE chunks into
+ * valid OpenAI `/v1/responses` SSE events (`response.created`, `response.output_text.delta`,
+ * `response.function_call_arguments.delta`, and `response.completed` / `response.incomplete` /
+ * `response.failed`).
+ */
+export function makeChatCompletionsToResponsesStreamTranslator(
+  responseId: string,
+  fallbackModel: string,
+): {
+  readonly push: (chunk: Uint8Array) => Uint8Array;
+  readonly flush: () => Uint8Array;
+} {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let buffer = "";
+  let started = false;
+  let completed = false;
+  let sawDone = false;
+  let sawFinishReason = false;
+  let sawParseError = false;
+  let sawValidChunk = false;
+  let sawNonEmptyNonSse = false;
+  let model = fallbackModel;
+  let accumulatedText = "";
+  let messageAdded = false;
+  let messageOutputIndex = -1;
+  let nextOutputIndex = 0;
+  const messageItemId = `msg_${responseId}`;
+  const toolCalls = new Map<
+    number,
+    { id: string; itemId: string; name: string; arguments: string; outputIndex: number }
+  >();
+  let usage: { input_tokens: number; output_tokens: number; total_tokens: number } | undefined;
+
+  const formatEvent = (event: string, payload: unknown): string =>
+    `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+
+  const ensureStarted = (events: Array<string>) => {
+    if (started) return;
+    started = true;
+    const baseResponse = { id: responseId, object: "response", status: "in_progress", model };
+    events.push(
+      formatEvent("response.created", { type: "response.created", response: baseResponse }),
+    );
+    events.push(
+      formatEvent("response.in_progress", { type: "response.in_progress", response: baseResponse }),
+    );
+  };
+
+  const finalizeOutputItems = (
+    events: Array<string>,
+    itemStatus: "completed" | "incomplete",
+  ): Array<Record<string, unknown>> => {
+    const output: Array<Record<string, unknown>> = [];
+    if (messageAdded) {
+      events.push(
+        formatEvent("response.output_text.done", {
+          type: "response.output_text.done",
+          item_id: messageItemId,
+          output_index: messageOutputIndex,
+          content_index: 0,
+          text: accumulatedText,
+        }),
+      );
+      const msgItem = {
+        type: "message",
+        id: messageItemId,
+        status: itemStatus,
+        role: "assistant",
+        content: [{ type: "output_text", text: accumulatedText, annotations: [] }],
+      };
+      events.push(
+        formatEvent("response.output_item.done", {
+          type: "response.output_item.done",
+          output_index: messageOutputIndex,
+          item: msgItem,
+        }),
+      );
+      output.push(msgItem);
+    }
+    const orderedCalls = [...toolCalls.entries()].toSorted((a, b) => a[0] - b[0]);
+    for (const [, call] of orderedCalls) {
+      events.push(
+        formatEvent("response.function_call_arguments.done", {
+          type: "response.function_call_arguments.done",
+          item_id: call.itemId,
+          output_index: call.outputIndex,
+          arguments: call.arguments,
+        }),
+      );
+      const fcItem = {
+        type: "function_call",
+        id: call.itemId,
+        call_id: call.id,
+        status: itemStatus,
+        name: call.name,
+        arguments: call.arguments,
+      };
+      events.push(
+        formatEvent("response.output_item.done", {
+          type: "response.output_item.done",
+          output_index: call.outputIndex,
+          item: fcItem,
+        }),
+      );
+      output.push(fcItem);
+    }
+    return output;
+  };
+
+  const emitCompletion = (events: Array<string>) => {
+    if (completed) return;
+    completed = true;
+    ensureStarted(events);
+    const output = finalizeOutputItems(events, "completed");
+    events.push(
+      formatEvent("response.completed", {
+        type: "response.completed",
+        response: {
+          id: responseId,
+          object: "response",
+          status: "completed",
+          model,
+          output,
+          output_text: accumulatedText,
+          ...(usage !== undefined ? { usage } : {}),
+        },
+      }),
+    );
+  };
+
+  const emitIncomplete = (events: Array<string>, reason: string) => {
+    if (completed) return;
+    completed = true;
+    ensureStarted(events);
+    const output = finalizeOutputItems(events, "incomplete");
+    events.push(
+      formatEvent("response.incomplete", {
+        type: "response.incomplete",
+        response: {
+          id: responseId,
+          object: "response",
+          status: "incomplete",
+          incomplete_details: { reason },
+          model,
+          output,
+          output_text: accumulatedText,
+          ...(usage !== undefined ? { usage } : {}),
+        },
+      }),
+    );
+  };
+
+  const emitFailure = (
+    events: Array<string>,
+    error: { readonly code: string; readonly message: string },
+  ) => {
+    if (completed) return;
+    completed = true;
+    ensureStarted(events);
+    const output = finalizeOutputItems(events, "incomplete");
+    events.push(
+      formatEvent("response.failed", {
+        type: "response.failed",
+        response: {
+          id: responseId,
+          object: "response",
+          status: "failed",
+          error,
+          model,
+          output,
+          output_text: accumulatedText,
+          ...(usage !== undefined ? { usage } : {}),
+        },
+      }),
+    );
+  };
+
+  const processLine = (line: string, events: Array<string>) => {
+    if (completed) return;
+    const trimmed = line.trim();
+    if (trimmed === "") return;
+    if (!trimmed.startsWith("data:")) {
+      if (
+        !trimmed.startsWith("event:") &&
+        !trimmed.startsWith("id:") &&
+        !trimmed.startsWith("retry:") &&
+        !trimmed.startsWith(":")
+      ) {
+        sawNonEmptyNonSse = true;
+      }
+      return;
+    }
+    const dataStr = trimmed.slice(5).trim();
+    if (dataStr === "") return;
+    if (dataStr === "[DONE]") {
+      sawDone = true;
+      if (sawParseError) {
+        emitFailure(events, {
+          code: "malformed_stream",
+          message: "Upstream chat completion stream contained invalid JSON.",
+        });
+      } else {
+        emitCompletion(events);
+      }
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(dataStr);
+    } catch {
+      sawParseError = true;
+      return;
+    }
+    if (!isRecord(parsed)) {
+      sawParseError = true;
+      return;
+    }
+    if (typeof parsed.model === "string" && parsed.model !== "") {
+      model = parsed.model;
+    }
+    const upstreamError = extractUpstreamError(
+      parsed.error,
+      "Upstream model server returned an error in the stream.",
+    );
+    if (upstreamError !== null) {
+      emitFailure(events, upstreamError);
+      return;
+    }
+    sawValidChunk = true;
+    if (isRecord(parsed.usage)) {
+      const inputTokens =
+        typeof parsed.usage.prompt_tokens === "number" ? parsed.usage.prompt_tokens : 0;
+      const outputTokens =
+        typeof parsed.usage.completion_tokens === "number" ? parsed.usage.completion_tokens : 0;
+      usage = {
+        input_tokens: inputTokens,
+        output_tokens: outputTokens,
+        total_tokens:
+          typeof parsed.usage.total_tokens === "number"
+            ? parsed.usage.total_tokens
+            : inputTokens + outputTokens,
+      };
+    }
+    ensureStarted(events);
+    const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
+    const choice = choices.length > 0 && isRecord(choices[0]) ? choices[0] : undefined;
+    if (typeof choice?.finish_reason === "string" && choice.finish_reason !== "") {
+      if (choice.finish_reason === "error") {
+        emitFailure(events, {
+          code: "upstream_error",
+          message: "Upstream chat completion stream ended with finish_reason=error.",
+        });
+        return;
+      }
+      sawFinishReason = true;
+    }
+    const delta = choice !== undefined && isRecord(choice.delta) ? choice.delta : undefined;
+    if (delta === undefined) return;
+
+    if (typeof delta.content === "string" && delta.content.length > 0) {
+      if (!messageAdded) {
+        messageAdded = true;
+        messageOutputIndex = nextOutputIndex++;
+        events.push(
+          formatEvent("response.output_item.added", {
+            type: "response.output_item.added",
+            output_index: messageOutputIndex,
+            item: {
+              type: "message",
+              id: messageItemId,
+              status: "in_progress",
+              role: "assistant",
+              content: [],
+            },
+          }),
+        );
+      }
+      accumulatedText += delta.content;
+      events.push(
+        formatEvent("response.output_text.delta", {
+          type: "response.output_text.delta",
+          item_id: messageItemId,
+          output_index: messageOutputIndex,
+          content_index: 0,
+          delta: delta.content,
+        }),
+      );
+    }
+
+    if (Array.isArray(delta.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        if (!isRecord(tc)) continue;
+        const idx = typeof tc.index === "number" ? tc.index : 0;
+        const fn = isRecord(tc.function) ? tc.function : undefined;
+        let entry = toolCalls.get(idx);
+        if (entry === undefined) {
+          const callId = typeof tc.id === "string" && tc.id !== "" ? tc.id : `call_${idx}`;
+          const outputIndex = nextOutputIndex++;
+          entry = {
+            id: callId,
+            itemId: `fc_${callId}`,
+            name: typeof fn?.name === "string" ? fn.name : "",
+            arguments: "",
+            outputIndex,
+          };
+          toolCalls.set(idx, entry);
+          events.push(
+            formatEvent("response.output_item.added", {
+              type: "response.output_item.added",
+              output_index: entry.outputIndex,
+              item: {
+                type: "function_call",
+                id: entry.itemId,
+                call_id: entry.id,
+                status: "in_progress",
+                name: entry.name,
+                arguments: "",
+              },
+            }),
+          );
+        } else if (typeof fn?.name === "string" && fn.name !== "" && entry.name === "") {
+          entry.name = fn.name;
+        }
+        if (typeof fn?.arguments === "string" && fn.arguments.length > 0) {
+          entry.arguments += fn.arguments;
+          events.push(
+            formatEvent("response.function_call_arguments.delta", {
+              type: "response.function_call_arguments.delta",
+              item_id: entry.itemId,
+              output_index: entry.outputIndex,
+              delta: fn.arguments,
+            }),
+          );
+        }
+      }
+    }
+  };
+
+  return {
+    push: (chunk: Uint8Array) => {
+      if (completed) return new Uint8Array(0);
+      buffer += decoder.decode(chunk, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      const events: Array<string> = [];
+      for (const line of lines) {
+        processLine(line, events);
+        if (completed) {
+          buffer = "";
+          break;
+        }
+      }
+      if (!completed && buffer.length > MAX_BRIDGE_LINE_BUFFER_BYTES) {
+        buffer = "";
+        emitFailure(events, {
+          code: "buffer_overflow",
+          message: "Upstream chat completion stream exceeded the maximum line buffer size.",
+        });
+      }
+      return events.length > 0 ? encoder.encode(events.join("")) : new Uint8Array(0);
+    },
+    flush: () => {
+      if (completed) return new Uint8Array(0);
+      buffer += decoder.decode();
+      const events: Array<string> = [];
+      if (buffer.trim() !== "") {
+        processLine(buffer, events);
+        buffer = "";
+      }
+      if (!completed) {
+        if (sawParseError) {
+          emitFailure(events, {
+            code: "malformed_stream",
+            message: "Upstream chat completion stream contained invalid JSON.",
+          });
+        } else if (!sawValidChunk && !sawDone && sawNonEmptyNonSse) {
+          emitFailure(events, {
+            code: "malformed_stream",
+            message: "Upstream chat completion stream returned a non-SSE payload.",
+          });
+        } else if (started) {
+          if (sawDone || sawFinishReason) {
+            emitCompletion(events);
+          } else {
+            emitIncomplete(events, "stream_truncated");
+          }
+        }
+      }
+      return events.length > 0 ? encoder.encode(events.join("")) : new Uint8Array(0);
+    },
+  };
 }
 
 function encodePreparedBody(
@@ -722,6 +2274,7 @@ function encodePreparedBody(
   raw: Uint8Array | undefined,
   promptEstimate: number,
   responsesContextWindow?: number,
+  priorNamespaces?: NonNullable<ReturnType<typeof flattenNamespaceTools>>["names"],
 ) {
   const model =
     typeof parsed.model === "string" && parsed.model.trim() !== ""
@@ -743,7 +2296,7 @@ function encodePreparedBody(
         ? parsed.previous_response_id
         : undefined,
     contextTokens: promptEstimate + maxOutputTokens,
-    namespaces: undefined,
+    namespaces: priorNamespaces,
   };
   if (protocol === "responses") {
     // Codex sends MCP tools as a namespace, which function-only servers reject, and sends multiple
@@ -761,14 +2314,15 @@ function encodePreparedBody(
       const body = new TextEncoder().encode(JSON.stringify(nextBody));
       return {
         ...shape,
+        parsed: nextBody,
+        staticPrefix: inferenceStaticPrefix(protocol, nextBody),
         ...(fitted === undefined
           ? {}
           : {
-              staticPrefix: inferenceStaticPrefix(protocol, nextBody),
-              contextTokens: Math.ceil(body.length / 4) + maxOutputTokens,
+              contextTokens: Math.ceil(estimateJsonBudgetChars(nextBody) / 4) + maxOutputTokens,
             }),
         body,
-        namespaces: flat?.names,
+        namespaces: flat?.names ?? priorNamespaces,
       };
     }
   }
@@ -776,6 +2330,12 @@ function encodePreparedBody(
   let chatFitted = false;
   if (protocol === "chat-completions" && responsesContextWindow !== undefined) {
     const fitted = fitChatCompletionsBodyToContextWindow(parsed, responsesContextWindow);
+    if (fitted !== undefined) {
+      workingParsed = fitted;
+      chatFitted = true;
+    }
+  } else if (protocol === "messages" && responsesContextWindow !== undefined) {
+    const fitted = fitMessagesBodyToContextWindow(parsed, responsesContextWindow);
     if (fitted !== undefined) {
       workingParsed = fitted;
       chatFitted = true;
@@ -798,7 +2358,7 @@ function encodePreparedBody(
         ? {
             parsed: workingParsed,
             staticPrefix: inferenceStaticPrefix(protocol, workingParsed),
-            contextTokens: Math.ceil(encoded.length / 4) + maxOutputTokens,
+            contextTokens: Math.ceil(estimateJsonBudgetChars(workingParsed) / 4) + maxOutputTokens,
           }
         : {}),
       body: encoded,
@@ -810,7 +2370,7 @@ function encodePreparedBody(
       ...shape,
       parsed: workingParsed,
       staticPrefix: inferenceStaticPrefix(protocol, workingParsed),
-      contextTokens: Math.ceil(encoded.length / 4) + maxOutputTokens,
+      contextTokens: Math.ceil(estimateJsonBudgetChars(workingParsed) / 4) + maxOutputTokens,
       body: encoded,
     };
   }
@@ -820,7 +2380,7 @@ function encodePreparedBody(
 /** Model and stream flag for accounting, plus the body to send: OpenAI streams ask for usage. */
 function prepareBody(protocol: InferenceApiProtocol, raw: Uint8Array) {
   // A cheap upper bound: about four bytes per token.
-  const promptEstimate = Math.ceil(raw.length / 4);
+  const rawEstimate = Math.ceil(raw.length / 4);
   const unparsed = {
     model: "unknown",
     streaming: false,
@@ -828,7 +2388,7 @@ function prepareBody(protocol: InferenceApiProtocol, raw: Uint8Array) {
     body: raw,
     staticPrefix: undefined,
     previousResponseId: undefined,
-    contextTokens: promptEstimate,
+    contextTokens: rawEstimate,
     namespaces: undefined,
   };
   let parsed: unknown;
@@ -838,6 +2398,7 @@ function prepareBody(protocol: InferenceApiProtocol, raw: Uint8Array) {
     return unparsed;
   }
   if (!isRecord(parsed)) return unparsed;
+  const promptEstimate = Math.ceil(estimateJsonBudgetChars(parsed) / 4);
   return encodePreparedBody(protocol, parsed, raw, promptEstimate);
 }
 
@@ -893,7 +2454,7 @@ export class InferenceGateway extends Context.Service<
       request: HttpServerRequest.HttpServerRequest,
     ) => Effect.Effect<HttpServerResponse.HttpServerResponse, never, Scope.Scope>;
   }
->()("t3/inference/InferenceGateway") {}
+>()("@alstead/server/inference/InferenceGateway") {}
 
 const make = Effect.gen(function* () {
   const credentials = yield* McpSessionRegistry.McpSessionRegistry;
@@ -999,6 +2560,7 @@ const make = Effect.gen(function* () {
   const responseHeaders = (
     headers: Readonly<Record<string, string | undefined>>,
     receipt?: RoutingReceipt,
+    extraHeaders?: Readonly<Record<string, string>>,
   ) => {
     const kept: Record<string, string> = {};
     for (const [name, value] of Object.entries(headers)) {
@@ -1014,6 +2576,11 @@ const make = Effect.gen(function* () {
       kept["x-alstead-routing-model"] = sanitizeHeaderValue(receipt.selectedModel);
       kept["x-alstead-routing-scorer"] = sanitizeHeaderValue(receipt.scorerMode);
       kept["x-alstead-stakes-triggered"] = String(receipt.stakesTriggered);
+    }
+    if (extraHeaders !== undefined) {
+      for (const [key, value] of Object.entries(extraHeaders)) {
+        kept[key] = sanitizeHeaderValue(value);
+      }
     }
     return kept;
   };
@@ -1111,11 +2678,33 @@ const make = Effect.gen(function* () {
     let effectiveServerId = serverId;
     let effectiveConfig = config;
     let routingReceipt: RoutingReceipt | undefined;
+    let memoryGuardrailAction: InferenceAdmission.MemoryFitAction | undefined;
+    const extraResponseHeaders: Record<string, string> = {};
 
     const activeRouter =
       Option.getOrUndefined(taskRouterOption) ?? sharedTaskRoutingRuntime?.router;
     const activeTelemetry =
       Option.getOrUndefined(telemetryOption) ?? sharedTaskRoutingRuntime?.telemetry;
+
+    // Fetch single-flight cached memory & loaded-model residency once per turn so live routing,
+    // resident-model cold-swap avoidance, and concrete-model memory guardrails are all active.
+    let liveMemory: UnifiedMemoryTelemetry | undefined;
+    let liveLoadedModels: ReadonlyArray<LoadedLocalModel> | undefined;
+    if (prepared.parsed !== undefined && activeTelemetry !== undefined) {
+      const snap = yield* activeTelemetry.getSnapshot().pipe(
+        Effect.timeoutOption(Duration.millis(500)),
+        Effect.map((opt) => (Option.isSome(opt) ? opt.value : undefined)),
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (snap !== undefined) {
+        liveMemory = snap.memory;
+        liveLoadedModels = snap.loadedModels;
+      }
+    }
+
+    const sentinelInitiallyRequested =
+      prepared.parsed !== undefined && isAutoJevModelId(prepared.model);
+    let autoRoutingAttempted = false;
 
     if (
       prepared.parsed !== undefined &&
@@ -1125,10 +2714,11 @@ const make = Effect.gen(function* () {
         activeRouter !== undefined
           ? yield* activeRouter.getPolicy
           : yield* activeTelemetry!.getPolicy();
-      const sentinelRequested = isAutoJevModelId(prepared.model);
+      const sentinelRequested = sentinelInitiallyRequested;
       const shouldRoute = sentinelRequested
         ? policy.enabled
         : policy.enabled && policy.mode === "auto-jev";
+      autoRoutingAttempted = shouldRoute;
 
       if (shouldRoute) {
         const routingInput = extractTaskRoutingInput(protocol!, prepared.parsed);
@@ -1141,6 +2731,10 @@ const make = Effect.gen(function* () {
           receipt = yield* activeRouter.route(routingInput, {
             servers,
             tokensPerSecond,
+            ...(liveMemory !== undefined
+              ? { memory: liveMemory, unifiedRamGb: liveMemory.usedGb }
+              : {}),
+            ...(liveLoadedModels !== undefined ? { loadedModels: liveLoadedModels } : {}),
           });
           if (activeTelemetry !== undefined) {
             yield* activeTelemetry
@@ -1156,62 +2750,274 @@ const make = Effect.gen(function* () {
 
         if (receipt !== undefined) {
           routingReceipt = receipt;
-          if (receipt.selectedModel !== "" && receipt.selectedModel !== "unassigned") {
-            prepared = encodePreparedBody(
-              protocol!,
-              { ...prepared.parsed, model: receipt.selectedModel },
-              undefined,
-              Math.ceil(raw.success.length / 4),
-            );
+          if (/memory guardrail downgraded/i.test(receipt.reason)) {
+            memoryGuardrailAction = "downgrade";
+          } else if (/memory (?:guardrail )?warning/i.test(receipt.reason)) {
+            memoryGuardrailAction = "warn";
           }
-          // Switch target server if a different registered, enabled server owns the routed lane model.
-          if (
-            receipt.isLocal &&
-            receipt.selectedServerId !== undefined &&
-            receipt.selectedServerId !== serverId &&
-            prepared.previousResponseId === undefined &&
-            Option.isSome(settingsOption)
-          ) {
-            const currentSettings = yield* settingsOption.value.getSettings.pipe(
-              Effect.orElseSucceed(() => undefined),
-            );
-            const targetConfig = currentSettings?.inferenceServers[receipt.selectedServerId];
+          if (!receipt.isLocal) {
+            // NEVER forward a non-local cloud model ID (e.g. claude-opus-4-6) to a local server.
+            if (sentinelRequested) {
+              return HttpServerResponse.jsonUnsafe(
+                {
+                  error: {
+                    type: "cloud_fallback_required",
+                    code: "cloud_fallback_required",
+                    message: `No ready local model server could fulfill this request; TaskModelRouter recommended cloud fallback "${receipt.selectedModel}" (${receipt.selectedEndpoint}).`,
+                    fallback: {
+                      model: receipt.selectedModel,
+                      endpoint: receipt.selectedEndpoint,
+                      lane: receipt.decidedLane,
+                      receiptId: receipt.receiptId,
+                    },
+                  },
+                },
+                {
+                  status: 503,
+                  headers: {
+                    ...responseHeaders({}, receipt),
+                    "x-alstead-cloud-fallback-model": sanitizeHeaderValue(receipt.selectedModel),
+                    "x-alstead-cloud-fallback-endpoint": sanitizeHeaderValue(
+                      receipt.selectedEndpoint,
+                    ),
+                  },
+                },
+              );
+            }
+            // Caller passed a concrete local model ID: preserve it rather than forwarding a cloud model ID.
+          } else {
+            let canApplyModel = true;
+            // Switch target server if a different registered, enabled, protocol-compatible server owns the routed lane model.
             if (
-              targetConfig !== undefined &&
-              targetConfig.enabled &&
-              !("error" in parseBaseUrl(targetConfig.baseUrl))
+              receipt.selectedServerId !== undefined &&
+              receipt.selectedServerId !== serverId &&
+              prepared.previousResponseId === undefined &&
+              Option.isSome(settingsOption)
             ) {
-              effectiveServerId = receipt.selectedServerId;
-              effectiveConfig = targetConfig;
+              const snapshotsForSwitch = Option.isSome(serverRegistryOption)
+                ? yield* serverRegistryOption.value.current
+                : [];
+              const targetSnapshot = snapshotsForSwitch.find(
+                (s) => s.id === receipt.selectedServerId,
+              );
+              const protocolCompatible =
+                targetSnapshot === undefined ||
+                targetSnapshot.apiProtocols === undefined ||
+                targetSnapshot.apiProtocols.includes(protocol!);
+              const currentSettings = yield* settingsOption.value.getSettings.pipe(
+                Effect.orElseSucceed(() => undefined),
+              );
+              const targetConfig = currentSettings?.inferenceServers[receipt.selectedServerId];
+              if (
+                protocolCompatible &&
+                targetConfig !== undefined &&
+                targetConfig.enabled &&
+                !("error" in parseBaseUrl(targetConfig.baseUrl))
+              ) {
+                effectiveServerId = receipt.selectedServerId;
+                effectiveConfig = targetConfig;
+              } else if (!protocolCompatible) {
+                // Target server cannot serve this API protocol natively (e.g. /v1/responses on a chat-only server):
+                // stay on the primary server and only adopt the routed model if the primary serves it.
+                const primarySnapshot = snapshotsForSwitch.find((s) => s.id === serverId);
+                canApplyModel =
+                  primarySnapshot?.models.some(
+                    (m) =>
+                      receipt.selectedModel === m.id || receipt.selectedModel.endsWith(`/${m.id}`),
+                  ) === true;
+              }
+            }
+            if (
+              canApplyModel &&
+              receipt.selectedModel !== "" &&
+              receipt.selectedModel !== "unassigned"
+            ) {
+              prepared = encodePreparedBody(
+                protocol!,
+                { ...prepared.parsed, model: receipt.selectedModel },
+                undefined,
+                Math.ceil(estimateJsonBudgetChars(prepared.parsed) / 4),
+                undefined,
+                prepared.namespaces,
+              );
             }
           }
         }
       }
     }
 
+    const registrySnapshots = Option.isSome(serverRegistryOption)
+      ? yield* serverRegistryOption.value.current
+      : [];
+
+    // NEVER forward a literal Auto-JEV sentinel (e.g. "auto-jev") upstream when Auto-JEV routing
+    // was active (e.g. target server rejected protocol switch or selectedModel was "unassigned").
+    if (autoRoutingAttempted && prepared.parsed !== undefined && isAutoJevModelId(prepared.model)) {
+      const targetSnapshot = registrySnapshots.find((s) => s.id === effectiveServerId);
+      const residentOnTarget = liveLoadedModels?.find(
+        (m) =>
+          m.serverId === effectiveServerId &&
+          (targetSnapshot === undefined ||
+            targetSnapshot.models.length === 0 ||
+            targetSnapshot.models.some((sm) => sm.id === m.modelId)),
+      );
+      const fallbackModelId =
+        residentOnTarget?.modelId ??
+        targetSnapshot?.models.find((m) => m.id.trim() !== "" && !isAutoJevModelId(m.id))?.id;
+      if (fallbackModelId !== undefined) {
+        prepared = encodePreparedBody(
+          protocol!,
+          { ...prepared.parsed, model: fallbackModelId },
+          undefined,
+          Math.ceil(estimateJsonBudgetChars(prepared.parsed) / 4),
+          undefined,
+          prepared.namespaces,
+        );
+      } else {
+        return HttpServerResponse.jsonUnsafe(
+          {
+            error: {
+              type: "no_compatible_local_model",
+              code: "no_compatible_local_model",
+              message: `Could not resolve auto-routing sentinel "${prepared.model}" to a compatible local model on server "${effectiveServerId}".`,
+            },
+          },
+          {
+            status: 503,
+            headers: responseHeaders({}, routingReceipt),
+          },
+        );
+      }
+    }
+
+    // Live pre-flight memory-fit guardrail on concrete local model requests (warn or downgrade).
     if (
-      (protocol === "responses" || protocol === "chat-completions") &&
       prepared.parsed !== undefined &&
-      Option.isSome(serverRegistryOption)
+      liveMemory !== undefined &&
+      memoryGuardrailAction === undefined
     ) {
-      const snapshots = yield* serverRegistryOption.value.current;
-      const targetSnapshot = snapshots.find((s) => s.id === effectiveServerId);
+      const targetSnapshot = registrySnapshots.find((s) => s.id === effectiveServerId);
       const targetModel = targetSnapshot?.models.find(
         (m) => prepared.model === m.id || prepared.model.endsWith(`/${m.id}`),
       );
-      const servedContextWindow = targetModel?.servedContextWindow;
-      const fitThresholdChars =
-        protocol === "chat-completions"
-          ? Math.max(2_048, Math.floor((servedContextWindow ?? 0) * 0.65)) * 3
-          : Math.max(2_048, Math.floor((servedContextWindow ?? 0) * 0.75)) * 4;
-      if (servedContextWindow !== undefined && prepared.body.length > fitThresholdChars) {
-        prepared = encodePreparedBody(
-          protocol,
-          prepared.parsed,
-          undefined,
-          Math.ceil(prepared.body.length / 4),
-          servedContextWindow,
-        );
+      if (targetModel !== undefined) {
+        const alreadyResident =
+          liveLoadedModels?.some(
+            (m) =>
+              m.serverId === effectiveServerId &&
+              (m.modelId === targetModel.id || m.modelId === prepared.model),
+          ) === true;
+        const verdict = InferenceAdmission.evaluateMemoryFitGuardrail({
+          model: targetModel,
+          memory: liveMemory,
+          contextTokens: prepared.contextTokens,
+          alreadyResident,
+        });
+        if (verdict.action === "warn") {
+          memoryGuardrailAction = "warn";
+        } else if (verdict.action === "downgrade" && targetSnapshot !== undefined) {
+          const fittingAlternatives = targetSnapshot.models
+            .filter(
+              (candidate) => candidate.id !== targetModel.id && !isAutoJevModelId(candidate.id),
+            )
+            .map((candidate) => {
+              const candidateResident =
+                liveLoadedModels?.some(
+                  (m) => m.serverId === effectiveServerId && m.modelId === candidate.id,
+                ) === true;
+              const check = InferenceAdmission.evaluateMemoryFitGuardrail({
+                model: candidate,
+                memory: liveMemory!,
+                contextTokens: prepared.contextTokens,
+                alreadyResident: candidateResident,
+              });
+              return { candidate, candidateResident, check };
+            })
+            .filter((entry) => entry.check.action !== "downgrade")
+            .toSorted(
+              (a, b) =>
+                Number(b.candidateResident) - Number(a.candidateResident) ||
+                (b.candidate.sizeBytes ?? 0) - (a.candidate.sizeBytes ?? 0),
+            );
+          const downgradeTarget = fittingAlternatives[0]?.candidate;
+          if (downgradeTarget !== undefined) {
+            prepared = encodePreparedBody(
+              protocol!,
+              { ...prepared.parsed, model: downgradeTarget.id },
+              undefined,
+              Math.ceil(estimateJsonBudgetChars(prepared.parsed) / 4),
+              undefined,
+              prepared.namespaces,
+            );
+            memoryGuardrailAction = "downgrade";
+          } else {
+            memoryGuardrailAction = "warn";
+          }
+        }
+      }
+    }
+
+    if (memoryGuardrailAction === "warn" || memoryGuardrailAction === "downgrade") {
+      extraResponseHeaders["x-alstead-memory-guardrail"] = memoryGuardrailAction;
+    }
+
+    if (
+      (protocol === "responses" || protocol === "chat-completions" || protocol === "messages") &&
+      prepared.parsed !== undefined
+    ) {
+      const targetSnapshot = registrySnapshots.find((s) => s.id === effectiveServerId);
+      const targetModel = targetSnapshot?.models.find(
+        (m) => prepared.model === m.id || prepared.model.endsWith(`/${m.id}`),
+      );
+      const effectiveContextWindow = resolveEffectiveContextWindow(targetModel, targetSnapshot);
+      if (effectiveContextWindow !== undefined) {
+        const fitThresholdChars = Math.max(2_048, Math.floor(effectiveContextWindow * 0.65)) * 3;
+        const estimatedChars = estimateJsonBudgetChars(prepared.parsed);
+        if (estimatedChars > fitThresholdChars) {
+          prepared = encodePreparedBody(
+            protocol,
+            prepared.parsed,
+            undefined,
+            Math.ceil(estimatedChars / 4),
+            effectiveContextWindow,
+            prepared.namespaces,
+          );
+        }
+      }
+    }
+
+    // Activate `/v1/responses` -> `/v1/chat/completions` translation bridge when the effective
+    // target server explicitly advertises `chat-completions` without `responses`.
+    let effectiveRoute = route;
+    let effectiveUpstreamProtocol: InferenceApiProtocol = protocol!;
+    let upstreamBodyBytes = prepared.body;
+    let translatedResponsesToChat = false;
+    const effectiveTargetSnapshot = registrySnapshots.find((s) => s.id === effectiveServerId);
+    if (
+      protocol === "responses" &&
+      prepared.parsed !== undefined &&
+      prepared.previousResponseId === undefined
+    ) {
+      if (
+        effectiveTargetSnapshot?.apiProtocols !== undefined &&
+        !effectiveTargetSnapshot.apiProtocols.includes("responses") &&
+        effectiveTargetSnapshot.apiProtocols.includes("chat-completions")
+      ) {
+        const translatedChatBody = translateResponsesRequestToChatCompletions(prepared.parsed);
+        upstreamBodyBytes = encodeJsonUint8Array(translatedChatBody);
+        effectiveRoute = "chat/completions";
+        effectiveUpstreamProtocol = "chat-completions";
+        translatedResponsesToChat = true;
+        extraResponseHeaders["x-alstead-protocol-bridge"] = "responses-to-chat-completions";
+      }
+    } else if (
+      protocol === "chat-completions" &&
+      prepared.parsed !== undefined &&
+      effectiveTargetSnapshot?.engine?.toLowerCase().includes("ollama") === true
+    ) {
+      const hoisted = hoistToolImagesForChatCompletions(prepared.parsed);
+      if (hoisted !== undefined) {
+        upstreamBodyBytes = encodeJsonUint8Array(hoisted);
       }
     }
 
@@ -1219,13 +3025,14 @@ const make = Effect.gen(function* () {
       prepared.staticPrefix === undefined ? null : yield* fingerprint(prepared.staticPrefix);
     const { purpose, runId, parentRunId } = yield* attribute(caller);
     const requestId = yield* crypto.randomUUIDv4.pipe(Effect.orDie);
-    // Only streamed replies can run away; a disabled watchdog leaves the server to its limits.
-    const watching = prepared.streaming && effectiveConfig.watchdog?.enabled !== false;
+    const watchdogEnabled = effectiveConfig.watchdog?.enabled !== false;
+    // Content/loop watchdogs inspect streamed tokens; non-streaming requests still enforce bounded deadlines.
+    const watching = prepared.streaming && watchdogEnabled;
     const watchdog = makeInferenceWatchdog();
     let pendingStop: WatchdogReason | undefined;
     let progressed = false;
     const meter = makeUsageMeter(
-      protocol!,
+      effectiveUpstreamProtocol,
       prepared.streaming,
       watching
         ? (channel, text) => {
@@ -1269,18 +3076,35 @@ const make = Effect.gen(function* () {
       const target = yield* Ref.get(served);
       yield* Scope.close(lifetime, Exit.void);
       const usage = meter.finish();
+      const nativeTimings = meter.timings();
       const responseId = meter.responseId();
       if (responseId !== undefined) yield* routing.rememberResponse(responseId, target.serverId);
+      const ttftMs =
+        marks.firstContentAt !== undefined && marks.dispatchedAt !== undefined
+          ? marks.firstContentAt - marks.dispatchedAt
+          : !prepared.streaming && nativeTimings.promptEvalMs !== null
+            ? Math.round(nativeTimings.promptEvalMs)
+            : null;
       const decodeMs =
-        marks.firstContentAt === undefined || status !== "completed"
+        status !== "completed"
           ? null
-          : completedAt - marks.firstContentAt;
+          : marks.firstContentAt !== undefined
+            ? completedAt - marks.firstContentAt
+            : !prepared.streaming && nativeTimings.evalMs !== null
+              ? Math.round(nativeTimings.evalMs)
+              : !prepared.streaming &&
+                  marks.dispatchedAt !== undefined &&
+                  usage.completionTokens !== null &&
+                  usage.completionTokens > 0
+                ? Math.max(0, completedAt - marks.dispatchedAt)
+                : null;
       if (status === "completed") {
         recordRecentDecodeSpeed({
           serverId: target.serverId,
           model: prepared.model,
           completionTokens: usage.completionTokens,
           decodeMs,
+          nativeTokensPerSecond: nativeTimings.decodeTokensPerSecond,
           recordedAt: completedAt,
         });
       }
@@ -1297,10 +3121,7 @@ const make = Effect.gen(function* () {
         staticPrefixHash,
         receivedAt,
         queueWaitMs: marks.admittedAt === undefined ? null : marks.admittedAt - receivedAt,
-        ttftMs:
-          marks.firstContentAt === undefined || marks.dispatchedAt === undefined
-            ? null
-            : marks.firstContentAt - marks.dispatchedAt,
+        ttftMs,
         decodeMs,
         durationMs: completedAt - receivedAt,
         ...usage,
@@ -1342,7 +3163,7 @@ const make = Effect.gen(function* () {
       .plan({
         primary: effectiveServerId,
         pinned: effectiveConfig,
-        protocol: protocol!,
+        protocol: effectiveUpstreamProtocol,
         model: prepared.model,
         previousResponseId: prepared.previousResponseId,
         contextTokens: prepared.contextTokens,
@@ -1368,9 +3189,35 @@ const make = Effect.gen(function* () {
       });
     });
 
-    // Only failures before the request reaches a server move it to the next target, and a
-    // target that is not ready is skipped only when another follows it: a busy primary queues.
+    const recordBreakerFailure = (
+      targetServerId: InferenceServerId,
+      kind: InferenceRouting.CircuitFailureKind,
+    ) =>
+      routing.recordFailure !== undefined
+        ? routing.recordFailure(targetServerId, kind, prepared.model).pipe(
+            Effect.asVoid,
+            Effect.orElseSucceed(() => undefined),
+          )
+        : Effect.void;
+
+    const recordBreakerSuccess = (targetServerId: InferenceServerId) =>
+      routing.recordSuccess !== undefined
+        ? routing
+            .recordSuccess(targetServerId, prepared.model)
+            .pipe(Effect.orElseSucceed(() => undefined))
+        : Effect.void;
+
+    // Only failures before response headers are committed move the request to the next target,
+    // and a target that is not ready (or whose circuit is open) is skipped when another follows it.
     let upstream: HttpClientResponse.HttpClientResponse | undefined;
+    let bufferedErrorResponse:
+      | {
+          readonly status: number;
+          readonly headers: Readonly<Record<string, string | undefined>>;
+          readonly body: string;
+        }
+      | undefined;
+
     for (const [index, target] of plan.success.entries()) {
       const next = plan.success[index + 1];
       if (next !== undefined && !target.ready) continue;
@@ -1386,10 +3233,12 @@ const make = Effect.gen(function* () {
         ).pipe(untilRevoked, Effect.result);
         if (health._tag === "Failure") {
           if (health.failure === REVOKED) return yield* revokedResponse;
+          yield* recordBreakerFailure(target.serverId, "transport");
           yield* finish("failed");
           return errorResponse(502, "upstream_error", describeUpstreamError(health.failure));
         }
         if (!health.success.ok) {
+          yield* recordBreakerFailure(target.serverId, "transport");
           yield* finish("failed");
           return errorResponse(
             health.success.timedOut ? 504 : 502,
@@ -1399,6 +3248,25 @@ const make = Effect.gen(function* () {
         }
       }
       const attempt = yield* Scope.fork(lifetime);
+      // Acquire half-open probe lease inside `attempt` Scope so interruption/revocation/abort ALWAYS releases `probeInFlight`.
+      if (routing.acquireProbeLease !== undefined) {
+        const probeAllowed = yield* routing.acquireProbeLease(target.serverId, prepared.model).pipe(
+          Scope.provide(attempt),
+          Effect.orElseSucceed(() => true),
+        );
+        if (!probeAllowed) {
+          yield* Scope.close(attempt, Exit.void);
+          if (next !== undefined) {
+            continue;
+          }
+          yield* finish("rejected");
+          return errorResponse(
+            503,
+            "circuit_open",
+            "The model server circuit breaker already has a recovery probe in flight; retry shortly.",
+          );
+        }
+      }
       const admitted = yield* admission
         .admit({ serverId: target.serverId, purpose, threadId: caller.threadId })
         .pipe(Scope.provide(attempt), untilRevoked, Effect.result);
@@ -1412,23 +3280,70 @@ const make = Effect.gen(function* () {
 
       const execute = HttpClient.withScope(client)
         .execute(
-          HttpClientRequest.post(`${target.base}/${route}`).pipe(
+          HttpClientRequest.post(`${target.base}/${effectiveRoute}`).pipe(
             HttpClientRequest.setHeaders(upstreamHeaders(request, target.apiKey)),
-            HttpClientRequest.bodyUint8Array(prepared.body, "application/json"),
+            HttpClientRequest.bodyUint8Array(upstreamBodyBytes, "application/json"),
           ),
         )
         .pipe(untilRevoked);
-      // A server holding back its headers holds the slot too, so the first-content limit starts
-      // at dispatch rather than after the response object arrives.
-      const answered = yield* (
-        watching
-          ? execute.pipe(Effect.timeoutOption(Duration.millis(FIRST_CONTENT_TIMEOUT_MS)))
-          : Effect.asSome(execute)
-      ).pipe(Scope.provide(attempt), Effect.result);
+      // A server holding back its headers holds the slot too, so BOTH streaming and non-streaming
+      // requests enforce a bounded deadline starting at dispatch so slots can never deadlock.
+      const headerDeadlineMs = watchdogEnabled
+        ? FIRST_CONTENT_TIMEOUT_MS
+        : DEFAULT_RUN_MAX_DURATION_MS;
+      const answered = yield* execute.pipe(
+        Effect.timeoutOption(Duration.millis(headerDeadlineMs)),
+        Scope.provide(attempt),
+        Effect.result,
+      );
+
       if (answered._tag === "Success") {
         if (Option.isSome(answered.success)) {
-          upstream = answered.success.value;
+          const candidate = answered.success.value;
+          // Pre-header failover on transient HTTP 429/502/503/504
+          if (InferenceRouting.isTransientFailoverStatus(candidate.status)) {
+            yield* recordBreakerFailure(target.serverId, "transient_http");
+            if (next !== undefined) {
+              yield* Scope.close(attempt, Exit.void);
+              continue;
+            }
+            upstream = candidate;
+            break;
+          }
+          // Pre-header OOM inspection on HTTP 500 (e.g. Ollama / CUDA / Metal out-of-memory)
+          if (candidate.status === 500) {
+            const errBody = yield* candidate.text.pipe(
+              Effect.timeoutOption(Duration.seconds(5)),
+              Effect.map((opt) =>
+                Option.isSome(opt) ? opt.value.slice(0, 256 * 1024) : FALLBACK_UPSTREAM_500_BODY,
+              ),
+              Effect.orElseSucceed(() => FALLBACK_UPSTREAM_500_BODY),
+            );
+            const isOom = InferenceRouting.isOomErrorBody(errBody);
+            if (isOom) {
+              yield* recordBreakerFailure(target.serverId, "oom");
+              if (next !== undefined) {
+                yield* Scope.close(attempt, Exit.void);
+                continue;
+              }
+            }
+            bufferedErrorResponse = {
+              status: candidate.status,
+              headers: candidate.headers,
+              body: errBody,
+            };
+            break;
+          }
+          if (candidate.status >= 200 && candidate.status < 300) {
+            yield* recordBreakerSuccess(target.serverId);
+          }
+          upstream = candidate;
           break;
+        }
+        yield* recordBreakerFailure(target.serverId, "transport");
+        if (next !== undefined) {
+          yield* Scope.close(attempt, Exit.void);
+          continue;
         }
         yield* recordStop("idle");
         yield* finish("failed", "idle");
@@ -1439,11 +3354,35 @@ const make = Effect.gen(function* () {
         );
       }
       if (answered.failure === REVOKED) return yield* revokedResponse;
-      if (next === undefined || !InferenceRouting.isPreDispatchFailure(answered.failure)) {
+      const isTransientTransport =
+        InferenceRouting.isPreDispatchFailure(answered.failure) ||
+        InferenceRouting.isTransientTransportFailure(answered.failure);
+      if (isTransientTransport) {
+        yield* recordBreakerFailure(target.serverId, "transport");
+      }
+      const canFailoverSameRequest =
+        InferenceRouting.isPreDispatchFailure(answered.failure) ||
+        InferenceRouting.isConnectTimeoutFailure(answered.failure);
+      if (next === undefined || !canFailoverSameRequest) {
         yield* finish("failed");
         return errorResponse(502, "upstream_error", describeUpstreamError(answered.failure));
       }
       yield* Scope.close(attempt, Exit.void);
+    }
+
+    if (bufferedErrorResponse !== undefined) {
+      yield* finish("failed");
+      return HttpServerResponse.text(bufferedErrorResponse.body, {
+        status: bufferedErrorResponse.status,
+        headers: responseHeaders(
+          bufferedErrorResponse.headers,
+          routingReceipt,
+          extraResponseHeaders,
+        ),
+        ...(bufferedErrorResponse.headers["content-type"] === undefined
+          ? {}
+          : { contentType: bufferedErrorResponse.headers["content-type"] }),
+      });
     }
     if (upstream === undefined) {
       yield* finish("failed");
@@ -1454,10 +3393,80 @@ const make = Effect.gen(function* () {
       return errorResponse(502, "upstream_error", "The model server answered with a redirect.");
     }
     const succeeded = upstream.status < 400;
-    if (watching && succeeded) {
+
+    // Non-streaming `/v1/responses` -> `/v1/chat/completions` bridge response translation.
+    if (translatedResponsesToChat && !prepared.streaming && succeeded) {
+      const readDeadlineMs = watchdogEnabled ? IDLE_TIMEOUT_MS : DEFAULT_RUN_MAX_DURATION_MS;
+      const rawChatTextOpt = yield* upstream.text.pipe(
+        untilRevoked,
+        Effect.timeoutOption(Duration.millis(readDeadlineMs)),
+        Effect.result,
+      );
+      if (rawChatTextOpt._tag === "Failure") {
+        if (rawChatTextOpt.failure === REVOKED) return yield* revokedResponse;
+        yield* finish("failed");
+        return errorResponse(
+          502,
+          "upstream_error",
+          "Failed to read upstream chat completion body.",
+        );
+      }
+      if (Option.isNone(rawChatTextOpt.success)) {
+        yield* recordStop("idle");
+        yield* finish("failed", "idle");
+        return errorResponse(504, "t3_watchdog_idle", STOP_MESSAGES.idle);
+      }
+      const rawChatText = rawChatTextOpt.success.value;
+      meter.push(new TextEncoder().encode(rawChatText));
+      const translatedResponse = translateChatCompletionsRawResponseToResponses(
+        rawChatText,
+        prepared.model,
+      );
+      if (translatedResponse === null) {
+        yield* finish("failed");
+        return errorResponse(
+          502,
+          "upstream_error",
+          "The model server returned malformed JSON for a bridged chat completion.",
+        );
+      }
+      if (translatedResponse.status === "failed" && isRecord(translatedResponse.error)) {
+        const err = translatedResponse.error;
+        const code = typeof err.code === "string" && err.code !== "" ? err.code : "upstream_error";
+        const message =
+          typeof err.message === "string" && err.message !== ""
+            ? err.message
+            : "The model server returned an error in a bridged chat completion.";
+        yield* finish("failed");
+        return errorResponse(502, code, message);
+      }
+      let finalPayload: unknown = translatedResponse;
+      if (prepared.namespaces !== undefined) {
+        const restorer = makeResponseRestorer(prepared.namespaces, false);
+        const encoded = encodeJsonUint8Array(translatedResponse);
+        const pushed = restorer.push(encoded);
+        const flushed = restorer.flush();
+        const combined = new Uint8Array(pushed.byteLength + flushed.byteLength);
+        combined.set(pushed, 0);
+        combined.set(flushed, pushed.byteLength);
+        try {
+          finalPayload = decodeJsonUnknown(new TextDecoder().decode(combined));
+        } catch {
+          finalPayload = translatedResponse;
+        }
+      }
+      yield* finish("completed");
+      return HttpServerResponse.jsonUnsafe(finalPayload, {
+        status: upstream.status,
+        headers: responseHeaders(upstream.headers, routingReceipt, extraResponseHeaders),
+      });
+    }
+
+    const enforceBodyDeadline = watchdogEnabled && succeeded;
+    if (enforceBodyDeadline) {
       const startedAt = (yield* Ref.get(milestones)).dispatchedAt ?? receivedAt;
       yield* Ref.set(lastProgressAt, startedAt);
-      // The fiber lives in the request lease, so every terminal path stops it.
+      // The fiber lives in the request lease, so every terminal path stops it (streaming & non-streaming).
       yield* Effect.gen(function* () {
         while (true) {
           yield* Effect.sleep("5 seconds");
@@ -1472,11 +3481,12 @@ const make = Effect.gen(function* () {
         }
       }).pipe(Effect.forkIn(lifetime));
     }
+    const bridgeResponseId = `resp_${requestId.replace(/-/g, "").slice(0, 16)}`;
     const body = upstream.stream.pipe(
       // Untraced per chunk: the request span already covers the stream.
       Stream.tap((chunk) => {
         const first = meter.push(chunk);
-        const moved = progressed;
+        const moved = progressed || (!prepared.streaming && chunk.byteLength > 0);
         progressed = false;
         const reason = pendingStop;
         return Effect.gen(function* () {
@@ -1491,16 +3501,43 @@ const make = Effect.gen(function* () {
         });
       }),
       (stream) =>
-        watching ? stream.pipe(Stream.interruptWhen(Deferred.await(stopSignal))) : stream,
-      // A stopped reply ends with the protocol's error, so the harness never takes it as done.
+        enforceBodyDeadline
+          ? stream.pipe(Stream.interruptWhen(Deferred.await(stopSignal)))
+          : stream,
+      (stream) => {
+        if (!translatedResponsesToChat || !prepared.streaming || !succeeded) return stream;
+        const translator = makeChatCompletionsToResponsesStreamTranslator(
+          bridgeResponseId,
+          prepared.model,
+        );
+        return stream.pipe(
+          Stream.map(translator.push),
+          Stream.concat(
+            Stream.unwrap(
+              Ref.get(stoppedFor).pipe(
+                Effect.map((stopped) =>
+                  stopped === undefined ? Stream.sync(translator.flush) : Stream.empty,
+                ),
+              ),
+            ),
+          ),
+          Stream.filter((chunk) => chunk.length > 0),
+        );
+      },
+      // A stopped streamed reply ends with the protocol's error event; a stopped non-streaming
+      // mid-body response explicitly fails the stream so callers never receive a truncated 200 OK.
       Stream.concat(
         Stream.unwrap(
           Ref.modify(stoppedFor, (current) => [current, current ?? "finished"] as const).pipe(
-            Effect.map((reason) =>
-              reason === undefined || reason === "finished"
-                ? Stream.empty
-                : Stream.make(stopNotice(protocol!, reason)),
-            ),
+            Effect.map((reason) => {
+              if (reason === undefined || reason === "finished") {
+                return Stream.empty;
+              }
+              if (!prepared.streaming) {
+                return Stream.fail(new Error(STOP_MESSAGES[reason]));
+              }
+              return Stream.make(stopNotice(protocol!, reason));
+            }),
           ),
         ),
       ),
@@ -1538,10 +3575,12 @@ const make = Effect.gen(function* () {
     );
     return HttpServerResponse.stream(body, {
       status: upstream.status,
-      headers: responseHeaders(upstream.headers, routingReceipt),
-      ...(upstream.headers["content-type"] === undefined
-        ? {}
-        : { contentType: upstream.headers["content-type"] }),
+      headers: responseHeaders(upstream.headers, routingReceipt, extraResponseHeaders),
+      ...(translatedResponsesToChat && prepared.streaming && succeeded
+        ? { contentType: "text/event-stream" }
+        : upstream.headers["content-type"] === undefined
+          ? {}
+          : { contentType: upstream.headers["content-type"] }),
     });
   });
 

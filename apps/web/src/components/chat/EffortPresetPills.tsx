@@ -1,4 +1,4 @@
-import type { ProviderOptionDescriptor } from "@t3tools/contracts";
+import type { ProviderOptionDescriptor } from "@alstead/contracts";
 import { memo, useCallback, useRef, type KeyboardEvent } from "react";
 
 import { cn } from "~/lib/utils";

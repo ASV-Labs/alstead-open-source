@@ -1,4 +1,4 @@
-import type { DesktopUpdateChannel, DesktopUpdateReleaseNote } from "@t3tools/contracts";
+import type { DesktopUpdateChannel, DesktopUpdateReleaseNote } from "@alstead/contracts";
 
 import { resolveDefaultDesktopUpdateChannel } from "./updateChannels.ts";
 
@@ -56,17 +56,27 @@ function decodeHtmlEntities(input: string): string {
   );
 }
 
+function stripTagsToFixedPoint(input: string): string {
+  let result = input;
+  let previous: string;
+  do {
+    previous = result;
+    result = result.replace(/<[^<>]*>/g, "");
+  } while (result !== previous);
+  return result;
+}
+
 function stripMarkup(input: string): string {
-  return decodeHtmlEntities(
+  const withoutMarkup = stripTagsToFixedPoint(
     input
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<li\b[^>]*>/gi, "\n- ")
       .replace(/<h([1-6])\b[^>]*>/gi, (_, level: string) => `\n${"#".repeat(Number(level))} `)
-      .replace(/<\/(?:p|div|li|h[1-6]|ul|ol|blockquote)>/gi, "\n")
-      .replace(/<[^>]*>/g, "")
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/\*\*([^*]+)\*\*/g, "$1"),
-  );
+      .replace(/<\/(?:p|div|li|h[1-6]|ul|ol|blockquote)>/gi, "\n"),
+  )
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1");
+  return stripTagsToFixedPoint(decodeHtmlEntities(withoutMarkup));
 }
 
 function truncateReleaseNoteItem(item: string): string {
@@ -105,7 +115,7 @@ function extractReleaseNoteItems(note: string | null | undefined): ExtractedRele
   for (const rawLine of stripMarkup(note).split("\n")) {
     const item = rawLine
       .trim()
-      .replace(/^[-*]\s+/, "")
+      .replace(/^[-*](?:\s+|$)/, "")
       .replace(/^\d+[.)]\s+/, "")
       .replace(/\s+/g, " ");
     const normalized = normalizeReleaseNoteLine(item);

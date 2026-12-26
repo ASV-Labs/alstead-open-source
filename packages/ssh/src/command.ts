@@ -1,5 +1,5 @@
-import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import type { DesktopSshEnvironmentTarget } from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Crypto from "effect/Crypto";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -11,7 +11,11 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { buildSshChildEnvironment, type SshAuthOptions } from "./auth.ts";
+import {
+  buildSshChildEnvironment,
+  makeScopedSshAskpassDirectory,
+  type SshAuthOptions,
+} from "./auth.ts";
 import { SshCommandError, SshInvalidTargetError } from "./errors.ts";
 
 const DEFAULT_SSH_COMMAND_TIMEOUT_MS = 60_000;
@@ -64,7 +68,8 @@ export function parseSshResolveOutput(alias: string, stdout: string): DesktopSsh
     alias,
     hostname,
     username,
-    port: Number.isInteger(parsedPort) ? parsedPort : null,
+    port:
+      Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : null,
   };
 }
 
@@ -83,15 +88,60 @@ export const remoteStateKey = Effect.fn("ssh/command.remoteStateKey")(function* 
   return Hex.encode(digest).slice(0, 16);
 });
 
-const SAFE_SSH_TARGET_FIELD = /^(?!-)[^\s\x00-\x1f]+$/;
+const SAFE_SSH_HOST_PART = "(?:(?!-)[A-Za-z0-9._:-]+|\\[[0-9A-Fa-f:.]+\\])";
+const SAFE_SSH_USER_PART = "(?!-)[A-Za-z0-9._-]+";
+const SAFE_SSH_TARGET_FIELD = new RegExp(
+  `^(?:${SAFE_SSH_HOST_PART}|${SAFE_SSH_USER_PART}@${SAFE_SSH_HOST_PART})$`,
+);
+const SAFE_SSH_HOST_ONLY_FIELD = new RegExp(`^${SAFE_SSH_HOST_PART}$`);
+const SAFE_SSH_USERNAME = new RegExp(`^${SAFE_SSH_USER_PART}$`);
+// oxlint-disable-next-line no-control-regex -- intentionally rejecting C0/DEL control chars in SSH identity file paths.
+const UNSAFE_SSH_PATH_CHARS = /[\x00-\x1f\x7f]/;
 
 function validateSshTargetField(fieldName: string, value: string): string {
-  if (!SAFE_SSH_TARGET_FIELD.test(value)) {
+  const pattern = fieldName === "username" ? SAFE_SSH_USERNAME : SAFE_SSH_TARGET_FIELD;
+  if (!pattern.test(value)) {
     throw new Error(
-      `SSH target ${fieldName} must not be empty, start with '-', or contain whitespace or control characters.`,
+      `SSH target ${fieldName} must not be empty, start with '-', or contain invalid, whitespace, or control characters.`,
     );
   }
   return value;
+}
+
+function validatePreHostArgs(preHostArgs: ReadonlyArray<string> | undefined): readonly string[] {
+  if (!preHostArgs || preHostArgs.length === 0) {
+    return [];
+  }
+  for (let index = 0; index < preHostArgs.length; index += 1) {
+    const arg = preHostArgs[index]!;
+    if (arg === "-G") {
+      continue;
+    }
+    if (arg === "-i") {
+      const identityFile = preHostArgs[index + 1];
+      if (
+        identityFile === undefined ||
+        identityFile.length === 0 ||
+        identityFile.startsWith("-") ||
+        UNSAFE_SSH_PATH_CHARS.test(identityFile)
+      ) {
+        throw new Error(
+          "SSH preHostArgs '-i' requires a non-empty identity file path without leading '-' or control characters.",
+        );
+      }
+      index += 1;
+      continue;
+    }
+    throw new Error(`Unsupported SSH preHostArg: ${arg}`);
+  }
+  return preHostArgs;
+}
+
+function validateSshPort(port: number): number {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("SSH target port must be an integer between 1 and 65535.");
+  }
+  return port;
 }
 
 function buildSshHostSpec(target: DesktopSshEnvironmentTarget): string {
@@ -107,9 +157,18 @@ function buildSshHostSpec(target: DesktopSshEnvironmentTarget): string {
   if (destination.length === 0) {
     throw new Error("SSH target is missing its alias/hostname.");
   }
-  validateSshTargetField("destination", destination);
   if (target.username !== null) {
     validateSshTargetField("username", target.username);
+    if (!SAFE_SSH_HOST_ONLY_FIELD.test(destination)) {
+      throw new Error(
+        "SSH target destination must not contain '@' or invalid characters when username is set.",
+      );
+    }
+  } else {
+    validateSshTargetField("destination", destination);
+  }
+  if (target.port !== null) {
+    validateSshPort(target.port);
   }
   return target.username ? `${target.username}@${destination}` : destination;
 }
@@ -123,11 +182,12 @@ export function buildSshCommand(
   },
 ): string[] {
   const hostSpec = buildSshHostSpec(target);
+  const preHostArgs = validatePreHostArgs(input?.preHostArgs);
   return [
     ...baseSshArgs(target, {
       batchMode: input?.batchMode ?? "yes",
     }),
-    ...(input?.preHostArgs ?? []),
+    ...preHostArgs,
     "--",
     hostSpec,
     ...(input?.remoteCommandArgs ?? []),
@@ -154,7 +214,7 @@ export function baseSshArgs(
     `BatchMode=${input?.batchMode ?? "no"}`,
     "-o",
     "ConnectTimeout=10",
-    ...(target.port !== null ? ["-p", String(target.port)] : []),
+    ...(target.port !== null ? ["-p", String(validateSshPort(target.port))] : []),
   ];
 }
 
@@ -226,9 +286,24 @@ const runSshCommandInScope = Effect.fn("ssh/command.runSshCommand.inScope")(func
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 > {
   const hostSpec = yield* buildSshHostSpecEffect(target);
-  const environment = yield* buildSshChildEnvironment({
-    ...(input.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
-    ...(input.authSecret === undefined ? {} : { authSecret: input.authSecret }),
+  const preHostArgs = yield* Effect.try({
+    try: () => validatePreHostArgs(input.preHostArgs),
+    catch: (cause) =>
+      new SshInvalidTargetError({
+        message: cause instanceof Error ? cause.message : "SSH preHostArgs are invalid.",
+      }),
+  });
+  const environment = yield* Effect.gen(function* () {
+    const askpassDirectory = input.interactiveAuth
+      ? yield* makeScopedSshAskpassDirectory().pipe(
+          Effect.provideService(Scope.Scope, commandScope),
+        )
+      : undefined;
+    return yield* buildSshChildEnvironment({
+      ...(input.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
+      ...(input.authSecret === undefined ? {} : { authSecret: input.authSecret }),
+      ...(askpassDirectory === undefined ? {} : { askpassDirectory }),
+    });
   }).pipe(
     Effect.mapError(
       (cause) =>
@@ -245,7 +320,7 @@ const runSshCommandInScope = Effect.fn("ssh/command.runSshCommand.inScope")(func
     ...baseSshArgs(target, {
       batchMode: input.batchMode ?? (input.interactiveAuth ? "no" : "yes"),
     }),
-    ...(input.preHostArgs ?? []),
+    ...preHostArgs,
     "--",
     hostSpec,
     ...(input.remoteCommandArgs ?? []),

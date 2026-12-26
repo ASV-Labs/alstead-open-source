@@ -12,22 +12,26 @@ import {
   LocalComputeTelemetrySnapshot,
   TASK_ROUTING_WS_METHODS,
   WsWorkshopRpcGroup,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
 import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
 import * as InferenceRequests from "../persistence/InferenceRequests.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ComputerHardware from "../resourceTelemetry/ComputerHardware.ts";
 import * as Settings from "../serverSettings.ts";
+import * as InferenceAdmission from "./InferenceAdmission.ts";
 import * as InferenceServerRegistry from "./InferenceServerRegistry.ts";
+import { discoverLoopbackOllamaServer } from "./loopbackOllama.ts";
 import { clearRecentDecodeSpeeds, recordRecentDecodeSpeed } from "./inferenceUsage.ts";
 import * as LocalComputeTelemetry from "./LocalComputeTelemetry.ts";
 import * as TaskModelRouter from "./TaskModelRouter.ts";
@@ -320,7 +324,7 @@ describe("LocalComputeTelemetry service", () => {
           expect(snap.memory.pressure).toBe("normal");
           expect(snap.loadedModels).toHaveLength(1);
           expect(snap.loadedModels[0]?.modelId).toBe("qwen3-coder:30b");
-          expect(snap.tokensPerSecond).toBe(64);
+          expect(snap.tokensPerSecond).toBe(63.8);
 
           // Route a coding task via JEV
           const routed = yield* telemetry.routeTask({
@@ -1620,6 +1624,743 @@ describe("LocalComputeTelemetry benchmark & JEV lane auto-tuner", () => {
         // Explicit 1-click model switch without a lane switches mode to manual so Auto-JEV does not override it
         expect(switched.activeModel.modelId).toBe("qwen3-coder:30b");
         expect(switched.policy.mode).toBe("manual");
+      }),
+  );
+
+  it.effect(
+    "detects dual-daemon residency (Ollama /api/ps + LM Studio /api/v0/models), caches memory probes with single-flight TTL, and negative-caches unreachable loopback discovery",
+    () =>
+      Effect.gen(function* () {
+        const ollamaId = InferenceServerId.make("ollama-dual");
+        const lmStudioId = InferenceServerId.make("lmstudio-dual");
+        const listenStub = (
+          handler: (req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) => void,
+        ) =>
+          Effect.promise(
+            () =>
+              new Promise<{ readonly port: number; readonly close: () => Promise<void> }>(
+                (resolve) => {
+                  const srv = NodeHttp.createServer(handler);
+                  srv.listen(0, "127.0.0.1", () => {
+                    const addr = srv.address();
+                    if (addr === null || typeof addr === "string") throw new Error("no port");
+                    resolve({
+                      port: addr.port,
+                      close: () =>
+                        new Promise<void>((done) => {
+                          srv.closeAllConnections();
+                          srv.close(() => done());
+                        }),
+                    });
+                  });
+                },
+              ),
+          );
+
+        const ollamaStub = yield* listenStub((req, res) => {
+          if (req.url === "/api/ps") {
+            res.setHeader("content-type", "application/json");
+            res.end(
+              JSON.stringify({
+                models: [
+                  { name: "qwen3-coder:30b", size: 18_500_000_000, size_vram: 18_500_000_000 },
+                ],
+              }),
+            );
+            return;
+          }
+          res.statusCode = 404;
+          res.end();
+        });
+        const lmStudioStub = yield* listenStub((req, res) => {
+          if (req.url === "/api/v0/models") {
+            res.setHeader("content-type", "application/json");
+            res.end(
+              JSON.stringify({
+                data: [
+                  { id: "gemma-4-26b", state: "loaded", size_bytes: 15_000_000_000 },
+                  { id: "llama-3.2-3b", state: "not-loaded" },
+                ],
+              }),
+            );
+            return;
+          }
+          res.statusCode = 404;
+          res.end();
+        });
+
+        let vmStatCalls = 0;
+        let virtualNow = 10_000;
+
+        try {
+          const snapshots: ReadonlyArray<InferenceServerSnapshot> = [
+            {
+              id: ollamaId,
+              displayName: "Local Ollama",
+              baseUrl: `http://127.0.0.1:${ollamaStub.port}/v1`,
+              enabled: true,
+              status: "ready",
+              checkedAt: "2026-12-11T15:00:00.000Z",
+              engine: "Ollama",
+              onThisComputer: true,
+              models: [{ id: "qwen3-coder:30b", sizeBytes: 18_500_000_000 }],
+            },
+            {
+              id: lmStudioId,
+              displayName: "LM Studio",
+              baseUrl: `http://127.0.0.1:${lmStudioStub.port}/v1`,
+              enabled: true,
+              status: "ready",
+              checkedAt: "2026-12-11T15:00:00.000Z",
+              engine: "LM Studio",
+              onThisComputer: true,
+              models: [{ id: "gemma-4-26b", sizeBytes: 15_000_000_000 }],
+            },
+          ];
+
+          const layer = Layer.effect(
+            LocalComputeTelemetry.LocalComputeTelemetry,
+            LocalComputeTelemetry.makeWith({
+              totalMemory: () => 128 * GIB,
+              freeMemory: () => 80 * GIB,
+              arch: () => "arm64",
+              nowIso: () => "2026-12-11T15:15:40.000Z",
+              nowMs: () => virtualNow,
+              snapshotCacheTtlMs: 2_000,
+              defaultLoopbackOllamaUrl: null,
+            }),
+          ).pipe(
+            Layer.provide([
+              FetchHttpClient.layer,
+              TaskModelRouter.layer,
+              Settings.layerTest({
+                inferenceServers: {
+                  [ollamaId]: {
+                    baseUrl: `http://127.0.0.1:${ollamaStub.port}/v1`,
+                    apiKey: "",
+                    enabled: true,
+                  },
+                  [lmStudioId]: {
+                    baseUrl: `http://127.0.0.1:${lmStudioStub.port}/v1`,
+                    apiKey: "",
+                    enabled: true,
+                  },
+                },
+              }),
+              Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+                current: Effect.succeed(snapshots),
+                unloadModel: (serverId, modelId) =>
+                  Effect.succeed({ unloaded: true, serverId, modelId, message: "ok" }),
+              }),
+              Layer.succeed(InferenceRequests.InferenceRequestLog, {
+                record: () => Effect.void,
+                summarize: () =>
+                  Effect.succeed({
+                    window: "24h",
+                    generatedAt: "2026-12-11T15:15:40.000Z",
+                    rows: [],
+                  }),
+                latestForThread: () => Effect.succeed(null),
+              }),
+              Layer.succeed(ComputerHardware.ComputerHardware, {
+                read: Effect.succeed({
+                  totalMemoryBytes: 128 * GIB,
+                  unifiedMemory: true,
+                  chip: "Apple M3 Max",
+                  gpus: [],
+                }),
+              }),
+              Layer.succeed(HostProcess.Platform, "darwin"),
+              Layer.succeed(ProcessRunner.ProcessRunner, {
+                run: (input) => {
+                  if (input.command === "/usr/bin/vm_stat") vmStatCalls += 1;
+                  return Effect.succeed({
+                    code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                    signal: null,
+                    timedOut: false,
+                    stdout:
+                      input.command === "/usr/bin/vm_stat"
+                        ? SAMPLE_VM_STAT
+                        : "free percentage: 68%",
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  });
+                },
+              }),
+            ]),
+          );
+
+          yield* Effect.gen(function* () {
+            const telemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
+            // 5 concurrent polls coalesce into ONE vm_stat subprocess invocation
+            const results = yield* Effect.all(
+              Array.from({ length: 5 }, () => telemetry.getSnapshot()),
+              { concurrency: "unbounded" },
+            );
+            expect(vmStatCalls).toBe(1);
+            const snap = results[0]!;
+            // Dual-daemon residency: BOTH Ollama and LM Studio loaded models are visible (not-loaded excluded)
+            expect(snap.loadedModels).toHaveLength(2);
+            expect(snap.loadedModels.map((m) => `${m.engine}:${m.modelId}`).toSorted()).toEqual([
+              "LM Studio:gemma-4-26b",
+              "Ollama:qwen3-coder:30b",
+            ]);
+
+            // Repeated poll within TTL reuses cached memory without spawning vm_stat again
+            virtualNow += 1_500;
+            yield* telemetry.getSnapshot();
+            expect(vmStatCalls).toBe(1);
+
+            // Poll after TTL expires refreshes vm_stat cleanly
+            virtualNow += 1_000;
+            yield* telemetry.getSnapshot();
+            expect(vmStatCalls).toBe(2);
+          }).pipe(Effect.provide(layer));
+        } finally {
+          yield* Effect.promise(() => Promise.all([ollamaStub.close(), lmStudioStub.close()]));
+        }
+
+        // Verify negative-cache backoff on unreachable loopback discovery
+        let discoveryAttempts = 0;
+        let negativeNow = 50_000;
+        const negLayer = Layer.effect(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          LocalComputeTelemetry.makeWith({
+            totalMemory: () => 64 * GIB,
+            freeMemory: () => 32 * GIB,
+            arch: () => "arm64",
+            nowIso: () => "2026-12-11T15:15:40.000Z",
+            nowMs: () => negativeNow,
+            snapshotCacheTtlMs: 500,
+            loopbackNegativeCacheTtlMs: 15_000,
+            defaultLoopbackOllamaUrl: "http://127.0.0.1:11434",
+            fetchImpl: (async () => {
+              discoveryAttempts += 1;
+              throw new Error("ECONNREFUSED");
+            }) as typeof fetch,
+          }),
+        ).pipe(
+          Layer.provide([
+            FetchHttpClient.layer,
+            TaskModelRouter.layer,
+            Settings.layerTest({ inferenceServers: {} }),
+            Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+              current: Effect.succeed([]),
+              unloadModel: (serverId, modelId) =>
+                Effect.succeed({ unloaded: false, serverId, modelId, message: "none" }),
+            }),
+            Layer.succeed(InferenceRequests.InferenceRequestLog, {
+              record: () => Effect.void,
+              summarize: () =>
+                Effect.succeed({
+                  window: "24h",
+                  generatedAt: "2026-12-11T15:15:40.000Z",
+                  rows: [],
+                }),
+              latestForThread: () => Effect.succeed(null),
+            }),
+            Layer.succeed(ComputerHardware.ComputerHardware, {
+              read: Effect.succeed({
+                totalMemoryBytes: 64 * GIB,
+                unifiedMemory: true,
+                gpus: [],
+              }),
+            }),
+            Layer.succeed(HostProcess.Platform, "linux"),
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: () =>
+                Effect.succeed({
+                  code: 1 as ProcessRunner.ProcessRunOutput["code"],
+                  signal: null,
+                  timedOut: false,
+                  stdout: "",
+                  stderr: "",
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                }),
+            }),
+          ]),
+        );
+
+        yield* Effect.gen(function* () {
+          const telemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
+          yield* telemetry.getSnapshot();
+          expect(discoveryAttempts).toBe(1);
+          // Even after snapshotCacheTtlMs expires, negative cache prevents hammering closed port
+          negativeNow += 5_000;
+          yield* telemetry.getSnapshot();
+          expect(discoveryAttempts).toBe(1);
+          // After loopbackNegativeCacheTtlMs expires, probes once again
+          negativeNow += 11_000;
+          yield* telemetry.getSnapshot();
+          expect(discoveryAttempts).toBe(2);
+        }).pipe(Effect.provide(negLayer));
+      }),
+  );
+
+  it.effect(
+    "wakes waiting getSnapshot follower fibers cleanly without deadlock when the leader fiber is interrupted",
+    () =>
+      Effect.gen(function* () {
+        const leaderStarted = yield* Deferred.make<void>();
+        const blockLeader = yield* Deferred.make<void>();
+        let vmStatRuns = 0;
+
+        const layer = Layer.effect(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          LocalComputeTelemetry.makeWith({
+            totalMemory: () => 64 * GIB,
+            freeMemory: () => 32 * GIB,
+            arch: () => "arm64",
+            nowIso: () => "2026-12-11T15:15:40.000Z",
+            defaultLoopbackOllamaUrl: null,
+          }),
+        ).pipe(
+          Layer.provide([
+            FetchHttpClient.layer,
+            TaskModelRouter.layer,
+            Settings.layerTest({ inferenceServers: {} }),
+            Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+              current: Effect.succeed([]),
+            }),
+            Layer.succeed(InferenceRequests.InferenceRequestLog, {
+              record: () => Effect.void,
+              summarize: () =>
+                Effect.succeed({
+                  window: "24h",
+                  generatedAt: "2026-12-11T15:15:40.000Z",
+                  rows: [],
+                }),
+              latestForThread: () => Effect.succeed(null),
+            }),
+            Layer.succeed(ComputerHardware.ComputerHardware, {
+              read: Effect.succeed({
+                totalMemoryBytes: 64 * GIB,
+                unifiedMemory: true,
+                chip: "Apple M3 Max",
+                gpus: [],
+              }),
+            }),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: (input) =>
+                Effect.gen(function* () {
+                  if (input.command === "/usr/bin/vm_stat") {
+                    vmStatRuns += 1;
+                    if (vmStatRuns === 1) {
+                      yield* Deferred.succeed(leaderStarted, undefined);
+                      yield* Deferred.await(blockLeader);
+                    }
+                  }
+                  return {
+                    code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                    signal: null,
+                    timedOut: false,
+                    stdout: input.command === "/usr/bin/vm_stat" ? SAMPLE_VM_STAT : "",
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  };
+                }),
+            }),
+          ]),
+        );
+
+        yield* Effect.gen(function* () {
+          const telemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
+          const leader = yield* telemetry.getSnapshot().pipe(Effect.forkChild);
+          yield* Deferred.await(leaderStarted);
+          const follower = yield* telemetry.getSnapshot().pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+
+          // Interrupt leader -> follower MUST wake, take over, and succeed without hanging!
+          yield* Fiber.interrupt(leader);
+          const snap = yield* Fiber.join(follower);
+          expect(snap.memory.totalGb).toBe(64);
+          expect(vmStatRuns).toBe(2);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "benchmarkLocalModels acquires background admission, uses native/(N-1) tok/s, and skips unload for pre-resident or interactive-busy models",
+    () =>
+      Effect.gen(function* () {
+        const admittedTickets: Array<InferenceAdmission.AdmissionTicket> = [];
+        const unloaded: Array<string> = [];
+        let interactiveCount = 0;
+
+        const snapshots: ReadonlyArray<InferenceServerSnapshot> = [
+          {
+            id: ollamaId,
+            displayName: "Local Ollama",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            enabled: true,
+            status: "ready",
+            checkedAt: "2026-12-12T02:00:00.000Z",
+            engine: "Ollama",
+            models: [
+              { id: "hot-model:8b", sizeBytes: 5 * GIB },
+              { id: "cold-model:8b", sizeBytes: 5 * GIB },
+            ],
+          },
+        ];
+
+        // Report hot-model:8b as ALREADY resident on /api/ps
+        const mockHttpClient = HttpClient.make((request) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                JSON.stringify({
+                  models: [{ name: "hot-model:8b", size: 5 * GIB, size_vram: 5 * GIB }],
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              ),
+            ),
+          ),
+        );
+
+        let clockMs = 1_000;
+        const mockFetch: typeof fetch = async (_url, init) => {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+          const encoder = new TextEncoder();
+          if (parsed.model === "hot-model:8b") {
+            // Returns native Ollama eval_count/eval_duration (50 tok/s)
+            const body = new ReadableStream<Uint8Array>({
+              start(controller) {
+                clockMs += 100;
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      choices: [{ delta: { content: "hi" } }],
+                      eval_count: 50,
+                      eval_duration: 1_000_000_000,
+                    })}\n\ndata: [DONE]\n\n`,
+                  ),
+                );
+                controller.close();
+              },
+            });
+            return new Response(body, {
+              status: 200,
+              headers: { "content-type": "text/event-stream" },
+            });
+          }
+          // For cold-model:8b, simulate interactive traffic arriving mid-benchmark so unload is skipped too
+          interactiveCount = 1;
+          let step = 0;
+          const body = new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                step += 1;
+                if (step === 1) {
+                  clockMs += 50;
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({ choices: [{ delta: { content: "a" } }] })}\n\n`,
+                    ),
+                  );
+                  return;
+                }
+                if (step === 2) {
+                  clockMs += 1_000;
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        choices: [{ delta: { content: "b" } }],
+                        usage: { completion_tokens: 11 },
+                      })}\n\ndata: [DONE]\n\n`,
+                    ),
+                  );
+                  controller.close();
+                }
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          return new Response(body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          });
+        };
+
+        const layer = Layer.effect(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          LocalComputeTelemetry.makeWith({
+            nowIso: () => "2026-12-12T02:15:00.000Z",
+            nowMs: () => clockMs,
+            fetchImpl: mockFetch,
+            defaultLoopbackOllamaUrl: null,
+          }),
+        ).pipe(
+          Layer.provide([
+            Layer.succeed(HttpClient.HttpClient, mockHttpClient),
+            TaskModelRouter.layer,
+            Settings.layerTest({
+              inferenceServers: {
+                [ollamaId]: { baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", enabled: true },
+              },
+            }),
+            Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+              current: Effect.succeed(snapshots),
+              unloadModel: (serverId, modelId) =>
+                Effect.sync(() => {
+                  unloaded.push(modelId);
+                  return { unloaded: true, serverId, modelId, message: "unloaded" };
+                }),
+            }),
+            Layer.succeed(InferenceAdmission.InferenceAdmission, {
+              admit: (ticket) =>
+                Effect.sync(() => {
+                  admittedTickets.push(ticket);
+                }),
+              getQueueStats: () =>
+                Effect.succeed({
+                  activeCount: 1,
+                  waitingCount: interactiveCount,
+                  interactiveCount,
+                }),
+            }),
+            Layer.succeed(InferenceRequests.InferenceRequestLog, {
+              record: () => Effect.void,
+              summarize: () =>
+                Effect.succeed({
+                  window: "24h",
+                  generatedAt: "2026-12-12T02:15:00.000Z",
+                  rows: [],
+                }),
+              latestForThread: () => Effect.succeed(null),
+            }),
+            Layer.succeed(ComputerHardware.ComputerHardware, {
+              read: Effect.succeed({
+                totalMemoryBytes: 64 * GIB,
+                unifiedMemory: true,
+                gpus: [],
+              }),
+            }),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: () =>
+                Effect.succeed({
+                  code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                  signal: null,
+                  timedOut: false,
+                  stdout: "",
+                  stderr: "",
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                }),
+            }),
+          ]),
+        );
+
+        const result = yield* Effect.flatMap(LocalComputeTelemetry.LocalComputeTelemetry, (t) =>
+          t.benchmarkLocalModels({}),
+        ).pipe(Effect.provide(layer));
+
+        // Acquired background admission slots for both candidates
+        expect(admittedTickets).toEqual([
+          { serverId: ollamaId, purpose: "background" },
+          { serverId: ollamaId, purpose: "background" },
+        ]);
+        // Neither pre-resident hot-model nor interactive-busy cold-model was evicted!
+        expect(unloaded).toEqual([]);
+        const hotEntry = result.entries.find((e) => e.modelId === "hot-model:8b")!;
+        expect(hotEntry.tokensPerSecond).toBe(50);
+        expect(hotEntry.unloadedAfterRun).toBe(false);
+        // (11 - 1) tokens / 1.0s = 10 tok/s using (N - 1) decode formula!
+        const coldEntry = result.entries.find((e) => e.modelId === "cold-model:8b")!;
+        expect(coldEntry.tokensPerSecond).toBe(10);
+        expect(coldEntry.unloadedAfterRun).toBe(false);
+      }),
+  );
+
+  it("populates apiProtocols accurately in discoverLoopbackOllamaServer instead of fail-open undefined", async () => {
+    const chatOnlyFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/tags")) {
+        return new Response(JSON.stringify({ models: [{ name: "qwen3:8b", size: 5 * GIB }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/chat/completions")) {
+        return new Response(JSON.stringify({ error: { message: "model is required" } }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("404 page not found", { status: 404 });
+    };
+    const chatOnly = await discoverLoopbackOllamaServer({ fetchImpl: chatOnlyFetch });
+    expect(chatOnly?.apiProtocols).toEqual(["chat-completions"]);
+
+    const dualProtocolFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/tags")) {
+        return new Response(JSON.stringify({ models: [{ name: "qwen3:8b", size: 5 * GIB }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/chat/completions")) {
+        return new Response("{}", { status: 400 });
+      }
+      if (url.endsWith("/v1/responses")) {
+        return new Response(
+          JSON.stringify({
+            error: { type: "invalid_request_error", message: "model is required" },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+    const dual = await discoverLoopbackOllamaServer({ fetchImpl: dualProtocolFetch });
+    expect(dual?.apiProtocols).toEqual(["chat-completions", "responses"]);
+  });
+
+  it.effect(
+    "benchmarkLocalModels records TTFT and output tokens when thinking models stream delta.reasoning with empty content",
+    () =>
+      Effect.gen(function* () {
+        const snapshots: ReadonlyArray<InferenceServerSnapshot> = [
+          {
+            id: ollamaId,
+            displayName: "Local Ollama",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            enabled: true,
+            status: "ready",
+            checkedAt: "2026-12-25T21:20:00.000Z",
+            engine: "Ollama",
+            models: [{ id: "qwen3-vl:8b", sizeBytes: 6 * GIB }],
+          },
+        ];
+
+        let clockMs = 1_000;
+        const mockFetch: typeof fetch = async () => {
+          const encoder = new TextEncoder();
+          let step = 0;
+          const body = new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                step += 1;
+                if (step === 1) {
+                  clockMs += 180;
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        choices: [{ delta: { content: "", reasoning: "<think>step" } }],
+                      })}\n\n`,
+                    ),
+                  );
+                  return;
+                }
+                if (step === 2) {
+                  clockMs += 220;
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        choices: [{ delta: { content: "", reasoning: " done" } }],
+                        timings: { predicted_n: 48, predicted_per_second: 95.2 },
+                      })}\n\ndata: [DONE]\n\n`,
+                    ),
+                  );
+                  controller.close();
+                }
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          return new Response(body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          });
+        };
+
+        const layer = Layer.effect(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          LocalComputeTelemetry.makeWith({
+            nowIso: () => "2026-12-25T21:20:01.000Z",
+            nowMs: () => clockMs,
+            fetchImpl: mockFetch,
+          }),
+        ).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make((request) =>
+                  Effect.succeed(
+                    HttpClientResponse.fromWeb(
+                      request,
+                      new Response(JSON.stringify({ models: [] }), {
+                        status: 200,
+                        headers: { "content-type": "application/json" },
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+              Layer.succeed(InferenceServerRegistry.InferenceServerRegistry, {
+                current: Effect.succeed(snapshots),
+                refresh: () => Effect.succeed(snapshots),
+                unloadModel: () =>
+                  Effect.succeed({
+                    unloaded: true,
+                    serverId: ollamaId,
+                    modelId: "qwen3-vl:8b",
+                    message: "unloaded",
+                  }),
+              } as unknown as InferenceServerRegistry.InferenceServerRegistry["Service"]),
+              Layer.succeed(Settings.ServerSettingsService, {
+                getSettings: Effect.succeed({ inferenceServers: {} }),
+              } as unknown as Settings.ServerSettingsService["Service"]),
+              Layer.succeed(InferenceRequests.InferenceRequestLog, {
+                summarize: () => Effect.succeed({ rows: [] }),
+              } as unknown as InferenceRequests.InferenceRequestLog["Service"]),
+              Layer.succeed(ComputerHardware.ComputerHardware, {
+                read: Effect.succeed({ totalMemoryBytes: 128 * GIB, unifiedMemory: true }),
+              } as unknown as ComputerHardware.ComputerHardware["Service"]),
+              TaskModelRouter.layer,
+              Layer.succeed(ProcessRunner.ProcessRunner, {
+                run: () =>
+                  Effect.succeed({
+                    code: 0,
+                    timedOut: false,
+                    stdout: "",
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  }),
+              } as unknown as ProcessRunner.ProcessRunner["Service"]),
+              Layer.succeed(HostProcess.Platform, "darwin"),
+            ),
+          ),
+        );
+
+        const result = yield* Effect.flatMap(LocalComputeTelemetry.LocalComputeTelemetry, (t) =>
+          t.benchmarkLocalModels({}),
+        ).pipe(Effect.provide(layer));
+
+        expect(result.entries).toHaveLength(1);
+        expect(result.entries[0]?.status).toBe("ok");
+        expect(result.entries[0]?.ttftMs).toBe(180);
+        expect(result.entries[0]?.tokensPerSecond).toBe(95.2);
+        expect(result.entries[0]?.outputTokens).toBe(48);
+        expect(result.entries[0]?.unloadedAfterRun).toBe(true);
       }),
   );
 });

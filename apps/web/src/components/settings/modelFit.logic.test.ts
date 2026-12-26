@@ -1,4 +1,4 @@
-import { servedModelFit } from "@t3tools/contracts";
+import { servedModelFit } from "@alstead/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { describeModelFit, formatDownloadSize, formatMemory } from "./modelFit.logic";

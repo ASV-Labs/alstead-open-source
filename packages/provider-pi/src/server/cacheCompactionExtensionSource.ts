@@ -1,4 +1,4 @@
-import { T3_GATEWAY_PROVIDER_ENV } from "./gatewayExtensionSource.ts";
+import { ALSTEAD_GATEWAY_PROVIDER_ENV } from "./gatewayExtensionSource.ts";
 
 /** Turns kept verbatim after a prefix-reusing compaction, within Pi's keepRecentTokens. */
 const PI_T3_COMPACTION_KEEP_TURNS = 2;
@@ -51,7 +51,7 @@ const COMPACTION_INSTRUCTION = ${JSON.stringify(PI_T3_COMPACTION_INSTRUCTION)};
 const PREFIX_MISMATCH = "t3-compaction-prefix-mismatch";
 
 function isManagedModel<M extends { provider: string; api: string }>(model: M | undefined): model is M {
-  const provider = process.env[${JSON.stringify(T3_GATEWAY_PROVIDER_ENV)}];
+  const provider = process.env[${JSON.stringify(ALSTEAD_GATEWAY_PROVIDER_ENV)}];
   return provider !== undefined && model?.provider === provider && model?.api === "openai-completions";
 }
 
@@ -141,7 +141,7 @@ function piConvertToLlm(): LlmMessages | undefined {
 }
 
 function registerT3CacheCompaction(pi: ExtensionAPI) {
-  if (process.env[${JSON.stringify(T3_GATEWAY_PROVIDER_ENV)}] === undefined) return;
+  if (process.env[${JSON.stringify(ALSTEAD_GATEWAY_PROVIDER_ENV)}] === undefined) return;
   let lastRequest: unknown;
 
   pi.on("before_provider_request", (event, ctx) => {

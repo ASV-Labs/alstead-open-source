@@ -1,15 +1,17 @@
-import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import type { EnvironmentConnectionPhase } from "@alstead/client-runtime/connection";
 import {
   AuthProvidersManageScope,
   type AuthSessionState,
-  type EnvironmentId,
+  EnvironmentId,
   type ProjectId,
   type ProjectSettingsOverrides,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   sessionGrantsScope,
   type ServerSettings,
   type SessionGrantInput,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 export interface ProviderEnvironmentOptionLike {
   readonly environmentId: EnvironmentId;
@@ -168,4 +170,25 @@ export function classifyProviderEnvironmentAccess(input: {
     return { kind: "read-only" };
   }
   return { kind: "editable" };
+}
+
+const decodeEnvironmentId = Schema.decodeUnknownOption(EnvironmentId);
+const decodeProviderInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
+
+export function validateSettingsProvidersSearch(raw: Record<string, unknown>): {
+  environmentId?: EnvironmentId;
+  instanceId?: ProviderInstanceId;
+} {
+  const environmentId =
+    typeof raw.environmentId === "string" && raw.environmentId.trim()
+      ? Option.getOrUndefined(decodeEnvironmentId(raw.environmentId))
+      : undefined;
+  const instanceId =
+    typeof raw.instanceId === "string" && raw.instanceId.trim()
+      ? Option.getOrUndefined(decodeProviderInstanceId(raw.instanceId))
+      : undefined;
+  return {
+    ...(environmentId !== undefined ? { environmentId } : {}),
+    ...(instanceId !== undefined ? { instanceId } : {}),
+  };
 }

@@ -4,16 +4,16 @@ import { formatThreadLink, parseThreadLinkHref, relabelThreadLinks } from "./thr
 
 describe("thread links", () => {
   it("takes the thread id verbatim, percent escapes included", () => {
-    expect(parseThreadLinkHref("t3-thread://v1/mcp:1234")).toBe("mcp:1234");
-    expect(parseThreadLinkHref("t3-thread://v1/thread:delegated-task:mcp%3A1")).toBe(
+    expect(parseThreadLinkHref("alstead-thread://v1/mcp:1234")).toBe("mcp:1234");
+    expect(parseThreadLinkHref("alstead-thread://v1/thread:delegated-task:mcp%3A1")).toBe(
       "thread:delegated-task:mcp%3A1",
     );
   });
 
   it("rejects other links and an empty id", () => {
     expect(parseThreadLinkHref("https://example.test")).toBeNull();
-    expect(parseThreadLinkHref("t3-thread://v1/")).toBeNull();
-    expect(parseThreadLinkHref("t3-thread://v1/ ")).toBeNull();
+    expect(parseThreadLinkHref("alstead-thread://v1/")).toBeNull();
+    expect(parseThreadLinkHref("alstead-thread://v1/ ")).toBeNull();
   });
 
   it("resolves a percent-encoded id when the id as written names no thread", () => {
@@ -23,11 +23,11 @@ describe("thread links", () => {
     ]);
     expect(
       relabelThreadLinks(
-        "[a](t3-thread://v1/thread%3Aproject%3A1) [b](t3-thread://v1/provider%3A1)",
+        "[a](alstead-thread://v1/thread%3Aproject%3A1) [b](alstead-thread://v1/provider%3A1)",
         (threadId) => titles.get(threadId),
       ),
     ).toBe(
-      "[Decoded](t3-thread://v1/thread:project:1) [Literal escape](t3-thread://v1/provider%3A1)",
+      "[Decoded](alstead-thread://v1/thread:project:1) [Literal escape](alstead-thread://v1/provider%3A1)",
     );
     // A thread with an empty title still exists, so its link is not redirected.
     const untitled = new Map([
@@ -35,41 +35,45 @@ describe("thread links", () => {
       ["a:1", "Other"],
     ]);
     expect(
-      relabelThreadLinks("[Kept](t3-thread://v1/a%3A1)", (threadId) => untitled.get(threadId)),
-    ).toBe("[Kept](t3-thread://v1/a%3A1)");
+      relabelThreadLinks("[Kept](alstead-thread://v1/a%3A1)", (threadId) => untitled.get(threadId)),
+    ).toBe("[Kept](alstead-thread://v1/a%3A1)");
   });
 
   it("leaves links inside code spans and fences as written", () => {
     const markdown = [
-      "Live [old](t3-thread://v1/t1), literal `[old](t3-thread://v1/t1)`.",
+      "Live [old](alstead-thread://v1/t1), literal `[old](alstead-thread://v1/t1)`.",
       "```md",
-      "[old](t3-thread://v1/t1)",
+      "[old](alstead-thread://v1/t1)",
       "```",
-      "After [old](t3-thread://v1/t1)",
+      "After [old](alstead-thread://v1/t1)",
     ].join("\n");
     expect(relabelThreadLinks(markdown, () => "New")).toBe(
       [
-        "Live [New](t3-thread://v1/t1), literal `[old](t3-thread://v1/t1)`.",
+        "Live [New](alstead-thread://v1/t1), literal `[old](alstead-thread://v1/t1)`.",
         "```md",
-        "[old](t3-thread://v1/t1)",
+        "[old](alstead-thread://v1/t1)",
         "```",
-        "After [New](t3-thread://v1/t1)",
+        "After [New](alstead-thread://v1/t1)",
       ].join("\n"),
     );
   });
 
   it("formats a label that would otherwise break the Markdown link", () => {
-    expect(formatThreadLink("t1", "Fix [ci] \\ build")).toBe("[Fix ci build](t3-thread://v1/t1)");
-    expect(formatThreadLink("t1", " ] ")).toBe("[t1](t3-thread://v1/t1)");
+    expect(formatThreadLink("t1", "Fix [ci] \\ build")).toBe(
+      "[Fix ci build](alstead-thread://v1/t1)",
+    );
+    expect(formatThreadLink("t1", " ] ")).toBe("[t1](alstead-thread://v1/t1)");
   });
 
   it("relabels links with the current title and leaves unknown threads alone", () => {
     const titles = new Map([["renamed", "Fix [the] build\nnow"]]);
     expect(
       relabelThreadLinks(
-        "See [Old name](t3-thread://v1/renamed) and [Gone](t3-thread://v1/deleted).",
+        "See [Old name](alstead-thread://v1/renamed) and [Gone](alstead-thread://v1/deleted).",
         (threadId) => titles.get(threadId),
       ),
-    ).toBe("See [Fix the build now](t3-thread://v1/renamed) and [Gone](t3-thread://v1/deleted).");
+    ).toBe(
+      "See [Fix the build now](alstead-thread://v1/renamed) and [Gone](alstead-thread://v1/deleted).",
+    );
   });
 });

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import { resolveModelAliases, UsageAggregator } from "./usageAggregation.ts";
-import { ProviderDriverKind } from "@t3tools/contracts";
-import { collectLocalUsageModels } from "@t3tools/shared/usageMerge";
+import { ProviderDriverKind } from "@alstead/contracts";
+import { collectLocalUsageModels } from "@alstead/shared/usageMerge";
 
 import { createOverrideRateTable, type RateTable } from "./usagePricing.ts";
-import type { UsageRecord } from "@t3tools/provider-core/server/usage";
+import type { UsageRecord } from "@alstead/provider-core/server/usage";
 
 const rates: RateTable = new Map([
   [

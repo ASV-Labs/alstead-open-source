@@ -4,6 +4,7 @@ import {
   DEFAULT_RUN_IDLE_TIMEOUT_MS,
   DEFAULT_RUN_MAX_DURATION_MS,
   createStalledRunWatchdog,
+  endsInDriftingLoop,
   endsInLoop,
   makeInferenceWatchdog,
   type StalledRunEvent,
@@ -29,6 +30,29 @@ describe("endsInLoop", () => {
     expect(endsInLoop(lines.join(""))).toBe(false);
     expect(endsInLoop("ok ".repeat(100))).toBe(false);
   });
+  it("catches drifting and numbered text repetition loops while allowing terse switch-case code", () => {
+    const numberedLoop = Array.from(
+      { length: 90 },
+      (_, idx) => `Step ${idx + 1}: Let me double-check the database migration file carefully.\n`,
+    ).join("");
+    expect(endsInDriftingLoop(numberedLoop)).toBe(true);
+    expect(endsInLoop(numberedLoop)).toBe(true);
+
+    const driftingSkeletonLoop = Array.from(
+      { length: 60 },
+      (_, idx) =>
+        `${idx % 2 === 0 ? `Attempt ${idx + 1}:` : `-`} I should inspect the configuration settings once more before continuing with item ${idx}.\n`,
+    ).join("");
+    expect(endsInDriftingLoop(driftingSkeletonLoop)).toBe(true);
+
+    // Terse code switch tables must NOT false-positive
+    const switchLines = Array.from(
+      { length: 400 },
+      (_, index) => `  case ${index}: return ${index};\n`,
+    ).join("");
+    expect(endsInDriftingLoop(switchLines)).toBe(false);
+    expect(endsInLoop(switchLines)).toBe(false);
+  });
 });
 
 describe("makeInferenceWatchdog", () => {
@@ -38,8 +62,26 @@ describe("makeInferenceWatchdog", () => {
     expect(stopped?.at).toBeGreaterThan(4096);
   });
 
-  it("ignores repeated tool arguments and stops reasoning that never answers", () => {
-    expect(feed(makeInferenceWatchdog(), "tool", "x = 1\n".repeat(4000))).toBeUndefined();
+  it("stops a drifting numbered loop in the answer stream", () => {
+    const drifting = Array.from(
+      { length: 140 },
+      (_, idx) => `${idx + 1}. Please verify the server configuration file again carefully.\n`,
+    ).join("");
+    const stopped = feed(makeInferenceWatchdog(), "answer", drifting);
+    expect(stopped?.reason).toBe("loop");
+  });
+
+  it("allows moderate repeated tool boilerplate, catches runaway tool-argument loops, and stops reasoning that never answers", () => {
+    // Moderate repetitive boilerplate (< 16 KiB) passes safely
+    expect(feed(makeInferenceWatchdog(), "tool", "x = 1\n".repeat(1500))).toBeUndefined();
+    // Runaway infinite tool-argument loop (> 16 KiB + 2 checks) IS caught
+    const runawayTool = feed(
+      makeInferenceWatchdog(),
+      "tool",
+      '{"path":"a.ts","line":"repeat"},'.repeat(1200),
+    );
+    expect(runawayTool?.reason).toBe("loop");
+
     const thinking = makeInferenceWatchdog({ reasoningLimitChars: 2048 });
     expect(
       feed(
@@ -63,6 +105,54 @@ describe("makeInferenceWatchdog", () => {
         Array.from({ length: 300 }, (_, index) => `Thought ${index} after answering. `).join(""),
       ),
     ).toBeUndefined();
+  });
+
+  it("does not false-positive on Markdown tables, SQL INSERT batches, or expect() test blocks while catching non-Latin drifting loops", () => {
+    // 1. Legitimate Markdown table with 80 numbered rows -> MUST NOT trip drifting loop
+    const mdTable = Array.from(
+      { length: 80 },
+      (_, i) => `| Row ${i + 1} | Feature status verified cleanly in build ${i + 100} | PASS |`,
+    ).join("\n");
+    expect(endsInDriftingLoop(mdTable)).toBe(false);
+
+    // 2. Legitimate SQL INSERT batch with 80 numbered rows -> MUST NOT trip drifting loop
+    const sqlInserts = Array.from(
+      { length: 80 },
+      (_, i) =>
+        `INSERT INTO audit_events (id, category, summary) VALUES (${i + 1}, 'sync', 'Completed batch record number ${i + 1}');`,
+    ).join("\n");
+    expect(endsInDriftingLoop(sqlInserts)).toBe(false);
+
+    // 3. Legitimate test assertion block with 80 numbered assertions -> MUST NOT trip drifting loop
+    const testAssertions = Array.from(
+      { length: 80 },
+      (_, i) =>
+        `expect(parseRecord(fixtures[${i}])).toEqual({ id: ${i}, status: "verified", ok: true });`,
+    ).join("\n");
+    expect(endsInDriftingLoop(testAssertions)).toBe(false);
+
+    // 4. CJK drifting numbered prose loop -> MUST be caught
+    const cjkLoop = Array.from(
+      { length: 120 },
+      (_, i) => `第${i + 1}步：让我再次仔细检查这个问题以确保所有配置完全正确无误。`,
+    ).join("\n");
+    expect(endsInDriftingLoop(cjkLoop)).toBe(true);
+
+    // 5. Cyrillic drifting numbered prose loop -> MUST be caught
+    const cyrillicLoop = Array.from(
+      { length: 80 },
+      (_, i) =>
+        `Шаг ${i + 1}: Давайте ещё раз внимательно проверим конфигурацию сервера перед запуском.`,
+    ).join("\n");
+    expect(endsInDriftingLoop(cyrillicLoop)).toBe(true);
+
+    // 6. Arabic drifting numbered prose loop -> MUST be caught
+    const arabicLoop = Array.from(
+      { length: 80 },
+      (_, i) =>
+        `الخطوة ${i + 1}: دعنا نتحقق مرة أخرى من إعدادات الخادم بعناية قبل التنفيذ النهائي.`,
+    ).join("\n");
+    expect(endsInDriftingLoop(arabicLoop)).toBe(true);
   });
 });
 

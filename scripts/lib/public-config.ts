@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-import { normalizeCliReleaseSigningPublicKeys } from "@t3tools/shared/cliRelease";
+import { normalizeCliReleaseSigningPublicKeys } from "@alstead/shared/cliRelease";
 
 export interface T3CodePublicConfig {
   readonly relayUrl: string | undefined;
@@ -32,33 +32,29 @@ export function loadRepoEnv({
     ...rootEnv,
     ...localEnv,
     ...baseEnv,
-    ...((baseEnv.T3CODE_ALSTEAD_AUTH_URL ??
-    localEnv.T3CODE_ALSTEAD_AUTH_URL ??
-    rootEnv.T3CODE_ALSTEAD_AUTH_URL)
+    ...((baseEnv.ALSTEAD_AUTH_URL ?? localEnv.ALSTEAD_AUTH_URL ?? rootEnv.ALSTEAD_AUTH_URL)
       ? {
           VITE_ALSTEAD_AUTH_URL:
-            baseEnv.T3CODE_ALSTEAD_AUTH_URL ??
-            localEnv.T3CODE_ALSTEAD_AUTH_URL ??
-            rootEnv.T3CODE_ALSTEAD_AUTH_URL,
+            baseEnv.ALSTEAD_AUTH_URL ?? localEnv.ALSTEAD_AUTH_URL ?? rootEnv.ALSTEAD_AUTH_URL,
         }
       : {}),
-    ...((baseEnv.T3CODE_ALSTEAD_WEB_CLIENT_ID ??
-    localEnv.T3CODE_ALSTEAD_WEB_CLIENT_ID ??
-    rootEnv.T3CODE_ALSTEAD_WEB_CLIENT_ID)
+    ...((baseEnv.ALSTEAD_WEB_CLIENT_ID ??
+    localEnv.ALSTEAD_WEB_CLIENT_ID ??
+    rootEnv.ALSTEAD_WEB_CLIENT_ID)
       ? {
           VITE_ALSTEAD_CLIENT_ID:
-            baseEnv.T3CODE_ALSTEAD_WEB_CLIENT_ID ??
-            localEnv.T3CODE_ALSTEAD_WEB_CLIENT_ID ??
-            rootEnv.T3CODE_ALSTEAD_WEB_CLIENT_ID,
+            baseEnv.ALSTEAD_WEB_CLIENT_ID ??
+            localEnv.ALSTEAD_WEB_CLIENT_ID ??
+            rootEnv.ALSTEAD_WEB_CLIENT_ID,
         }
       : {}),
     // Where "Use from your phone" sends people to get the phone app (one link that picks the
     // store). Shown as a QR code only when set; unset builds give text instructions.
-    ...(config.phoneAppUrl ? { VITE_T3CODE_PHONE_APP_URL: config.phoneAppUrl } : {}),
+    ...(config.phoneAppUrl ? { VITE_ALSTEAD_PHONE_APP_URL: config.phoneAppUrl } : {}),
     ...(config.relayUrl
       ? {
-          T3CODE_RELAY_URL: config.relayUrl,
-          VITE_T3CODE_RELAY_URL: config.relayUrl,
+          ALSTEAD_RELAY_URL: config.relayUrl,
+          VITE_ALSTEAD_RELAY_URL: config.relayUrl,
         }
       : {}),
   });
@@ -66,17 +62,17 @@ export function loadRepoEnv({
 
 export function resolvePublicConfig(...sources: readonly Environment[]): T3CodePublicConfig {
   return {
-    relayUrl: firstNonEmpty(sources, "T3CODE_RELAY_URL", "VITE_T3CODE_RELAY_URL"),
-    phoneAppUrl: firstNonEmpty(sources, "T3CODE_PHONE_APP_URL", "VITE_T3CODE_PHONE_APP_URL"),
+    relayUrl: firstNonEmpty(sources, "ALSTEAD_RELAY_URL", "VITE_ALSTEAD_RELAY_URL"),
+    phoneAppUrl: firstNonEmpty(sources, "ALSTEAD_PHONE_APP_URL", "VITE_ALSTEAD_PHONE_APP_URL"),
   };
 }
 
 /**
  * The Workshop runtime release source a build bakes in, with the release's
  * `SHA256SUMS` text and the public key its signature verifies with. Release
- * workflows set `T3CODE_RELEASE_BASE_URL` (the https folder holding
- * `v<version>/` archives), `T3CODE_RELEASE_SIGNING_PUBLIC_KEY` (base64 DER
- * Ed25519 public keys, comma separated) and `T3CODE_RELEASE_SHA256SUMS_FILE`
+ * workflows set `ALSTEAD_RELEASE_BASE_URL` (the https folder holding
+ * `v<version>/` archives), `ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY` (base64 DER
+ * Ed25519 public keys, comma separated) and `ALSTEAD_RELEASE_SHA256SUMS_FILE`
  * (the sums written from the archives that will be published); source and
  * staging builds set none, so nothing downloads a runtime. The server bakes the
  * URL and the key, and refuses a download whose `SHA256SUMS.sig` does not
@@ -87,7 +83,7 @@ export function resolveRuntimeReleaseBuildConfig(
   env: Environment,
   readFile: (path: string) => string = (path) => NodeFS.readFileSync(path, "utf8"),
 ): { readonly baseUrl: string; readonly sha256sums: string; readonly signingPublicKey: string } {
-  const rawUrl = env.T3CODE_RELEASE_BASE_URL?.trim() ?? "";
+  const rawUrl = env.ALSTEAD_RELEASE_BASE_URL?.trim() ?? "";
   if (rawUrl === "") return { baseUrl: "", sha256sums: "", signingPublicKey: "" };
   const url = URL.canParse(rawUrl) ? new URL(rawUrl) : undefined;
   if (
@@ -99,23 +95,25 @@ export function resolveRuntimeReleaseBuildConfig(
     url.hash !== ""
   ) {
     throw new Error(
-      `T3CODE_RELEASE_BASE_URL must be an https URL without credentials, query, or fragment, got "${rawUrl}".`,
+      `ALSTEAD_RELEASE_BASE_URL must be an https URL without credentials, query, or fragment, got "${rawUrl}".`,
     );
   }
   const baseUrl = url.href.replace(/\/+$/u, "");
   const signingPublicKey = normalizeCliReleaseSigningPublicKeys(
-    env.T3CODE_RELEASE_SIGNING_PUBLIC_KEY,
+    env.ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY,
   );
   if (signingPublicKey === null) {
     throw new Error(
-      "T3CODE_RELEASE_SIGNING_PUBLIC_KEY must be base64 DER Ed25519 public keys, comma separated.",
+      "ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY must be base64 DER Ed25519 public keys, comma separated.",
     );
   }
-  const sumsPath = env.T3CODE_RELEASE_SHA256SUMS_FILE?.trim() ?? "";
+  const sumsPath = env.ALSTEAD_RELEASE_SHA256SUMS_FILE?.trim() ?? "";
   if (sumsPath === "") return { baseUrl, sha256sums: "", signingPublicKey };
   const sha256sums = readFile(sumsPath);
-  if (!/^[0-9a-fA-F]{64}\s+\*?t3-\S+$/mu.test(sha256sums)) {
-    throw new Error(`T3CODE_RELEASE_SHA256SUMS_FILE (${sumsPath}) lists no t3 archive checksums.`);
+  if (!/^[0-9a-fA-F]{64}\s+\*?alstead-\S+$/mu.test(sha256sums)) {
+    throw new Error(
+      `ALSTEAD_RELEASE_SHA256SUMS_FILE (${sumsPath}) lists no alstead archive checksums.`,
+    );
   }
   return { baseUrl, sha256sums, signingPublicKey };
 }
@@ -125,15 +123,15 @@ export function resolveRuntimeReleaseBuildConfig(
  * dropped here so a stale `.env` line can never reach a build again.
  */
 const RETIRED_TRACE_EXPORT_NAMES = [
-  "T3CODE_MOBILE_OTLP_TRACES_URL",
-  "T3CODE_MOBILE_OTLP_TRACES_DATASET",
-  "T3CODE_MOBILE_OTLP_TRACES_TOKEN",
+  "ALSTEAD_MOBILE_OTLP_TRACES_URL",
+  "ALSTEAD_MOBILE_OTLP_TRACES_DATASET",
+  "ALSTEAD_MOBILE_OTLP_TRACES_TOKEN",
   "EXPO_PUBLIC_OTLP_TRACES_URL",
   "EXPO_PUBLIC_OTLP_TRACES_DATASET",
   "EXPO_PUBLIC_OTLP_TRACES_TOKEN",
-  "T3CODE_RELAY_CLIENT_OTLP_TRACES_URL",
-  "T3CODE_RELAY_CLIENT_OTLP_TRACES_DATASET",
-  "T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN",
+  "ALSTEAD_RELAY_CLIENT_OTLP_TRACES_URL",
+  "ALSTEAD_RELAY_CLIENT_OTLP_TRACES_DATASET",
+  "ALSTEAD_RELAY_CLIENT_OTLP_TRACES_TOKEN",
   "VITE_RELAY_OTLP_TRACES_URL",
   "VITE_RELAY_OTLP_TRACES_DATASET",
   "VITE_RELAY_OTLP_TRACES_TOKEN",

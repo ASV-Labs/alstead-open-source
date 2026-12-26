@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -14,7 +16,8 @@ import * as PlatformError from "effect/PlatformError";
 import { ChildProcessSpawner } from "effect/process";
 import { assert, it } from "@effect/vitest";
 
-import { CheckpointRef, GitCommandError, VcsProcessExitError } from "@t3tools/contracts";
+import { CheckpointRef, GitCommandError, VcsProcessExitError } from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as ServerConfig from "../config.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -321,7 +324,7 @@ it.effect.each([
             const initialStage =
               phase === "add" &&
               nestedRecovery &&
-              !input.args.some((arg) => arg.startsWith(":(exclude,literal)"));
+              !input.args.some((arg) => arg.startsWith(":(exclude,top,literal)"));
             if (!input.args.includes(phase) || initialStage || ++racedAttempts !== 1) {
               return liveRunner.run(input);
             }
@@ -356,7 +359,7 @@ it.effect.each([
         Effect.provideService(Clock.Clock, {
           ...clock,
           sleep: (duration) =>
-            Duration.toMillis(duration) === 75
+            Duration.toMillis(duration) > 0 && Duration.toMillis(duration) < 5_000
               ? Deferred.succeed(retryReached, undefined).pipe(
                   Effect.andThen(Deferred.await(allowRetry)),
                 )
@@ -423,7 +426,7 @@ it.effect.each(["discovery", "probe", "retry"] as const)(
               (blockedPhase === "probe" && input.cwd !== cwd && input.args.includes("rev-parse")) ||
               (blockedPhase === "retry" &&
                 staging &&
-                input.args.some((arg) => arg.startsWith(":(exclude,literal)")));
+                input.args.some((arg) => arg.startsWith(":(exclude,top,literal)")));
             if (block)
               return (
                 blockedPhase === "retry"
@@ -1052,6 +1055,7 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
         assert.isTrue(yield* fileSystem.exists(cwd));
         assert.isFalse(yield* fileSystem.exists(addedPath));
       }
+      yield* fileSystem.makeDirectory(path.join(root, ".git", "info"), { recursive: true });
       yield* fileSystem.writeFileString(
         path.join(root, ".git", "info", "exclude"),
         "ignored.txt\n",
@@ -1127,6 +1131,267 @@ it.effect("GitVcsDriver forwards execute env to the VCS process", () => {
     ),
   );
 });
+
+it.effect(
+  "captureCheckpoint ignores polluted inherited GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR/GIT_OBJECT_DIRECTORY",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-clean-env-" });
+      const foreign = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-foreign-" });
+      const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+      yield* runGit(foreign, ["init"]);
+      yield* fs.writeFileString(path.join(cwd, "local-edit.txt"), "safe-content\n");
+
+      const previous = {
+        GIT_DIR: process.env.GIT_DIR,
+        GIT_WORK_TREE: process.env.GIT_WORK_TREE,
+        GIT_COMMON_DIR: process.env.GIT_COMMON_DIR,
+        GIT_OBJECT_DIRECTORY: process.env.GIT_OBJECT_DIRECTORY,
+      };
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() => {
+          process.env.GIT_DIR = path.join(foreign, ".git");
+          process.env.GIT_WORK_TREE = foreign;
+          process.env.GIT_COMMON_DIR = path.join(foreign, ".git");
+          process.env.GIT_OBJECT_DIRECTORY = path.join(foreign, ".git", "objects");
+        }),
+        () => driver.checkpoints.captureCheckpoint({ cwd, checkpointRef }),
+        () =>
+          Effect.sync(() => {
+            for (const [key, value] of Object.entries(previous)) {
+              if (value === undefined) delete process.env[key];
+              else process.env[key] = value;
+            }
+          }),
+      );
+
+      assert.isTrue(yield* driver.checkpoints.hasCheckpointRef({ cwd, checkpointRef }));
+      assert.isFalse(yield* driver.checkpoints.hasCheckpointRef({ cwd: foreign, checkpointRef }));
+      const treeFiles = yield* driver.execute({
+        operation: "test.lsTree",
+        cwd,
+        args: ["ls-tree", "-r", "--name-only", checkpointRef],
+      });
+      assert.include(treeFiles.stdout, "local-edit.txt");
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect(
+  "captureCheckpoint guards against oversized untracked files and runaway unignored artifact directories",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-artifact-guard-" });
+      const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+
+      // Regular untracked file that MUST be captured.
+      yield* fs.writeFileString(path.join(cwd, "keep.txt"), "important code\n");
+
+      // Oversized (>50 MiB) sparse untracked file that MUST be excluded.
+      const bigPath = path.join(cwd, "huge-artifact.bin");
+      yield* fs.writeFileString(bigPath, "");
+      yield* fs.truncate(bigPath, GitVcsDriver.CHECKPOINT_MAX_UNTRACKED_FILE_BYTES + 1024);
+
+      // Runaway unignored node_modules directory (>250 files) that MUST be excluded.
+      const nmDir = path.join(cwd, "node_modules", "pkg");
+      yield* fs.makeDirectory(nmDir, { recursive: true });
+      for (let i = 0; i <= GitVcsDriver.CHECKPOINT_MAX_ARTIFACT_DIR_FILES + 5; i += 1) {
+        yield* fs.writeFileString(path.join(nmDir, `f-${i}.js`), "export {};\n");
+      }
+
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+      const treeFiles = yield* driver.execute({
+        operation: "test.lsTree",
+        cwd,
+        args: ["ls-tree", "-r", "--name-only", checkpointRef],
+      });
+      const names = treeFiles.stdout.trim().split("\n");
+      assert.include(names, "keep.txt");
+      assert.notInclude(names, "huge-artifact.bin");
+      assert.isFalse(names.some((name) => name.startsWith("node_modules/")));
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect(
+  "restoreCheckpoint captures a pre-restore safety snapshot and guards against divergent HEAD drift",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-drift-guard-" });
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+
+      yield* fs.writeFileString(path.join(cwd, "file.txt"), "checkpoint-state\n");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      yield* git(["checkout", "--", "file.txt"]);
+
+      // Create two divergent branches so HEAD diverges from other-branch's checkpoint parent.
+      yield* git(["checkout", "-b", "other-branch"]);
+      yield* fs.writeFileString(path.join(cwd, "branch-work.txt"), "branch-commit\n");
+      yield* git(["add", "branch-work.txt"]);
+      yield* git(["commit", "-m", "branch work"]);
+      const otherRef = CheckpointRef.make("refs/t3/checkpoints/other-branch/1");
+      yield* fs.writeFileString(path.join(cwd, "file.txt"), "other-branch-checkpoint\n");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: otherRef });
+      yield* git(["checkout", "--", "file.txt"]);
+
+      yield* git(["checkout", "HEAD~1"]);
+      yield* git(["checkout", "-b", "divergent-branch"]);
+      yield* fs.writeFileString(path.join(cwd, "divergent.txt"), "divergent-commit\n");
+      yield* git(["add", "divergent.txt"]);
+      yield* git(["commit", "-m", "divergent commit"]);
+      yield* fs.writeFileString(path.join(cwd, "file.txt"), "unsaved-work-on-divergent\n");
+
+      // Restoring otherRef while on divergent-branch must be refused by default.
+      const blocked = yield* driver.checkpoints
+        .restoreCheckpoint({ cwd, checkpointRef: otherRef })
+        .pipe(Effect.flip);
+      assert(blocked._tag === "VcsProcessExitError");
+      assert.include(blocked.detail, "diverged");
+      assert.strictEqual(
+        yield* fs.readFileString(path.join(cwd, "file.txt")),
+        "unsaved-work-on-divergent\n",
+      );
+
+      // Explicitly allowing HEAD drift succeeds AND preserves pre-restore edits in refs/alstead/pre-restore/*.
+      const restored = yield* driver.checkpoints.restoreCheckpoint({
+        cwd,
+        checkpointRef: otherRef,
+        allowHeadDrift: true,
+      });
+      assert.isTrue(restored);
+      assert.strictEqual(
+        yield* fs.readFileString(path.join(cwd, "file.txt")),
+        "other-branch-checkpoint\n",
+      );
+
+      const preRestoreRefs = yield* driver.execute({
+        operation: "test.listPreRestoreRefs",
+        cwd,
+        args: ["for-each-ref", "--format=%(refname)", "refs/alstead/pre-restore/"],
+      });
+      const refs = preRestoreRefs.stdout.trim().split("\n").filter(Boolean);
+      assert.isAtLeast(refs.length, 1);
+      const savedContent = yield* driver.execute({
+        operation: "test.showPreRestore",
+        cwd,
+        args: ["show", `${refs[0]}:file.txt`],
+      });
+      assert.strictEqual(savedContent.stdout, "unsaved-work-on-divergent\n");
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect(
+  "restoreCheckpoint rolls back to the pre-restore safety snapshot if clean fails midway",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const liveProcess = yield* VcsProcess.VcsProcess;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-rollback-" });
+      const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+
+      yield* fs.writeFileString(path.join(cwd, "file.txt"), "checkpoint-v1\n");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+      // Edit file.txt and add an untracked file representing pre-rewind user work.
+      yield* fs.writeFileString(path.join(cwd, "file.txt"), "precious-pre-rewind-edit\n");
+      yield* fs.writeFileString(path.join(cwd, "notes.txt"), "precious-untracked-notes\n");
+
+      let failNextClean = true;
+      const failingDriver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+        Effect.provideService(VcsProcess.VcsProcess, {
+          run: (input) => {
+            if (failNextClean && input.args.includes("clean")) {
+              failNextClean = false;
+              return Effect.succeed({
+                exitCode: ChildProcessSpawner.ExitCode(1),
+                stdout: "",
+                stderr: "fatal: simulated clean failure mid-restore",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              });
+            }
+            return liveProcess.run(input);
+          },
+        }),
+      );
+
+      const failure = yield* failingDriver.checkpoints
+        .restoreCheckpoint({ cwd, checkpointRef })
+        .pipe(Effect.flip);
+      assert(failure._tag === "VcsProcessExitError");
+      assert.include(failure.detail, "simulated clean failure");
+
+      // Rollback must have restored the user's pre-rewind edits and untracked file!
+      assert.strictEqual(
+        yield* fs.readFileString(path.join(cwd, "file.txt")),
+        "precious-pre-rewind-edit\n",
+      );
+      assert.strictEqual(
+        yield* fs.readFileString(path.join(cwd, "notes.txt")),
+        "precious-untracked-notes\n",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect(
+  "restoreCheckpoint preserves >50 MiB untracked files and nested runaway artifact dirs excluded from capture",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-preserve-large-" });
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+
+      yield* fs.writeFileString(path.join(cwd, "tracked.txt"), "v1\n");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+      // Create an oversized (>50 MiB) sparse untracked file, a normal untracked
+      // file, and a nested symlink loop inside an untracked directory.
+      const bigFilePath = path.join(cwd, "dataset.bin");
+      yield* fs.writeFileString(bigFilePath, "");
+      yield* Effect.tryPromise(() => NodeFS.promises.truncate(bigFilePath, 51 * 1024 * 1024));
+      const normalUntrackedPath = path.join(cwd, "ephemeral.txt");
+      yield* fs.writeFileString(normalUntrackedPath, "should be cleaned\n");
+      yield* fs.writeFileString(path.join(cwd, "tracked.txt"), "v2-modified\n");
+
+      const nestedDir = path.join(cwd, "packages", "app");
+      yield* fs.makeDirectory(nestedDir, { recursive: true });
+      yield* fs.writeFileString(path.join(nestedDir, "small.txt"), "ok\n");
+      if ((yield* HostProcess.Platform) !== "win32") {
+        yield* Effect.tryPromise(() =>
+          NodeFS.promises.symlink(nestedDir, path.join(nestedDir, "loop")),
+        ).pipe(Effect.ignore);
+      }
+
+      const restored = yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef });
+      assert.isTrue(restored);
+
+      // Tracked file reverted to v1, normal untracked file cleaned up...
+      assert.strictEqual(yield* fs.readFileString(path.join(cwd, "tracked.txt")), "v1\n");
+      assert.isFalse(yield* fs.exists(normalUntrackedPath));
+      // ...while the excluded >50 MiB untracked file MUST survive intact!
+      assert.isTrue(yield* fs.exists(bigFilePath));
+      const stat = yield* Effect.tryPromise(() => NodeFS.promises.lstat(bigFilePath));
+      assert.strictEqual(stat.size, 51 * 1024 * 1024);
+
+      // And captureCheckpoint also skips the >50 MiB file without error.
+      const ref2 = CheckpointRef.make("refs/t3/checkpoints/thread/turn/2");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: ref2 });
+      const listed = yield* git(["ls-tree", "-r", "--name-only", ref2]);
+      assert.notInclude(listed.stdout, "dataset.bin");
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
 
 it.effect("GitVcsDriver flushes checkpoint objects and refs to disk before publishing them", () => {
   const observedArgs: ReadonlyArray<string>[] = [];

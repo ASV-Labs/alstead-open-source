@@ -1,7 +1,7 @@
 export type FoldingPosture = "flat" | "book" | "tabletop";
 
 export interface ReservedRegion {
-  readonly kind: "division" | "occlusion";
+  readonly kind: "division" | "crease" | "occlusion";
   readonly x: number;
   readonly y: number;
   readonly width: number;
@@ -12,6 +12,8 @@ export interface NativeLayoutMetrics {
   readonly width: number;
   readonly height: number;
   readonly hasHinge?: boolean;
+  /** True only while a physical fold/hinge is actively present in this window (false on cover screen). */
+  readonly foldInWindow?: boolean;
   readonly posture?: FoldingPosture;
   readonly horizontalSizeClass: "compact" | "regular";
   readonly verticalBarEdge: "none" | "left" | "right";
@@ -39,7 +41,9 @@ export interface TabletopSplit {
  * and interactive controls (like the composer) sit cleanly below it.
  */
 export function deriveTabletopSplit(metrics: NativeLayoutMetrics | null): TabletopSplit | null {
-  if (!metrics || metrics.posture !== "tabletop") return null;
+  if (!metrics) return null;
+  if (metrics.posture === "flat" || metrics.posture === "book") return null;
+  if (metrics.posture !== "tabletop" && metrics.hasHinge !== true) return null;
   const horizontalDivision = metrics.reservedRegions.find(
     (region) => region.kind === "division" && region.width >= metrics.width / 2,
   );
@@ -62,6 +66,7 @@ export function deriveBottomControlInsets(metrics: NativeLayoutMetrics | null) {
   let right = metrics.width - metrics.safeArea.right;
   let bottom = metrics.height;
   for (const region of metrics.reservedRegions) {
+    if (region.kind === "crease") continue;
     const x = Math.max(left, region.x);
     const endX = Math.min(right, region.x + region.width);
     const y = Math.max(0, region.y);

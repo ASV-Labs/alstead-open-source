@@ -2,8 +2,8 @@
 import * as NodeHttp from "node:http";
 
 import { describe, expect, it } from "@effect/vitest";
-import { InferenceServerId } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import { InferenceServerId } from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -12,7 +12,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProcessRunner from "../processRunner.ts";
@@ -430,6 +430,173 @@ describe("InferenceDiscovery", () => {
       expect(result.servers).toHaveLength(1);
       expect(result.servers[0]?.engine).toBe("MLX");
     }),
+  );
+
+  it.effect(
+    "coalesces concurrent discover() calls via short-TTL single-flight cache and backs off unreachable ports",
+    () =>
+      Effect.gen(function* () {
+        let modelHits = 0;
+        const liveServer = yield* stubServer((method, path) => {
+          if (method === "GET" && path === "/v1/models") {
+            modelHits += 1;
+            return {
+              status: 200,
+              body: { data: [{ id: "qwen3:8b", owned_by: "mlx" }] },
+            };
+          }
+          if (method === "POST" && path === "/v1/chat/completions") {
+            return { status: 400 };
+          }
+          return { status: 404 };
+        });
+
+        const discovery = yield* InferenceDiscovery.makeWith({
+          wellKnownPorts: [liveServer.port],
+          cacheTtlMs: 3_000,
+          negativeCacheTtlMs: 10_000,
+        }).pipe(
+          Effect.provide([
+            FetchHttpClient.layer,
+            ServerSettings.layerTest({ inferenceServers: {} }),
+            Layer.mock(ProcessRunner.ProcessRunner)({}),
+            FileSystem.layerNoop({}),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+          ]),
+        );
+
+        // Concurrent calls coalesce into a single probe pass
+        const [first, second, third] = yield* Effect.all(
+          [discovery.discover(), discovery.discover(), discovery.discover()],
+          { concurrency: "unbounded" },
+        );
+        expect(first.servers).toHaveLength(1);
+        expect(second.servers).toHaveLength(1);
+        expect(third.servers).toHaveLength(1);
+        expect(modelHits).toBe(1);
+
+        // Call within TTL hits cache without re-probing
+        const cached = yield* discovery.discover();
+        expect(cached.servers).toHaveLength(1);
+        expect(modelHits).toBe(1);
+
+        // Advance TestClock past cacheTtlMs (3s) -> probes live server again
+        yield* TestClock.adjust("4 seconds");
+        const refreshed = yield* discovery.discover();
+        expect(refreshed.servers).toHaveLength(1);
+        expect(modelHits).toBe(2);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "wakes waiting follower fibers cleanly without deadlock when the single-flight leader fiber is interrupted",
+    () =>
+      Effect.gen(function* () {
+        const leaderStarted = yield* Deferred.make<void>();
+        const releaseFirstProbe = yield* Deferred.make<void>();
+        let probeAttempt = 0;
+
+        const mockClient = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            if (request.url.endsWith("/v1/models")) {
+              probeAttempt += 1;
+              if (probeAttempt === 1) {
+                yield* Deferred.succeed(leaderStarted, undefined);
+                // Block leader until interrupted
+                yield* Deferred.await(releaseFirstProbe);
+              }
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ data: [{ id: "qwen3:8b", owned_by: "library" }] }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response("not found", { status: 404 }));
+          }),
+        );
+
+        const discovery = yield* InferenceDiscovery.makeWith({
+          wellKnownPorts: [11434],
+          cacheTtlMs: 3_000,
+          negativeCacheTtlMs: 10_000,
+        }).pipe(
+          Effect.provide([
+            Layer.succeed(HttpClient.HttpClient, mockClient),
+            ServerSettings.layerTest({ inferenceServers: {} }),
+            Layer.mock(ProcessRunner.ProcessRunner)({}),
+            FileSystem.layerNoop({}),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+          ]),
+        );
+
+        const leaderFiber = yield* discovery.discover().pipe(Effect.forkChild);
+        yield* Deferred.await(leaderStarted);
+        const followerFiber = yield* discovery.discover().pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+
+        // Interrupt the leader mid-flight: follower MUST wake, take over, and succeed without hanging!
+        yield* Fiber.interrupt(leaderFiber);
+        const followerResult = yield* Fiber.join(followerFiber);
+        expect(followerResult.servers).toHaveLength(1);
+        expect(followerResult.servers[0]?.models[0]?.id).toBe("qwen3:8b");
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "negative-caches unreachable loopback ports and skips re-probing until negativeCacheTtlMs expires",
+    () =>
+      Effect.gen(function* () {
+        let unreachableAttempts = 0;
+        const mockClient = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            if (request.url.includes(":19999/")) {
+              unreachableAttempts += 1;
+              return yield* new HttpClientError.HttpClientError({
+                reason: new HttpClientError.TransportError({
+                  request,
+                  cause: Object.assign(new Error("connect ECONNREFUSED"), {
+                    code: "ECONNREFUSED",
+                  }),
+                }),
+              });
+            }
+            return HttpClientResponse.fromWeb(request, new Response("not found", { status: 404 }));
+          }),
+        );
+
+        const discovery = yield* InferenceDiscovery.makeWith({
+          wellKnownPorts: [19999],
+          cacheTtlMs: 0, // disable result cache so only negative-port cache is under test
+          negativeCacheTtlMs: 10_000,
+        }).pipe(
+          Effect.provide([
+            Layer.succeed(HttpClient.HttpClient, mockClient),
+            ServerSettings.layerTest({ inferenceServers: {} }),
+            Layer.mock(ProcessRunner.ProcessRunner)({}),
+            FileSystem.layerNoop({}),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+          ]),
+        );
+
+        // 1st discover probes unreachable port 19999 and negative-caches it
+        const first = yield* discovery.discover();
+        expect(first.servers).toEqual([]);
+        const attemptsAfterFirst = unreachableAttempts;
+        expect(attemptsAfterFirst).toBeGreaterThan(0);
+
+        // 2nd discover within 10s negativeCacheTtlMs skips probing port 19999 completely
+        const second = yield* discovery.discover();
+        expect(second.servers).toEqual([]);
+        expect(unreachableAttempts).toBe(attemptsAfterFirst);
+
+        // Advance TestClock past 10s -> port 19999 is probed again
+        yield* TestClock.adjust("11 seconds");
+        const third = yield* discovery.discover();
+        expect(third.servers).toEqual([]);
+        expect(unreachableAttempts).toBeGreaterThan(attemptsAfterFirst);
+      }).pipe(Effect.scoped),
   );
 });
 

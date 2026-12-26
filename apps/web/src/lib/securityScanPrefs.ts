@@ -1,9 +1,9 @@
-import { SECURITY_SCAN_WS_METHODS, type SecurityScanPolicy } from "@t3tools/contracts";
-import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
+import { SECURITY_SCAN_WS_METHODS, type SecurityScanPolicy } from "@alstead/contracts";
+import { createEnvironmentRpcCommand } from "@alstead/client-runtime/state/runtime";
 import {
   MAX_CUSTOM_SECURITY_KEYWORDS,
   normalizeCustomSecurityKeywords,
-} from "@t3tools/shared/securityScan";
+} from "@alstead/shared/securityScan";
 import { useSyncExternalStore } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime";

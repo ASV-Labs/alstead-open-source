@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@alstead/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { ComposerCommandMenu, composerSuggestionOptionId } from "./ComposerCommandMenu";

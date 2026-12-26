@@ -15,7 +15,7 @@ import {
 
 describe("MCP tool profiles", () => {
   it("full lists every tool, a later one included", () => {
-    for (const name of ["delegate_task", "device_open", "t3_future_tool"]) {
+    for (const name of ["delegate_task", "device_open", "alstead_future_tool"]) {
       assert.isTrue(isMcpToolInProfile(name, "full"), name);
     }
   });
@@ -27,11 +27,11 @@ describe("MCP tool profiles", () => {
       "request_secret",
       "schedule_task",
       "update_scheduled_task",
-      "t3_thread_launch",
-      "t3_thread_configuration",
-      "t3_pending_request_respond",
-      "t3_project_update",
-      "t3_worktree_status",
+      "alstead_thread_launch",
+      "alstead_thread_configuration",
+      "alstead_pending_request_respond",
+      "alstead_project_update",
+      "alstead_worktree_status",
     ]) {
       assert.isTrue(isMcpToolInProfile(name, "lean"), name);
     }
@@ -41,18 +41,18 @@ describe("MCP tool profiles", () => {
     for (const name of [
       "device_list",
       "preview_open",
-      "t3_preview_list",
+      "alstead_preview_list",
       "html_preview",
       "html_render",
       "link_pull_request",
       "write_pull_request_guides",
-      "t3_attachment_prepare_upload",
-      "t3_environment_preferences_update",
-      "t3_queue_list",
-      "t3_workflow_stop",
-      "t3_thread_fork",
-      "t3_thread_merge_back",
-      "t3_thread_transfers",
+      "alstead_attachment_prepare_upload",
+      "alstead_environment_preferences_update",
+      "alstead_queue_list",
+      "alstead_workflow_stop",
+      "alstead_thread_fork",
+      "alstead_thread_merge_back",
+      "alstead_thread_transfers",
     ]) {
       assert.isFalse(isMcpToolInProfile(name, "lean"), name);
       assert.isTrue(isMcpToolInProfile(name, "full"), name);
@@ -60,7 +60,7 @@ describe("MCP tool profiles", () => {
   });
 
   it("a tool added later stays out of lean until it is listed", () => {
-    assert.isFalse(isMcpToolInProfile("t3_future_tool", "lean"));
+    assert.isFalse(isMcpToolInProfile("alstead_future_tool", "lean"));
   });
 
   it("lists each lean tool once", () => {

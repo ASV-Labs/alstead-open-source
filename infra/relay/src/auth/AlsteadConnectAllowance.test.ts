@@ -6,7 +6,7 @@ import {
   CONNECT_ALLOWANCE_NONCE_PATTERN,
   CONNECT_ALLOWANCE_OWNER_ID_PATTERN,
   connectAllowanceSigningInput,
-} from "@t3tools/contracts/alsteadContract";
+} from "@alstead/contracts/alsteadContract";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

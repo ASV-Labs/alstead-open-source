@@ -1,5 +1,5 @@
-import type { EnvironmentId, InferenceServerConfig, InferenceServerId } from "@t3tools/contracts";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, InferenceServerConfig, InferenceServerId } from "@alstead/contracts";
+import { squashAtomCommandFailure } from "@alstead/client-runtime/state/runtime";
 import { SearchIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 

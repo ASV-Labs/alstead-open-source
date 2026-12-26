@@ -28,6 +28,7 @@ import {
   type TraceRecord,
   type TraceSinkFlushStats,
   OtlpHeadersFromString,
+  redactEndpointUrlCredentials,
   truncateTraceAttributes,
 } from "./observability.ts";
 
@@ -741,5 +742,29 @@ describe("OtlpHeadersFromString", () => {
     { name: "rejects a malformed percent-encoding", input: "authorization=%E0" },
   ])("$name", ({ input }) => {
     expect(() => decode(input)).toThrow();
+  });
+
+  it("does not echo raw malformed secret values in schema error messages", () => {
+    const secret = "sk-super-secret-bearer-token-9999";
+    let message = "";
+    try {
+      decode(secret);
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message.length).toBeGreaterThan(0);
+    expect(message).not.toContain(secret);
+  });
+
+  it("redacts query-param API keys and userinfo from endpoint URLs", () => {
+    expect(
+      redactEndpointUrlCredentials(
+        "https://user:supersecret@otlp.example.com/v1/traces?api_key=tok_12345#frag",
+      ),
+    ).toBe("https://otlp.example.com/v1/traces");
+    expect(redactEndpointUrlCredentials("http://127.0.0.1:4318/v1/traces")).toBe(
+      "http://127.0.0.1:4318/v1/traces",
+    );
+    expect(redactEndpointUrlCredentials("not a url")).toBe("[redacted-url]");
   });
 });

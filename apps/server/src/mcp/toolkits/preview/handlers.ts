@@ -18,7 +18,7 @@ import {
   type PreviewAutomationSnapshot,
   type PreviewAutomationStatus,
   type PreviewTabId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import {
   parseAttachmentUuid,
@@ -31,7 +31,13 @@ import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
-import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
+import {
+  PreviewEvaluateToolkit,
+  PreviewSnapshotToolkit,
+  PreviewStandardToolkit,
+  PreviewStatusToolkit,
+  PreviewToolkit,
+} from "./tools.ts";
 
 /**
  * Collapses the `show` alias onto `open` and defaults tab reuse.
@@ -59,7 +65,7 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
   tabId?: PreviewTabId,
 ): Effect.fn.Return<
   { result: A; toolIcon?: ToolActivityIcon },
-  import("@t3tools/contracts").PreviewAutomationError,
+  import("@alstead/contracts").PreviewAutomationError,
   McpInvocationContext.McpInvocationContext | PreviewAutomationBroker.PreviewAutomationBroker
 > {
   const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
@@ -263,7 +269,7 @@ const handlers = {
   ),
 } satisfies McpToolAccess.Handlers<typeof PreviewToolkit.tools>;
 
-const { preview_snapshot, ...standardHandlers } = handlers;
+const { preview_snapshot, preview_status, preview_evaluate, ...standardHandlers } = handlers;
 
 export const layerStandard = McpToolAccess.toLayer(PreviewStandardToolkit, standardHandlers, {
   threadCapability: "preview",
@@ -272,5 +278,17 @@ export const layerStandard = McpToolAccess.toLayer(PreviewStandardToolkit, stand
 export const layerSnapshot = McpToolAccess.toLayer(
   PreviewSnapshotToolkit,
   { preview_snapshot },
+  { threadCapability: "preview" },
+);
+
+export const layerStatus = McpToolAccess.toLayer(
+  PreviewStatusToolkit,
+  { preview_status },
+  { threadCapability: "preview" },
+);
+
+export const layerEvaluate = McpToolAccess.toLayer(
+  PreviewEvaluateToolkit,
+  { preview_evaluate },
   { threadCapability: "preview" },
 );

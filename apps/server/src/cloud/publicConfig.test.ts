@@ -20,8 +20,8 @@ it.effect("signs the CLI in with Alstead using the narrow Connect scope", () =>
       alsteadCliClientIdFallback: "",
     }).pipe(
       provideEnv({
-        T3CODE_ALSTEAD_AUTH_URL: "https://alstead.example.test/",
-        T3CODE_ALSTEAD_CLI_CLIENT_ID: "alstead-cli",
+        ALSTEAD_AUTH_URL: "https://alstead.example.test/",
+        ALSTEAD_CLI_CLIENT_ID: "alstead-cli",
       }),
     );
     assert.deepEqual(config, {
@@ -54,8 +54,8 @@ it.effect("prefers runtime Alstead settings over the ones the build was configur
       alsteadCliClientIdFallback: "embedded-cli",
     }).pipe(
       provideEnv({
-        T3CODE_ALSTEAD_AUTH_URL: "https://runtime.alstead.example.test",
-        T3CODE_ALSTEAD_CLI_CLIENT_ID: "runtime-cli",
+        ALSTEAD_AUTH_URL: "https://runtime.alstead.example.test",
+        ALSTEAD_CLI_CLIENT_ID: "runtime-cli",
       }),
     );
     assert.equal(
@@ -68,7 +68,7 @@ it.effect("prefers runtime Alstead settings over the ones the build was configur
 
 it.effect("has no CLI sign-in when neither the build nor the environment configures Alstead", () =>
   Effect.gen(function* () {
-    for (const env of [{}, { T3CODE_ALSTEAD_AUTH_URL: "https://alstead.example.test" }]) {
+    for (const env of [{}, { ALSTEAD_AUTH_URL: "https://alstead.example.test" }]) {
       const result = yield* makeCloudCliOAuthConfig({
         alsteadAuthUrlFallback: "",
         alsteadCliClientIdFallback: "",
@@ -85,8 +85,8 @@ it.effect("accepts an HTTP loopback Alstead origin for development", () =>
       alsteadCliClientIdFallback: "",
     }).pipe(
       provideEnv({
-        T3CODE_ALSTEAD_AUTH_URL: "http://localhost:5733",
-        T3CODE_ALSTEAD_CLI_CLIENT_ID: "alstead-cli",
+        ALSTEAD_AUTH_URL: "http://localhost:5733",
+        ALSTEAD_CLI_CLIENT_ID: "alstead-cli",
       }),
     );
     assert.equal(config.tokenEndpoint, "http://localhost:5733/api/connect/token");
@@ -105,7 +105,7 @@ it.effect("rejects malformed or insecure Alstead origins", () =>
         alsteadAuthUrlFallback: "",
         alsteadCliClientIdFallback: "",
       }).pipe(
-        provideEnv({ T3CODE_ALSTEAD_AUTH_URL: value, T3CODE_ALSTEAD_CLI_CLIENT_ID: "alstead-cli" }),
+        provideEnv({ ALSTEAD_AUTH_URL: value, ALSTEAD_CLI_CLIENT_ID: "alstead-cli" }),
         Effect.result,
       );
       assert.isTrue(Result.isFailure(result), value);
@@ -126,7 +126,7 @@ it.effect("uses the statically injected relay URL when no runtime override exist
 it.effect("prefers a runtime relay URL override over the statically injected value", () =>
   Effect.gen(function* () {
     const relayUrl = yield* makeRelayUrlConfig("https://embedded.example.test").pipe(
-      provideEnv({ T3CODE_RELAY_URL: "https://runtime.example.test///" }),
+      provideEnv({ ALSTEAD_RELAY_URL: "https://runtime.example.test///" }),
     );
 
     assert.equal(relayUrl, "https://runtime.example.test");
@@ -139,7 +139,7 @@ it.effect("requires a relay URL when the server bundle has no injected value", (
 
 it.effect("rejects an insecure runtime relay URL override", () =>
   makeRelayUrlConfig("https://embedded.example.test").pipe(
-    provideEnv({ T3CODE_RELAY_URL: "http://runtime.example.test" }),
+    provideEnv({ ALSTEAD_RELAY_URL: "http://runtime.example.test" }),
     Effect.flip,
   ),
 );

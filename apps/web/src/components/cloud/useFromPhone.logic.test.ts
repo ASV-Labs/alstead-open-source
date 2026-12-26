@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { EnvironmentCloudLinkStateResult } from "@t3tools/contracts";
+import { EnvironmentCloudLinkStateResult } from "@alstead/contracts";
 import * as Schema from "effect/Schema";
 
 import {

@@ -6,21 +6,21 @@ import {
   type ProjectId,
   type ProviderInstanceId,
   type ServerProvider,
-} from "@t3tools/contracts";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
-import { TextGenerationError } from "@t3tools/contracts";
+} from "@alstead/contracts";
+import type { ProviderTextGeneration } from "@alstead/provider-core/server/textGeneration";
+import { TextGenerationError } from "@alstead/contracts";
 import {
   canRunTextGeneration,
   hasLocalProviderInstance,
   isImplicitTextGenerationSelection,
   localTextGenerationModelSelection,
   withLowReasoningOption,
-} from "@t3tools/shared/serverSettings";
+} from "@alstead/shared/serverSettings";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { orderProviderSnapshots } from "../provider/providerStatusCache.ts";
-import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import type { ProviderInstance } from "@alstead/provider-core/server/driver";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
 
@@ -37,13 +37,13 @@ export type {
   ThreadTitleGenerationResult,
   TranscriptionPostProcessingInput,
   TranscriptionPostProcessingResult,
-} from "@t3tools/provider-core/server/textGeneration";
+} from "@alstead/provider-core/server/textGeneration";
 
 /**
  * TextGeneration - Service tag for commit and change request text generation.
  */
 export class TextGeneration extends Context.Service<TextGeneration, ProviderTextGeneration>()(
-  "t3/textGeneration/TextGeneration",
+  "@alstead/server/textGeneration/TextGeneration",
 ) {}
 
 type TextGenerationOp =
@@ -88,6 +88,7 @@ export const make = Effect.gen(function* () {
     operation: TextGenerationOp,
     requested: ModelSelection,
     projectId: ProjectId | null,
+    requireLocalOnly = false,
   ) =>
     Effect.gen(function* () {
       const settings = yield* serverSettings.getSettings.pipe(
@@ -100,6 +101,29 @@ export const make = Effect.gen(function* () {
             }),
         ),
       );
+      if (requireLocalOnly) {
+        const providers = orderProviderSnapshots(
+          yield* registry.listInstances.pipe(
+            Effect.flatMap((instances) =>
+              Effect.forEach(instances, (instance) => instance.snapshot.getSnapshot),
+            ),
+          ),
+        );
+        const canRun = (provider: ServerProvider) =>
+          canRunTextGeneration(settings, projectId, provider);
+        const local = localTextGenerationModelSelection(providers, canRun);
+        if (local === null) {
+          return yield* new TextGenerationError({
+            operation,
+            detail:
+              "Local-only execution policy blocks background text generation because no local provider is ready.",
+          });
+        }
+        return withLowReasoningOption(
+          local,
+          providers.find((provider) => provider.instanceId === local.instanceId),
+        );
+      }
       if (!hasLocalProviderInstance(settings)) return requested;
       const providers = orderProviderSnapshots(
         yield* registry.listInstances.pipe(
@@ -143,9 +167,15 @@ export const make = Effect.gen(function* () {
     input: {
       readonly modelSelection: ModelSelection;
       readonly projectId?: ProjectId | null | undefined;
+      readonly requireLocalOnly?: boolean | undefined;
     },
   ) =>
-    resolveSelection(operation, input.modelSelection, input.projectId ?? null).pipe(
+    resolveSelection(
+      operation,
+      input.modelSelection,
+      input.projectId ?? null,
+      input.requireLocalOnly === true,
+    ).pipe(
       Effect.flatMap((modelSelection) =>
         resolveInstance(registry, operation, modelSelection.instanceId).pipe(
           Effect.map((textGeneration) => ({ textGeneration, modelSelection })),

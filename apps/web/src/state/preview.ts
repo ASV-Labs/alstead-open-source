@@ -1,4 +1,4 @@
-import { createPreviewEnvironmentAtoms } from "@t3tools/client-runtime/state/preview";
+import { createPreviewEnvironmentAtoms } from "@alstead/client-runtime/state/preview";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 

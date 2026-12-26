@@ -1,7 +1,7 @@
 import {
   createInferenceAtoms,
   createThreadInferenceStopAtom,
-} from "@t3tools/client-runtime/state/inference";
+} from "@alstead/client-runtime/state/inference";
 
 import { serverEnvironment } from "./server";
 

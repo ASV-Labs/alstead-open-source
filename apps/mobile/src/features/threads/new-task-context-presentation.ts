@@ -1,5 +1,5 @@
-import { sanitizeNewRefName } from "@t3tools/shared/git";
-import { parseChangeRequestUrl } from "@t3tools/shared/changeRequestUrl";
+import { sanitizeNewRefName } from "@alstead/shared/git";
+import { parseChangeRequestUrl } from "@alstead/shared/changeRequestUrl";
 
 type WorkspaceMode = "local" | "worktree";
 

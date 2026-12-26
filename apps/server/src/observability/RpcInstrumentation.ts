@@ -1,12 +1,14 @@
 import {
   COWORK_WS_METHODS,
+  HALO_WS_METHODS,
   MORNING_BRIEF_WS_METHODS,
   ORCHESTRATION_V2_WS_METHODS,
+  PERSISTENT_WS_METHODS,
   SECURITY_SCAN_WS_METHODS,
   TASK_ROUTING_WS_METHODS,
   WS_METHODS,
   type WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
@@ -98,6 +100,16 @@ const RPC_AGGREGATES = {
   [MORNING_BRIEF_WS_METHODS.morningBriefGenerateNow]: "morningBrief",
   [MORNING_BRIEF_WS_METHODS.morningBriefUpdatePolicy]: "morningBrief",
   [MORNING_BRIEF_WS_METHODS.morningBriefDismiss]: "morningBrief",
+  [PERSISTENT_WS_METHODS.persistentListSessions]: "persistent",
+  [PERSISTENT_WS_METHODS.persistentGetSession]: "persistent",
+  [PERSISTENT_WS_METHODS.persistentReadArtifact]: "persistent",
+  [PERSISTENT_WS_METHODS.persistentCreateSession]: "persistent",
+  [PERSISTENT_WS_METHODS.persistentPauseSession]: "persistent",
+  [PERSISTENT_WS_METHODS.persistentResumeSession]: "persistent",
+  [PERSISTENT_WS_METHODS.persistentCancelSession]: "persistent",
+  [PERSISTENT_WS_METHODS.persistentSteerSession]: "persistent",
+  [PERSISTENT_WS_METHODS.persistentExtendDeadline]: "persistent",
+  [PERSISTENT_WS_METHODS.persistentGetCapabilities]: "persistent",
   [SECURITY_SCAN_WS_METHODS.securityScanRun]: "securityScan",
   [SECURITY_SCAN_WS_METHODS.securityScanUnstageAndIgnore]: "securityScan",
   [SECURITY_SCAN_WS_METHODS.securityScanAllowlistFinding]: "securityScan",
@@ -251,6 +263,24 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeServerLifecycle]: "server",
   [WS_METHODS.subscribeAuthAccess]: "auth",
   [WS_METHODS.subscribeBackgroundPolicy]: "server",
+  [HALO_WS_METHODS.haloGetState]: "halo",
+  [HALO_WS_METHODS.haloSetArmed]: "halo",
+  [HALO_WS_METHODS.haloKill]: "halo",
+  [HALO_WS_METHODS.haloUpdateSettings]: "halo",
+  [HALO_WS_METHODS.haloCheckPermissions]: "halo",
+  [HALO_WS_METHODS.haloRequestPermission]: "halo",
+  [HALO_WS_METHODS.haloRestartHelpers]: "halo",
+  [HALO_WS_METHODS.haloResolveApproval]: "halo",
+  [HALO_WS_METHODS.haloRevokeGrant]: "halo",
+  [HALO_WS_METHODS.haloClearAnnotations]: "halo",
+  [HALO_WS_METHODS.haloTestScreenshot]: "halo",
+  [HALO_WS_METHODS.haloTestLocate]: "halo",
+  [HALO_WS_METHODS.haloLiveContext]: "halo",
+  [HALO_WS_METHODS.haloRunLocalProcedure]: "halo",
+  [HALO_WS_METHODS.haloSaveWorkflow]: "halo",
+  [HALO_WS_METHODS.haloDeleteWorkflow]: "halo",
+  [HALO_WS_METHODS.haloSubscribeState]: "halo",
+  [HALO_WS_METHODS.haloSubscribeOverlay]: "halo",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";
@@ -270,7 +300,7 @@ const RPC_METHODS_WITH_TRACING_DISABLED: ReadonlySet<string> = new Set([
  * after `RpcScopeAuthorization`, so it wraps authorization and also records rejected calls.
  */
 export class RpcInstrumentation extends RpcMiddleware.Service<RpcInstrumentation>()(
-  "t3/server/RpcInstrumentation",
+  "@alstead/server/server/RpcInstrumentation",
 ) {}
 
 /**

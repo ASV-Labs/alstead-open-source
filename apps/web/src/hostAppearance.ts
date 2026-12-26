@@ -1,5 +1,5 @@
-import { EMBED_PARAM as CONTRACT_EMBED_PARAM } from "@t3tools/contracts/alsteadContract";
-import type { ThemeAppearance } from "@t3tools/shared/themePalettes";
+import { EMBED_PARAM as CONTRACT_EMBED_PARAM } from "@alstead/contracts/alsteadContract";
+import type { ThemeAppearance } from "@alstead/shared/themePalettes";
 
 /**
  * Host appearance: Alstead's Workshop section frames this client at `/?embed=alstead`, and the
@@ -18,7 +18,7 @@ import type { ThemeAppearance } from "@t3tools/shared/themePalettes";
 export type EmbedHost = "alstead";
 
 const [EMBED_PARAM, ALSTEAD_EMBED_VALUE] = CONTRACT_EMBED_PARAM;
-export const EMBED_HOST_STORAGE_KEY = "t3code:embed-host";
+export const EMBED_HOST_STORAGE_KEY = "alstead:embed-host";
 
 export interface EmbedHostResolution {
   readonly host: EmbedHost | null;

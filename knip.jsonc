@@ -29,6 +29,8 @@
         "eval-task-router.ts",
         "knip-schemas.ts",
         "mobile-native-client.ts",
+        "mobile-showcase-android-fold.ts",
+        "mobile-showcase-duo.ts",
         "setup-worktree.ts",
       ],
     },
@@ -37,6 +39,11 @@
       "entry": [
         "src/bin.ts!",
         "src/claude-history-worker.ts!",
+        "src/persistent/PersistentSigkillWorker.helper.ts!",
+        "scripts/benchmark-persistent-mode.ts",
+        "scripts/benchmark-phase1b-capabilities.ts",
+        "scripts/benchmark-phase1b-m3-matrix.ts",
+        "scripts/benchmark-phase1c-dev-and-m4.ts",
         "scripts/cli.ts",
         "scripts/evaluate-thread-titles.ts",
         "scripts/measure-pr-preview.ts",
@@ -51,7 +58,7 @@
       // CLI archive and desktop sidecar stage them from this manifest.
       "ignoreDependencies": [
         "@effect/platform-node-shared",
-        "@t3tools/web",
+        "@alstead/web",
         "@napi-rs/keyring",
         "transcribe-cpp",
       ],
@@ -76,6 +83,7 @@
         "src/preview-pick-preload.ts!",
         "src/preview-pip-preload.ts!",
         "src/mac-permission-preload.ts!",
+        "src/halo/halo-overlay-preload.ts!",
         "src/preview/Annotation.css!",
       ],
       // The injected runtime resolves Playwright by string; release tooling runs
@@ -114,8 +122,8 @@
         "@expo-google-fonts/dm-sans",
         "@expo-google-fonts/ibm-plex-mono",
         "@expo-google-fonts/ibm-plex-sans",
-        "@t3tools/mobile-review-diff-native",
-        "@t3tools/mobile-terminal-native",
+        "@alstead/mobile-review-diff-native",
+        "@alstead/mobile-terminal-native",
       ],
     },
     "apps/mobile/modules/t3-source-text": {

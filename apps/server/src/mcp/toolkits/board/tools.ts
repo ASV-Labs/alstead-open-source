@@ -1,4 +1,4 @@
-import { BoardReadResult, OrchestratorMcpFailure, TrimmedNonEmptyString } from "@t3tools/contracts";
+import { BoardReadResult, OrchestratorMcpFailure, TrimmedNonEmptyString } from "@alstead/contracts";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 
@@ -35,7 +35,7 @@ export const BoardFileCardTool = Tool.make("board_file_card", {
 
 export const BoardReadTool = Tool.make("board_read", {
   description:
-    "Read the Workshop board for this project: each agent (name, job, whether it is working and on what) and each card (title, done-when, status, owner, what it waits on, and the thread it ran in). Works from an agent's chat with the owner and from a thread running a board card. Read a card's thread with t3_thread_read to see what was done.",
+    "Read the Workshop board for this project: each agent (name, job, whether it is working and on what) and each card (title, done-when, status, owner, what it waits on, and the thread it ran in). Works from an agent's chat with the owner and from a thread running a board card. Read a card's thread with alstead_thread_read to see what was done.",
   parameters: Tool.EmptyParams,
   success: BoardReadResult,
   failure: OrchestratorMcpFailure,

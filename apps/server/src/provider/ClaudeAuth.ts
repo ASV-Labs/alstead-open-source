@@ -1,4 +1,4 @@
-import { ProviderSetupError, type ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderSetupError, type ProviderInstanceId } from "@alstead/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -7,8 +7,8 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import * as ProviderAuthFlow from "@alstead/provider-core/server/providerAuthFlow";
+import { resolveSpawnCommand } from "@alstead/shared/shell";
 
 /** Room to approve on a phone and switch back; the CLI waits for the code meanwhile. */
 const CLAUDE_AUTH_TIMEOUT_MS = 600_000;

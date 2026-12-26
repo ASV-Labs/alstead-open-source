@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -129,7 +129,7 @@ describe("ElectronWindow", () => {
         icon: {} as Electron.NativeImage,
         webPreferences: {
           preload: "/tmp/preload.js",
-          partition: "persist:t3code-preview-test",
+          partition: "persist:alstead-preview-test",
           sandbox: true,
           contextIsolation: true,
           nodeIntegration: false,
@@ -155,7 +155,7 @@ describe("ElectronWindow", () => {
         backgroundColor: "#101010",
         webPreferences: {
           preload: "/tmp/preload.js",
-          partition: "persist:t3code-preview-test",
+          partition: "persist:alstead-preview-test",
           backgroundThrottling: null,
           sandbox: true,
           contextIsolation: true,

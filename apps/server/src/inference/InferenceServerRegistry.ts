@@ -39,8 +39,8 @@ import {
   type ModelSelection,
   type ServerSettings,
   type UnloadLocalModelResult,
-} from "@t3tools/contracts";
-import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
+} from "@alstead/contracts";
+import { resolveServerBackgroundActivitySettings } from "@alstead/shared/backgroundActivitySettings";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -90,7 +90,7 @@ export class InferenceServerRegistry extends Context.Service<
       modelId: string,
     ) => Effect.Effect<UnloadLocalModelResult>;
   }
->()("t3/inference/InferenceServerRegistry") {}
+>()("@alstead/server/inference/InferenceServerRegistry") {}
 
 export const PREFLIGHT_HEALTH_TIMEOUT = Duration.seconds(10);
 
@@ -233,13 +233,37 @@ export function readOllamaShow(show: unknown): {
  * How many of a model's layers attend over a sliding window, for architectures whose GGUF names the
  * window (`attention.sliding_window`) but not which layers use it. Their cache stops at the window.
  * gpt-oss alternates banded-window and dense layers (https://arxiv.org/abs/2508.10925); Gemma 2
- * interleaves local and global layers 1:1 and Gemma 3 5:1, starting with a local layer
- * (https://arxiv.org/abs/2503.19786).
+ * interleaves local and global layers 1:1, Gemma 3 & Gemma 4 5:1, Qwen 3.5 / 3.6 / Qwen3Next 3:1
+ * hybrid linear/sliding to global attention, and Mistral v0.1 uses sliding window on all layers.
  */
 const SLIDING_LAYERS: Readonly<Record<string, (layers: number) => number>> = {
   "gpt-oss": (layers) => Math.ceil(layers / 2),
   gemma2: (layers) => Math.ceil(layers / 2),
   gemma3: (layers) => layers - Math.floor(layers / 6),
+  gemma4: (layers) => layers - Math.floor(layers / 6),
+  "qwen3.5": (layers) => layers - Math.floor(layers / 4),
+  qwen35: (layers) => layers - Math.floor(layers / 4),
+  "qwen3.6": (layers) => layers - Math.floor(layers / 4),
+  qwen36: (layers) => layers - Math.floor(layers / 4),
+  qwen3next: (layers) => layers - Math.floor(layers / 4),
+  qwen3_next: (layers) => layers - Math.floor(layers / 4),
+  mistral: (layers) => layers,
+  mistral3: (layers) => layers - Math.floor(layers / 4),
+  ministral: (layers) => layers - Math.floor(layers / 4),
+};
+
+/**
+ * Hybrid linear/full-attention architectures (Qwen 3.5 / 3.6 / Qwen3Next) allocate token-scaling
+ * KV cache only on every Nth layer (`full_attention_interval`, defaulting to 4); the remaining
+ * linear-attention (Gated DeltaNet) layers keep constant recurrent state independent of sequence length.
+ */
+const HYBRID_FULL_ATTENTION_DEFAULT_INTERVAL: Readonly<Record<string, number>> = {
+  "qwen3.5": 4,
+  qwen35: 4,
+  "qwen3.6": 4,
+  qwen36: 4,
+  qwen3next: 4,
+  qwen3_next: 4,
 };
 
 /**
@@ -281,28 +305,53 @@ function readKvLayout(
   ) {
     return undefined;
   }
+  const archKey = architecture.trim().toLowerCase();
+  const explicitFullInterval = positiveInt(field("full_attention_interval"));
   const window = field("attention.sliding_window");
   if (window === undefined || window === null || window === 0) {
+    const fullInterval = explicitFullInterval ?? HYBRID_FULL_ATTENTION_DEFAULT_INTERVAL[archKey];
+    if (fullInterval !== undefined && fullInterval > 1 && typeof kvHeads === "number") {
+      const fullLayers = Math.max(1, Math.floor(layers / fullInterval));
+      const perToken = kvCacheBytesPerToken({
+        layers: fullLayers,
+        kvHeads,
+        keyLength,
+        valueLength,
+      });
+      return perToken === undefined ? undefined : { perToken, windowBytes: 0 };
+    }
     const perToken = kvCacheBytesPerToken({ layers, kvHeads, keyLength, valueLength });
     return perToken === undefined ? undefined : { perToken, windowBytes: 0 };
   }
   const windowTokens = positiveInt(window);
-  const slidingLayers = SLIDING_LAYERS[architecture]?.(layers);
+  const explicitPattern =
+    positiveInt(field("attention.sliding_window_pattern")) ?? explicitFullInterval;
+  const slidingLayers =
+    (explicitPattern !== undefined && explicitPattern > 1
+      ? layers - Math.floor(layers / explicitPattern)
+      : undefined) ?? SLIDING_LAYERS[archKey]?.(layers);
   if (windowTokens === undefined || slidingLayers === undefined || typeof kvHeads !== "number") {
     return undefined;
   }
-  const perToken = kvCacheBytesPerToken({
-    layers: layers - slidingLayers,
-    kvHeads,
-    keyLength,
-    valueLength,
-  });
-  const slidingPerToken = kvCacheBytesPerToken({
-    layers: slidingLayers,
-    kvHeads,
-    keyLength,
-    valueLength,
-  });
+  const fullLayers = Math.max(0, layers - slidingLayers);
+  const perToken =
+    fullLayers === 0
+      ? 0
+      : kvCacheBytesPerToken({
+          layers: fullLayers,
+          kvHeads,
+          keyLength,
+          valueLength,
+        });
+  const slidingPerToken =
+    slidingLayers === 0
+      ? 0
+      : kvCacheBytesPerToken({
+          layers: slidingLayers,
+          kvHeads,
+          keyLength,
+          valueLength,
+        });
   if (perToken === undefined || slidingPerToken === undefined) return undefined;
   const windowBytes = slidingPerToken * windowTokens;
   return Number.isSafeInteger(windowBytes) ? { perToken, windowBytes } : undefined;
@@ -402,14 +451,93 @@ export const PROTOCOL_PATHS: ReadonlyArray<readonly [InferenceApiProtocol, strin
   ["messages", "messages"],
 ];
 
-type Fetched =
+export type ProbeErrorKind =
+  | "timeout"
+  | "connection_refused"
+  | "dns_error"
+  | "tls_error"
+  | "network_error";
+
+export const DNS_ERROR_CODES: ReadonlySet<string> = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EAI_NONAME",
+  "EAI_FAIL",
+]);
+const TLS_ERROR_CODES = new Set([
+  "CERT_HAS_EXPIRED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "ERR_TLS_HANDSHAKE_TIMEOUT",
+]);
+const TIMEOUT_ERROR_CODES = new Set([
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "ABORT_ERR",
+]);
+
+/** Classifies a transport/fetch error into an actionable failure class without inspecting headers or secrets. */
+export function classifyProbeError(error: unknown): {
+  readonly kind: ProbeErrorKind;
+  readonly code?: string;
+} {
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current !== undefined && current !== null; depth += 1) {
+    if (typeof current === "object") {
+      const record = current as {
+        readonly code?: unknown;
+        readonly name?: unknown;
+        readonly message?: unknown;
+        readonly cause?: unknown;
+        readonly reason?: unknown;
+      };
+      const code = typeof record.code === "string" ? record.code.trim() : undefined;
+      if (code === "ECONNREFUSED") return { kind: "connection_refused", code };
+      if (code !== undefined && DNS_ERROR_CODES.has(code)) return { kind: "dns_error", code };
+      if (code !== undefined && TLS_ERROR_CODES.has(code)) return { kind: "tls_error", code };
+      if (code !== undefined && TIMEOUT_ERROR_CODES.has(code)) return { kind: "timeout", code };
+      if (record.name === "TimeoutError") return { kind: "timeout", ...(code ? { code } : {}) };
+      if (typeof record.message === "string") {
+        const msg = record.message;
+        if (/\bECONNREFUSED\b/i.test(msg)) {
+          return { kind: "connection_refused", code: code ?? "ECONNREFUSED" };
+        }
+        if (/\b(ENOTFOUND|EAI_AGAIN|getaddrinfo)\b/i.test(msg)) {
+          return { kind: "dns_error", ...(code ? { code } : {}) };
+        }
+        if (/\b(certificate|self[- ]signed|unable to verify|tls|ssl)\b/i.test(msg)) {
+          return { kind: "tls_error", ...(code ? { code } : {}) };
+        }
+        if (/\b(timed out|timeout)\b/i.test(msg)) {
+          return { kind: "timeout", ...(code ? { code } : {}) };
+        }
+      }
+      current = record.reason ?? record.cause;
+      continue;
+    }
+    break;
+  }
+  return { kind: "network_error" };
+}
+
+export type Fetched =
   | {
       readonly _tag: "Response";
       readonly status: number;
       /** Undefined when the body was larger than the probe reads. */
       readonly body: string | undefined;
     }
-  | { readonly _tag: "Unreachable"; readonly timedOut: boolean };
+  | {
+      readonly _tag: "Unreachable";
+      readonly timedOut: boolean;
+      readonly errorKind: ProbeErrorKind;
+      readonly errorCode?: string;
+    };
 
 /** The body as text, or undefined once it passes `maxBytes`; reading stops there. */
 export const readCapped = (response: HttpClientResponse.HttpClientResponse, maxBytes: number) =>
@@ -464,9 +592,19 @@ export const probeRequest = (
     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
     Effect.timeoutOption(timeout),
     Effect.map((result): Fetched =>
-      result._tag === "Some" ? result.value : { _tag: "Unreachable", timedOut: true },
+      result._tag === "Some"
+        ? result.value
+        : { _tag: "Unreachable", timedOut: true, errorKind: "timeout" },
     ),
-    Effect.orElseSucceed((): Fetched => ({ _tag: "Unreachable", timedOut: false })),
+    Effect.catch((error) => {
+      const classified = classifyProbeError(error);
+      return Effect.succeed<Fetched>({
+        _tag: "Unreachable",
+        timedOut: classified.kind === "timeout",
+        errorKind: classified.kind,
+        ...(classified.code !== undefined ? { errorCode: classified.code } : {}),
+      });
+    }),
   );
 
 export type EndpointHealthResult =
@@ -474,6 +612,8 @@ export type EndpointHealthResult =
   | {
       readonly ok: false;
       readonly timedOut: boolean;
+      readonly errorKind?: ProbeErrorKind;
+      readonly errorCode?: string;
       readonly status?: number;
       readonly reason: string;
     };
@@ -501,12 +641,22 @@ export const checkEndpointHealth = (
           1,
           Math.round(Duration.toMillis(Duration.fromInputUnsafe(timeout)) / 1_000),
         );
+        const reason =
+          fetched.errorKind === "timeout"
+            ? `Pre-flight health check timed out after ${timeoutSeconds}s: the model server at ${base} did not respond.`
+            : fetched.errorKind === "connection_refused"
+              ? `Pre-flight health check failed (connection refused): nothing is listening at ${base}.`
+              : fetched.errorKind === "dns_error"
+                ? `Pre-flight health check failed (DNS lookup failed): could not resolve host for ${base}.`
+                : fetched.errorKind === "tls_error"
+                  ? `Pre-flight health check failed (TLS certificate error): secure connection to ${base} was rejected.`
+                  : `Pre-flight health check failed: could not connect to the model server at ${base}.`;
         return {
           ok: false,
           timedOut: fetched.timedOut,
-          reason: fetched.timedOut
-            ? `Pre-flight health check timed out after ${timeoutSeconds}s: the model server at ${base} did not respond.`
-            : `Pre-flight health check failed: could not connect to the model server at ${base}.`,
+          errorKind: fetched.errorKind,
+          ...(fetched.errorCode !== undefined ? { errorCode: fetched.errorCode } : {}),
+          reason,
         };
       }
       if (
@@ -597,6 +747,96 @@ export const unloadOllamaModel = (
       };
     }),
   );
+
+/**
+ * Unloads a loaded model from LM Studio (`llmster`) via `POST /api/v1/models/unload`, falling back
+ * gracefully to `{ model }` payload or `DELETE /api/v0/models/:id` for older LM Studio builds.
+ */
+export const unloadLmStudioModel = (
+  client: HttpClient.HttpClient,
+  origin: string,
+  apiKey: string,
+  serverId: InferenceServerId,
+  modelId: string,
+  timeout: Duration.Input = PREFLIGHT_HEALTH_TIMEOUT,
+): Effect.Effect<UnloadLocalModelResult> =>
+  Effect.gen(function* () {
+    const primary = yield* probeRequest(
+      client,
+      HttpClientRequest.post(`${origin}/api/v1/models/unload`).pipe(
+        HttpClientRequest.bodyJsonUnsafe({ instance_id: modelId }),
+      ),
+      apiKey,
+      timeout,
+      ENRICHMENT_MAX_BYTES,
+    );
+    if (primary._tag === "Unreachable") {
+      return {
+        unloaded: false,
+        serverId,
+        modelId,
+        message: primary.timedOut
+          ? `Timed out unloading ${modelId} from LM Studio (${serverId}).`
+          : `Could not reach LM Studio (${serverId}) to unload ${modelId}.`,
+      } satisfies UnloadLocalModelResult;
+    }
+    if (primary.status >= 200 && primary.status < 300) {
+      return {
+        unloaded: true,
+        serverId,
+        modelId,
+        message: `Unloaded ${modelId} from LM Studio memory.`,
+      } satisfies UnloadLocalModelResult;
+    }
+    if (primary.status === 400 || primary.status === 422) {
+      const altBody = yield* probeRequest(
+        client,
+        HttpClientRequest.post(`${origin}/api/v1/models/unload`).pipe(
+          HttpClientRequest.bodyJsonUnsafe({ model: modelId }),
+        ),
+        apiKey,
+        timeout,
+        ENRICHMENT_MAX_BYTES,
+      );
+      if (altBody._tag === "Response" && altBody.status >= 200 && altBody.status < 300) {
+        return {
+          unloaded: true,
+          serverId,
+          modelId,
+          message: `Unloaded ${modelId} from LM Studio memory.`,
+        } satisfies UnloadLocalModelResult;
+      }
+    }
+    if (primary.status === 404 || primary.status === 405) {
+      const del = yield* probeRequest(
+        client,
+        HttpClientRequest.delete(`${origin}/api/v0/models/${encodeURIComponent(modelId)}`),
+        apiKey,
+        timeout,
+        ENRICHMENT_MAX_BYTES,
+      );
+      if (del._tag === "Response" && del.status >= 200 && del.status < 300) {
+        return {
+          unloaded: true,
+          serverId,
+          modelId,
+          message: `Unloaded ${modelId} from LM Studio memory.`,
+        } satisfies UnloadLocalModelResult;
+      }
+      return {
+        unloaded: false,
+        serverId,
+        modelId,
+        message: `LM Studio server ${serverId} does not support model unload (HTTP ${primary.status}).`,
+      } satisfies UnloadLocalModelResult;
+    }
+    return {
+      unloaded: false,
+      serverId,
+      modelId,
+      message: `LM Studio server ${serverId} returned HTTP ${primary.status} when unloading ${modelId}.`,
+    } satisfies UnloadLocalModelResult;
+  });
 
 const UNSUPPORTED_ROUTE_BODY =
   /\b(not implemented|not supported|unsupported|unknown (route|endpoint|path)|404 page not found)\b/i;
@@ -812,13 +1052,19 @@ export const make = Effect.gen(function* () {
       maxBytes: LIST_MAX_BYTES,
     });
     if (listed._tag === "Unreachable") {
+      const unreachableMessage =
+        listed.errorKind === "timeout"
+          ? "The server did not answer in time."
+          : listed.errorKind === "dns_error"
+            ? "Could not resolve the server hostname (DNS lookup failed)."
+            : listed.errorKind === "tls_error"
+              ? "TLS certificate verification failed for the server."
+              : "Could not connect to the server.";
       return {
         ...base,
         status: "unreachable",
         checkedAt,
-        message: listed.timedOut
-          ? "The server did not answer in time."
-          : "Could not connect to the server.",
+        message: unreachableMessage,
       } as const;
     }
     if (listed.status === 401 || listed.status === 403) {
@@ -1057,6 +1303,7 @@ export const make = Effect.gen(function* () {
   // Startup never waits on a server that may be asleep or gone.
   yield* refresh().pipe(Effect.forkScoped);
 
+  const MAX_UNLISTED_WARNED = 512;
   const unlistedWarned = new Set<string>();
   const servedContextWindow = (selection: Pick<ModelSelection, "instanceId" | "model">) =>
     Effect.gen(function* () {
@@ -1072,9 +1319,14 @@ export const make = Effect.gen(function* () {
         (candidate) =>
           selection.model === candidate.id || selection.model.endsWith(`/${candidate.id}`),
       );
-      // Once per server and model: this runs on every turn.
-      if (model === undefined && !unlistedWarned.has(`${serverId}\u0000${selection.model}`)) {
-        unlistedWarned.add(`${serverId}\u0000${selection.model}`);
+      // Once per server and model (bounded to MAX_UNLISTED_WARNED): this runs on every turn.
+      const warnKey = `${serverId}\u0000${selection.model}`;
+      if (model === undefined && !unlistedWarned.has(warnKey)) {
+        if (unlistedWarned.size >= MAX_UNLISTED_WARNED) {
+          const oldest = unlistedWarned.values().next().value;
+          if (oldest !== undefined) unlistedWarned.delete(oldest);
+        }
+        unlistedWarned.add(warnKey);
         yield* Effect.logWarning("linked inference server does not list the selected model", {
           instanceId: selection.instanceId,
           inferenceServerId: serverId,
@@ -1106,13 +1358,37 @@ export const make = Effect.gen(function* () {
           message: endpoint.error,
         } satisfies UnloadLocalModelResult;
       }
-      return yield* unloadOllamaModel(
+      const snapshot = (yield* Ref.get(stateRef)).find((candidate) => candidate.id === serverId);
+      if (snapshot?.engine === "LM Studio") {
+        return yield* unloadLmStudioModel(
+          client,
+          endpoint.origin,
+          config.apiKey.trim(),
+          serverId,
+          modelId,
+        );
+      }
+      const ollamaResult = yield* unloadOllamaModel(
         client,
         endpoint.origin,
         config.apiKey.trim(),
         serverId,
         modelId,
       );
+      if (
+        !ollamaResult.unloaded &&
+        snapshot?.engine === undefined &&
+        ollamaResult.message.includes("does not support Ollama /api/generate unload")
+      ) {
+        return yield* unloadLmStudioModel(
+          client,
+          endpoint.origin,
+          config.apiKey.trim(),
+          serverId,
+          modelId,
+        );
+      }
+      return ollamaResult;
     });
 
   return {

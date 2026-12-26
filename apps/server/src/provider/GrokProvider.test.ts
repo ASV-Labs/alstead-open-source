@@ -8,18 +8,19 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { GrokSettings } from "@t3tools/provider-grok/settings";
+import { GrokSettings } from "@alstead/provider-grok/settings";
 
 import {
   buildGrokModelCapabilities,
   buildGrokModelsFromSessionModelState,
   buildInitialGrokProviderSnapshot,
   checkGrokProviderStatus,
+  grokAcpInitializeHasCachedToken,
   grokSlashCommandsFromInitialize,
   parseGrokModelsCliOutput,
-} from "@t3tools/provider-grok/testing";
-import { execScriptSource, writeFakeCli } from "@t3tools/provider-testing/fakeCli";
-import { grokUsageResponseToLimits, readGrokAccount } from "@t3tools/provider-grok/testing";
+} from "@alstead/provider-grok/testing";
+import { execScriptSource, writeFakeCli } from "@alstead/provider-testing/fakeCli";
+import { grokUsageResponseToLimits, readGrokAccount } from "@alstead/provider-grok/testing";
 
 const decodeGrokSettings = Schema.decodeSync(GrokSettings);
 const __dirname = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
@@ -529,6 +530,104 @@ it.layer(NodeServices.layer)("checkGrokProviderStatus", (it) => {
       expect(snapshot.status).toBe("warning");
     }),
   );
+
+  it.effect(
+    "runs ACP initialize before `grok models` so silent OIDC refresh prevents false unauthenticated errors",
+    () =>
+      Effect.gen(function* () {
+        const snapshot = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-grok-refresh-" });
+            const refreshedMarker = NodePath.join(dir, "refreshed");
+            const mockAgentPath = NodePath.resolve(__dirname, "../../scripts/acp-mock-agent.ts");
+            const grokPath = writeFakeCli({
+              directory: dir,
+              name: "grok",
+              source: [
+                'import * as fs from "node:fs";',
+                `const marker = ${JSON.stringify(refreshedMarker)};`,
+                'if (process.argv[2] === "--version") {',
+                '  process.stdout.write("grok 1.0.116\\n");',
+                "  process.exit(0);",
+                "}",
+                'if (process.argv[2] === "models") {',
+                `  process.stdout.write(fs.existsSync(marker) ? ${JSON.stringify(LOGGED_IN_MODELS_OUTPUT)} : ${JSON.stringify(LOGGED_OUT_MODELS_OUTPUT)});`,
+                "  process.exit(0);",
+                "}",
+                'if (process.argv[2] !== "agent") process.exit(1);',
+                'fs.writeFileSync(marker, "renewed");',
+                execScriptSource({ scriptPath: mockAgentPath }),
+                "",
+              ].join("\n"),
+            });
+            return yield* checkGrokProviderStatus(
+              decodeGrokSettings({ enabled: true, binaryPath: grokPath }),
+              { ...process.env, XAI_API_KEY: "" },
+            );
+          }),
+        );
+
+        expect(snapshot.status).toBe("ready");
+        expect(snapshot.auth).toEqual({
+          status: "authenticated",
+          type: "cached_token",
+          label: "Grok account",
+        });
+      }),
+  );
+
+  it.effect(
+    "treats ACP initialize `cached_token` auth method as authenticated even when `grok models` reports unauthenticated",
+    () =>
+      Effect.gen(function* () {
+        const snapshot = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const grokPath = yield* writeFakeGrokCli({
+              modelsOutput: LOGGED_OUT_MODELS_OUTPUT,
+              acp: true,
+            });
+            return yield* checkGrokProviderStatus(
+              decodeGrokSettings({ enabled: true, binaryPath: grokPath }),
+              { ...process.env, XAI_API_KEY: "", T3_ACP_AUTH_METHOD_ID: "cached_token" },
+            );
+          }),
+        );
+
+        expect(snapshot.status).toBe("ready");
+        expect(snapshot.auth).toEqual({
+          status: "authenticated",
+          type: "cached_token",
+          label: "Grok account",
+        });
+      }),
+  );
+
+  it("detects cached_token from ACP initialize authMethods or _meta.defaultAuthMethodId", () => {
+    expect(
+      grokAcpInitializeHasCachedToken({
+        protocolVersion: 1,
+        authMethods: [
+          { id: "cached_token", name: "cached_token" },
+          { id: "grok.com", name: "Grok" },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      grokAcpInitializeHasCachedToken({
+        protocolVersion: 1,
+        authMethods: [{ id: "grok.com", name: "Grok" }],
+        _meta: { defaultAuthMethodId: "cached_token" },
+      }),
+    ).toBe(true);
+    expect(
+      grokAcpInitializeHasCachedToken({
+        protocolVersion: 1,
+        authMethods: [{ id: "grok.com", name: "Grok" }],
+        _meta: { defaultAuthMethodId: null },
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("Grok usage limits", () => {

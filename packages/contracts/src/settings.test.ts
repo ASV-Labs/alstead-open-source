@@ -1181,11 +1181,16 @@ describe("resolveProjectProviderInstanceEnabled", () => {
 });
 
 describe("requiredScopesForProjectMutation", () => {
-  it("adds the settings scope only when a mutation carries scripts", () => {
+  it("requires settings:write for create, delete, workspaceRoot, and scripts mutations", () => {
     const projectId = "project-1" as ProjectId;
     const commandId = "command-1" as CommandId;
     expect(
-      requiredScopesForProjectMutation({ type: "project.update", commandId, projectId }),
+      requiredScopesForProjectMutation({
+        type: "project.update",
+        commandId,
+        projectId,
+        title: "Renamed",
+      }),
     ).toEqual(["orchestration:operate"]);
     expect(
       requiredScopesForProjectMutation({
@@ -1193,6 +1198,30 @@ describe("requiredScopesForProjectMutation", () => {
         commandId,
         projectId,
         scripts: [],
+      }),
+    ).toEqual(["orchestration:operate", "settings:write"]);
+    expect(
+      requiredScopesForProjectMutation({
+        type: "project.update",
+        commandId,
+        projectId,
+        workspaceRoot: "/etc",
+      }),
+    ).toEqual(["orchestration:operate", "settings:write"]);
+    expect(
+      requiredScopesForProjectMutation({
+        type: "project.create",
+        commandId,
+        projectId,
+        title: "New",
+        workspaceRoot: "/tmp/project",
+      }),
+    ).toEqual(["orchestration:operate", "settings:write"]);
+    expect(
+      requiredScopesForProjectMutation({
+        type: "project.delete",
+        commandId,
+        projectId,
       }),
     ).toEqual(["orchestration:operate", "settings:write"]);
   });

@@ -3,15 +3,15 @@ import type {
   EnvironmentProject,
   EnvironmentThread,
   EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
+} from "@alstead/client-runtime/state/shell";
 import {
   EMPTY_THREAD_HISTORY_META,
   type EnvironmentThreadStatus,
   type ThreadHistoryMeta,
-} from "@t3tools/client-runtime/state/threads";
-import type { ThreadRecovery } from "@t3tools/client-runtime/state/threadRecovery";
-import type { ScopedProjectRef, ScopedThreadRef, ServerConfig } from "@t3tools/contracts";
-import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/threads";
+import type { ThreadRecovery } from "@alstead/client-runtime/state/threadRecovery";
+import type { ScopedProjectRef, ScopedThreadRef, ServerConfig } from "@alstead/contracts";
+import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@alstead/contracts";
 import { Atom } from "effect/reactivity";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentProjects } from "./projects";

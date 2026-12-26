@@ -8,12 +8,12 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
-import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+import { symlinksSupported } from "@alstead/shared/testing/symlinks";
 import * as Layer from "effect/Layer";
 
 import { resolveCodexRollbackTurnCount } from "./Adapters/CodexAdapterV2.ts";
@@ -21,12 +21,12 @@ import { isCheckpointRestoreIsolated } from "./CheckpointRestoreSafety.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as KeyedLock from "@alstead/shared/KeyedLock";
 import * as EventSink from "./EventSink.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 
@@ -483,10 +483,245 @@ it.effect.each([
     yield* service.execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles });
     assert.deepEqual(
       calls,
-      restoreFiles ? ["provider", "files", "projection"] : ["provider", "projection"],
+      restoreFiles ? ["files", "provider", "projection"] : ["provider", "projection"],
     );
   }).pipe(Effect.provide(layerTest));
 });
+
+it.effect(
+  "leaves provider conversation untouched when checkpoint restore rejects HEAD drift",
+  () => {
+    const threadId = ThreadId.make("thread:rollback-head-drift");
+    const providerThreadId = ProviderThreadId.make("provider-thread:rollback-head-drift");
+    const providerSessionId = ProviderSessionId.make("provider-session:rollback-head-drift");
+    const instanceId = ProviderInstanceId.make("provider_rollback_head_drift");
+    const checkpointId = CheckpointId.make("checkpoint:rollback-head-drift");
+    const scopeId = CheckpointScopeId.make("checkpoint-scope:rollback-head-drift");
+    const rollbackThread = vi.fn(() => Effect.die("provider conversation must not roll back"));
+    const writeEvents = vi.fn(() => Effect.die("projection events must not be written"));
+    const deleteStaleRefs = vi.fn(() => Effect.void);
+    const providerThread = {
+      id: providerThreadId,
+      providerSessionId,
+      providerInstanceId: instanceId,
+    };
+    const projection = {
+      thread: {
+        worktreePath: process.cwd(),
+        activeProviderThreadId: providerThreadId,
+        modelSelection: { instanceId, model: "test" },
+      },
+      providerThreads: [providerThread],
+      providerSessions: [],
+      providerTurns: [
+        {
+          id: "turn-1",
+          providerThreadId,
+          runAttemptId: "attempt-1",
+          ordinal: 1,
+          status: "completed",
+        },
+      ],
+      nodes: [],
+      attempts: [{ id: "attempt-1", runId: "run-1" }],
+      checkpoints: [
+        {
+          id: checkpointId,
+          scopeId,
+          status: "ready",
+          appRunOrdinal: null,
+          ordinalWithinScope: 0,
+          nodeId: "node-1",
+        },
+      ],
+      checkpointScopes: [{ id: scopeId, cwd: process.cwd() }],
+      runs: [
+        {
+          id: "run-1",
+          ordinal: 1,
+          status: "completed",
+          rootNodeId: null,
+          activeAttemptId: "attempt-1",
+        },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const layerTest = layerCheckpointRollbackService.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ThreadCommandExecutor.layer,
+          Layer.mock(CheckpointService.CheckpointServiceV2)({
+            capture: () =>
+              Effect.succeed({
+                id: CheckpointId.make("checkpoint:pre-rollback-head-drift"),
+                scopeId,
+                status: "ready",
+              } as never),
+            restore: () =>
+              Effect.fail(
+                new CheckpointService.CheckpointRestoreError({
+                  scopeId,
+                  checkpointId,
+                  cause: new Error("HEAD has diverged from checkpoint branch"),
+                }),
+              ),
+            deleteStaleRefs,
+          }),
+          Layer.mock(EventSink.EventSinkV2)({ write: writeEvents }),
+          IdAllocator.layer,
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadRecords: () => Effect.succeed(projection),
+            getShellSnapshot: () =>
+              Effect.succeed({
+                schemaVersion: 1,
+                snapshotSequence: 0,
+                threads: [],
+                archivedThreads: [],
+              }),
+          }),
+          Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+            open: () => Effect.succeed({ rollbackThread } as never),
+          }),
+          Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+      const error = yield* service
+        .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles: true })
+        .pipe(Effect.flip);
+
+      assert.equal(error.reason, "unexpected-failure");
+      assert.equal(rollbackThread.mock.calls.length, 0);
+      assert.equal(writeEvents.mock.calls.length, 0);
+      assert.equal(deleteStaleRefs.mock.calls.length, 1);
+    }).pipe(Effect.provide(layerTest));
+  },
+);
+
+it.effect(
+  "restores workspace back to pre-rollback snapshot when session.rollbackThread fails",
+  () => {
+    const threadId = ThreadId.make("thread:rollback-compensate");
+    const providerThreadId = ProviderThreadId.make("provider-thread:rollback-compensate");
+    const providerSessionId = ProviderSessionId.make("provider-session:rollback-compensate");
+    const instanceId = ProviderInstanceId.make("provider_rollback_compensate");
+    const checkpointId = CheckpointId.make("checkpoint:rollback-target");
+    const preRollbackId = CheckpointId.make("checkpoint:pre-rollback-safety");
+    const scopeId = CheckpointScopeId.make("checkpoint-scope:rollback-compensate");
+    const restoredIds: Array<CheckpointId> = [];
+    const deletedIds: Array<CheckpointId> = [];
+    const providerThread = {
+      id: providerThreadId,
+      providerSessionId,
+      providerInstanceId: instanceId,
+    };
+    const projection = {
+      thread: {
+        worktreePath: process.cwd(),
+        activeProviderThreadId: providerThreadId,
+        modelSelection: { instanceId, model: "test" },
+      },
+      providerThreads: [providerThread],
+      providerSessions: [],
+      providerTurns: [
+        {
+          id: "turn-1",
+          providerThreadId,
+          runAttemptId: "attempt-1",
+          ordinal: 1,
+          status: "completed",
+        },
+      ],
+      nodes: [],
+      attempts: [{ id: "attempt-1", runId: "run-1" }],
+      checkpoints: [
+        {
+          id: checkpointId,
+          scopeId,
+          status: "ready",
+          appRunOrdinal: null,
+          ordinalWithinScope: 0,
+          nodeId: "node-1",
+        },
+      ],
+      checkpointScopes: [{ id: scopeId, cwd: process.cwd() }],
+      runs: [
+        {
+          id: "run-1",
+          ordinal: 1,
+          status: "completed",
+          rootNodeId: null,
+          activeAttemptId: "attempt-1",
+        },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const layerTest = layerCheckpointRollbackService.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ThreadCommandExecutor.layer,
+          Layer.mock(CheckpointService.CheckpointServiceV2)({
+            capture: () =>
+              Effect.succeed({
+                id: preRollbackId,
+                scopeId,
+                status: "ready",
+              } as never),
+            restore: ({ checkpoint }) =>
+              Effect.sync(() => {
+                restoredIds.push(checkpoint.id);
+              }),
+            deleteStaleRefs: ({ checkpoints: refs }) =>
+              Effect.sync(() => {
+                deletedIds.push(...refs.map((c) => c.id));
+              }),
+          }),
+          Layer.mock(EventSink.EventSinkV2)({
+            write: () => Effect.die("eventSink.write must not run after rollbackThread failure"),
+          }),
+          IdAllocator.layer,
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadRecords: () => Effect.succeed(projection),
+            getShellSnapshot: () =>
+              Effect.succeed({
+                schemaVersion: 1,
+                snapshotSequence: 0,
+                threads: [],
+                archivedThreads: [],
+              }),
+          }),
+          Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+            open: () =>
+              Effect.succeed({
+                rollbackThread: () =>
+                  Effect.fail(
+                    new CheckpointService.CheckpointRestoreError({
+                      scopeId,
+                      checkpointId,
+                      cause: "provider RPC rollback rejected",
+                    }),
+                  ),
+              } as never),
+          }),
+          Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+      const error = yield* service
+        .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles: true })
+        .pipe(Effect.flip);
+
+      assert.equal(error.reason, "unexpected-failure");
+      // Workspace must first restore target, then automatically roll back to preRollbackId!
+      assert.deepEqual(restoredIds, [checkpointId, preRollbackId]);
+      assert.deepEqual(deletedIds, [preRollbackId]);
+    }).pipe(Effect.provide(layerTest));
+  },
+);
 
 it.effect.skipIf(!symlinksSupported)(
   "rejects an archived thread sharing a worktree through a symlink",

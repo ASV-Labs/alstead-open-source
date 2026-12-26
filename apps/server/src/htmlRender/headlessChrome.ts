@@ -301,11 +301,12 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       if (url === PAGE_URL && body !== undefined) {
         return fulfillPage(sessionId, paused.requestId, body);
       }
-      // A frame inside the page may show another site; Local Network Access
+      // A frame inside the page may show another http(s) site; Local Network Access
       // still covers it. The main frame and Haven's own origin serve nothing else.
       const otherSiteFrame =
         paused.resourceType === "Document" &&
         paused.frameId !== page.mainFrameId &&
+        /^https?:\/\//i.test(url) &&
         !url.startsWith(`${PAGE_ORIGIN}/`);
       return otherSiteFrame
         ? post("Fetch.continueRequest", { requestId: paused.requestId }, sessionId)
