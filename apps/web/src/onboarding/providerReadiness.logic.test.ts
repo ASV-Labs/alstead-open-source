@@ -359,6 +359,30 @@ describe("resolveOnboardingProviderLoginCommand", () => {
     ).toBe("codex login");
   });
 
+  it("uses the selected Grok binary", () => {
+    const provider: ServerProvider = {
+      ...readyCodex,
+      driver: ProviderDriverKind.make("grok"),
+      instanceId: ProviderInstanceId.make("grok"),
+    };
+
+    expect(
+      resolveOnboardingProviderLoginCommand(
+        provider,
+        {
+          ...DEFAULT_SERVER_SETTINGS,
+          providerInstances: {
+            [provider.instanceId]: {
+              driver: provider.driver,
+              config: { binaryPath: "C:\\Program Files\\Grok CLI\\grok.exe" },
+            },
+          },
+        },
+        "windows",
+      ),
+    ).toBe("& 'C:\\Program Files\\Grok CLI\\grok.exe' login");
+  });
+
   it("uses the default command when an old server reports an unknown shell", () => {
     expect(
       resolveOnboardingProviderLoginCommand(
@@ -388,6 +412,9 @@ describe("resolveOnboardingProviderInstallCommand", () => {
     expect(resolveOnboardingProviderInstallCommand("claudeAgent", "windows")).toBe(
       "irm https://claude.ai/install.ps1 | iex",
     );
+    expect(resolveOnboardingProviderInstallCommand("grok", "windows")).toBe(
+      "irm https://x.ai/cli/install.ps1 | iex",
+    );
   });
 
   it.each(["darwin", "linux", "unknown"] as const)("uses the shell installer on %s", (platform) => {
@@ -396,6 +423,9 @@ describe("resolveOnboardingProviderInstallCommand", () => {
     );
     expect(resolveOnboardingProviderInstallCommand("claudeAgent", platform)).toBe(
       "curl -fsSL https://claude.ai/install.sh | bash",
+    );
+    expect(resolveOnboardingProviderInstallCommand("grok", platform)).toBe(
+      "curl -fsSL https://x.ai/cli/install.sh | bash",
     );
   });
 });

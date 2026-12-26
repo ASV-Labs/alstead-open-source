@@ -93,6 +93,10 @@ vi.mock("../settings/ChatGptWelcomeCoordinator", () => ({ ChatGptWelcomeCoordina
 vi.mock("../settings/ProviderAuthenticationSection", () => ({
   ProviderAuthenticationSection: () => null,
 }));
+vi.mock("../settings/ProviderSetupSection", () => ({
+  ProviderSetupSection: () => <div data-antigravity-setup />,
+  readAntigravityAuthMethod: () => "oauth-personal",
+}));
 vi.mock("../settings/CodexSetupSection", () => ({
   CodexSetupSection: () => null,
   AddManagedCodexAccountDialog: () => null,
@@ -244,6 +248,18 @@ it("starts locally on step 1 without requiring an account", async () => {
   expect(mocks.signIn).not.toHaveBeenCalled();
 });
 
+it("populates Codex, Claude Code, Grok, and Gemini (Antigravity) in initial setup", async () => {
+  const onDone = vi.fn();
+  await act(async () => root.render(<WelcomeWizard localAvailable onDone={onDone} />));
+  await click("Continue");
+
+  const bodyText = document.body.textContent ?? "";
+  expect(bodyText).toContain("Codex");
+  expect(bodyText).toContain("Claude Code");
+  expect(bodyText).toContain("Grok");
+  expect(bodyText).toContain("Gemini (Antigravity)");
+});
+
 it("hides the local quick-start button when no local server is available", async () => {
   const onDone = vi.fn();
   await act(async () => root.render(<WelcomeWizard localAvailable={false} onDone={onDone} />));
@@ -270,4 +286,16 @@ it("frames Alstead Anywhere sign-in as optional and never blocks local first run
   expect(mocks.complete).toHaveBeenCalledOnce();
   expect(onDone).toHaveBeenCalledExactlyOnceWith(undefined);
   expect(mocks.signIn).not.toHaveBeenCalled();
+});
+
+it("populates Codex, Claude Code, Grok, and Gemini (Antigravity) in initial setup", async () => {
+  const onDone = vi.fn();
+  await act(async () => root.render(<WelcomeWizard localAvailable onDone={onDone} />));
+  await click("Continue");
+
+  const bodyText = document.body.textContent ?? "";
+  expect(bodyText).toContain("Codex");
+  expect(bodyText).toContain("Claude Code");
+  expect(bodyText).toContain("Grok");
+  expect(bodyText).toContain("Gemini (Antigravity)");
 });

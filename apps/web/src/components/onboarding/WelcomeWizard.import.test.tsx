@@ -135,6 +135,10 @@ vi.mock("../settings/ChatGptWelcomeCoordinator", () => ({ ChatGptWelcomeCoordina
 vi.mock("../settings/ProviderAuthenticationSection", () => ({
   ProviderAuthenticationSection: () => null,
 }));
+vi.mock("../settings/ProviderSetupSection", () => ({
+  ProviderSetupSection: () => null,
+  readAntigravityAuthMethod: () => "oauth-personal",
+}));
 vi.mock("../settings/CodexSetupSection", () => ({
   CodexSetupSection: () => null,
   AddManagedCodexAccountDialog: () => null,

@@ -348,8 +348,8 @@ export function concealPendingQuitWindow(
   window.setOpacity(0);
 }
 
-function getWindowTitleBarOptions(
-  shouldUseDarkColors: boolean,
+export function getWindowTitleBarOptions(
+  backgroundColor: string,
   platform: NodeJS.Platform,
 ): WindowTitleBarOptions {
   if (platform === "darwin") {
@@ -362,19 +362,22 @@ function getWindowTitleBarOptions(
     };
   }
 
+  const darkBackground = isDarkBackground(backgroundColor);
   return {
     titleBarStyle: "hidden",
     titleBarOverlay: {
-      color: TITLEBAR_COLOR,
+      // On Windows, titleBarOverlay.color uses CSS #RRGGBBAA where #01000000 has
+      // zero alpha and breaks DWM caption-button painting/hover. Use the opaque
+      // window chrome color and derive symbol contrast from the actual background.
+      color: platform === "win32" ? backgroundColor : TITLEBAR_COLOR,
       height: TITLEBAR_HEIGHT,
-      symbolColor: shouldUseDarkColors ? TITLEBAR_DARK_SYMBOL_COLOR : TITLEBAR_LIGHT_SYMBOL_COLOR,
+      symbolColor: darkBackground ? TITLEBAR_DARK_SYMBOL_COLOR : TITLEBAR_LIGHT_SYMBOL_COLOR,
     },
   };
 }
 
 function syncWindowAppearance(
   window: Electron.BrowserWindow,
-  shouldUseDarkColors: boolean,
   backgroundColor: string,
   platform: NodeJS.Platform,
 ): Effect.Effect<void> {
@@ -384,7 +387,7 @@ function syncWindowAppearance(
     }
 
     window.setBackgroundColor(backgroundColor);
-    const { titleBarOverlay } = getWindowTitleBarOptions(shouldUseDarkColors, platform);
+    const { titleBarOverlay } = getWindowTitleBarOptions(backgroundColor, platform);
     if (typeof titleBarOverlay === "object") {
       window.setTitleBarOverlay(titleBarOverlay);
     }
@@ -508,9 +511,9 @@ export const make = Effect.gen(function* () {
       backgroundColor,
       ...iconOption,
       title: environment.displayName,
-      // Until the page sets the native theme, the title bar symbols follow the background: a
-      // theme with a fixed appearance can open light on a dark system.
-      ...getWindowTitleBarOptions(isDarkBackground(backgroundColor), environment.platform),
+      // Until the page sets the native theme, the title bar overlay and symbols follow the
+      // actual background: a theme with a fixed appearance can open light on a dark system.
+      ...getWindowTitleBarOptions(backgroundColor, environment.platform),
       webPreferences: {
         preload: environment.preloadPath,
         // The window boots hidden (show: false until ready-to-show), and
@@ -1192,7 +1195,7 @@ export const make = Effect.gen(function* () {
         shouldUseDarkColors,
       );
       yield* electronWindow.syncAllAppearance((window) =>
-        syncWindowAppearance(window, shouldUseDarkColors, backgroundColor, environment.platform),
+        syncWindowAppearance(window, backgroundColor, environment.platform),
       );
     }).pipe(Effect.withSpan("desktop.window.syncAppearance")),
   });

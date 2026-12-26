@@ -634,6 +634,28 @@ describe("DesktopWindow", () => {
     assert.include(darkSplash, "color:#9ca3af");
   });
 
+  it("configures opaque Windows titleBarOverlay matching chrome and contrasting symbolColor", () => {
+    const lightWin = DesktopWindow.getWindowTitleBarOptions(ALSTEAD_CHROME_HEX.light, "win32");
+    assert.equal(lightWin.titleBarStyle, "hidden");
+    assert.deepEqual(lightWin.titleBarOverlay, {
+      color: ALSTEAD_CHROME_HEX.light,
+      height: 40,
+      symbolColor: "#1f2937",
+    });
+
+    const darkWin = DesktopWindow.getWindowTitleBarOptions(ALSTEAD_CHROME_HEX.dark, "win32");
+    assert.equal(darkWin.titleBarStyle, "hidden");
+    assert.deepEqual(darkWin.titleBarOverlay, {
+      color: ALSTEAD_CHROME_HEX.dark,
+      height: 40,
+      symbolColor: "#f8fafc",
+    });
+
+    const mac = DesktopWindow.getWindowTitleBarOptions(ALSTEAD_CHROME_HEX.light, "darwin");
+    assert.equal(mac.titleBarStyle, "hiddenInset");
+    assert.isUndefined(mac.titleBarOverlay);
+  });
+
   it("recognizes only same-origin renderer navigations", () => {
     assert.isTrue(
       DesktopWindow.isSameOriginRendererNavigation({
@@ -1840,7 +1862,10 @@ describe("DesktopWindow", () => {
           assert.equal(preventDefault.mock.calls.length, 0);
           assert.strictEqual(
             validPrefs.preload,
-            "/repo/apps/desktop/dist-electron/preview-pick-preload.cjs",
+            DesktopWindow.resolveAllowedWebviewPreload(
+              "/repo/apps/desktop/dist-electron/preview-pick-preload.cjs",
+              ["/repo/apps/desktop/dist-electron/preview-pick-preload.cjs"],
+            ),
           );
         }).pipe(Effect.provide(layer));
       }),
