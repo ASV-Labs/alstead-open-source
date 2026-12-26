@@ -1,6 +1,6 @@
 # Alstead Complete End-to-End User Manual
 
-**Version:** 1.6.8 (`a062a3a06` — Alstead Workshop OSS + Optional Alstead Anywhere; Persistent Mode `ALPHA`, HALO + Kokoro-82M, Co-Work `L0–L4`, Windows 11 Native + WSL2, Foldable Mobile & Wear OS)  
+**Version:** 1.6.8 (`00bb8e596` — Alstead Workshop OSS + Optional Alstead Anywhere; Persistent Mode `ALPHA`, HALO + Kokoro-82M, Co-Work `L0–L4`, Windows 11 Native + WSL2, Foldable Mobile & Wear OS)  
 **Edition:** Beginner → Intermediate → Advanced → Power User  
 **License:** Apache-2.0 Open Source (Zero Mandatory Account · Zero Telemetry by Default)  
 **Publisher:** ASV Labs (`alstead.asv-labs.com`)
@@ -43,14 +43,14 @@ Alstead consists of two clean halves (**Option 3 — "The Obsidian Playbook"**):
 
 ### Option A — macOS Desktop App (Signed & Notarized `.dmg`)
 
-1. Download the **`v1.3.3` macOS `.dmg`** (`162 MB` `arm64` for Apple Silicon / `170 MB` `x64` for Intel Mac) from GitHub Releases (`ASV-Labs/alstead-open-source`, Apple Developer ID signed & notarized with stapled ticket `Team 6KZQK3A2B3` and live `latest-mac.yml` self-update feed; Apple Silicon `arm64` is live-verified, while Intel Mac `x64` physical runtime QA remains queued).
+1. Download the signed & notarized macOS `.dmg` from GitHub Releases (`ASV-Labs/alstead-open-source`; current signed macOS release feed is `v1.6.7`, Apple Developer ID signed & notarized with stapled ticket `Team 6KZQK3A2B3` and live `latest-mac.yml` self-update feed, while `v1.6.8` is verified from source on Apple Silicon `arm64`, Windows 11 Native + WSL2, iOS, Android, and Wear OS; physical Intel Mac `x64` runtime QA remains queued).
 2. Double-click the `.dmg` and drag **Alstead Workshop** into **Applications**.
 3. Launch **Alstead Workshop** from Applications or Spotlight (`⌘ + Space` → `Alstead Workshop`).
-4. When the welcome screen appears, click **Start Locally** — no account, login, or API key is required to enter your workspace.
+4. When the welcome screen appears, click **Start Locally (No Account Required)** — or step through the Welcome Wizard to connect **Codex (ChatGPT)**, **Claude Code**, **Grok**, and **Gemini (Antigravity)** right away.
 
 ### Option B — Build & Run from Source (macOS, Linux, Windows)
 
-> **Platform Verification Status (`v1.6.8` / `a062a3a06`):** Verified live on macOS Apple Silicon (`arm64`), Windows 11 Native + WSL2 (`Ubuntu-24.04`), `iPhone Duo` (`iOS 27.3` 5-posture), Android Foldables (`Pixel 9 Pro Fold` & `Galaxy Z Fold 7.6`), and Wear OS. Linux desktop installers, physical Intel Mac (`x64`) runtime, and physical NVIDIA `RTX 3080 Ti` CUDA hardware telemetry remain queued for physical hardware verification.
+> **Platform Verification Status (`v1.6.8` / `00bb8e596`):** Verified live on macOS Apple Silicon (`arm64`), Windows 11 Native + WSL2 (`Ubuntu-24.04`), `iPhone Duo` (`iOS 27.3` 5-posture, carried forward from `a062a3a06`), Android Foldables (`Pixel 9 Pro Fold` & `Galaxy Z Fold 7.6`, carried forward from `a062a3a06`), and Wear OS (`a062a3a06`). Linux desktop installers, physical Intel Mac (`x64`) runtime, and physical NVIDIA `RTX 3080 Ti` CUDA hardware telemetry remain queued for physical hardware verification.
 
 **Prerequisites:** Node.js `24.13.1` (via `mise`, `nvm`, or official installer) and `pnpm 11.x`.
 
@@ -74,6 +74,7 @@ When you open the Workshop web URL (`http://127.0.0.1:3773` by default) from a n
 ![Pair with this computer screen](./images/01-welcome-start-locally.png)
 
 **Click-by-Click:**
+
 1. Either open the full pairing URL printed by `node apps/server/dist/bin.mjs pair` directly in your browser (auto-pairs immediately), **OR** paste the pairing code into the **Pairing code** field.
 2. Click **Continue**.
 3. Workshop authenticates your browser with an HttpOnly session token bound to this computer — no cloud account needed.
@@ -90,12 +91,12 @@ Once paired, you land directly in your **Alstead Workshop** workspace:
 
 Every control on this screen is organized into **4 clear zones**:
 
-| Zone | Location | What It Does |
-| :--- | :--- | :--- |
-| **1. Project & Thread Sidebar** | Left rail | Switch between projects, create threads (`+`), search conversations (`/`), jump to **Settings** (gear icon bottom-left), **Git**, **Activity**, **Board**, and **Usage**. |
-| **2. Live Local Compute Bar** | Top right pill | Always-visible hardware & model ownership bar: shows engine (`Apple Silicon` / `NVIDIA CUDA` / `Intel Mac`), active model, JEV routing mode (`Auto (JEV)` / `Auto · Quick` / `Auto · Deep`), live **Unified RAM or GPU VRAM bar**, live `tok/s`, and a **1-click `Unload` button** whenever a model is resident in memory. |
-| **3. Composer & Safety Bar** | Bottom center | Pick your active provider/model, set reasoning depth with **`QUICK \| THINK \| DEEP`** pills, check safety mode (**`Supervised`** / `approval-required` by default!), dictate with voice, attach screenshots/files, and send. |
-| **4. Host, IDE & Git Drawer** | Top right card | Shows which computer owns this thread (e.g., `Charles's MacBook Pro`), **Open in Cursor / IDE**, **Actions**, current Git branch, **Push & create PR**, and live `+insertions / -deletions` diff badge. |
+| Zone                            | Location       | What It Does                                                                                                                                                                                                                                                                                                               |
+| :------------------------------ | :------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. Project & Thread Sidebar** | Left rail      | Switch between projects, create threads (`+`), search conversations (`/`), jump to **Settings** (gear icon bottom-left), **Git**, **Activity**, **Board**, and **Usage**.                                                                                                                                                  |
+| **2. Live Local Compute Bar**   | Top right pill | Always-visible hardware & model ownership bar: shows engine (`Apple Silicon` / `NVIDIA CUDA` / `Intel Mac`), active model, JEV routing mode (`Auto (JEV)` / `Auto · Quick` / `Auto · Deep`), live **Unified RAM or GPU VRAM bar**, live `tok/s`, and a **1-click `Unload` button** whenever a model is resident in memory. |
+| **3. Composer & Safety Bar**    | Bottom center  | Pick your active provider/model, set reasoning depth with **`QUICK \| THINK \| DEEP`** pills, check safety mode (**`Supervised`** / `approval-required` by default!), dictate with voice, attach screenshots/files, and send.                                                                                              |
+| **4. Host, IDE & Git Drawer**   | Top right card | Shows which computer owns this thread (e.g., `Charles's MacBook Pro`), **Open in Cursor / IDE**, **Actions**, current Git branch, **Push & create PR**, and live `+insertions / -deletions` diff badge.                                                                                                                    |
 
 ---
 
@@ -108,6 +109,7 @@ Open **Settings → Appearance**:
 ![Settings — Appearance showing System/Light/Dark modes, 7 built-in themes, Create theme, and Add theme](./images/17-settings-appearance-themes.png)
 
 ### Choosing or Creating a Theme (Click-by-Click)
+
 1. **Mode (`System` / `Light` / `Dark`):** Follow macOS/Windows system appearance automatically or pin Light or Dark mode.
 2. **7 Built-In Themes:** Pick **Workshop Classic**, **Alstead** (default), **Orchid**, **Grove**, **Ocean**, **Ember**, or **Iris** — you can even pick separate light and dark halves independently.
 3. **Use Custom Colors Only (No Photo Required) or Build Your Own Theme:**
@@ -120,7 +122,7 @@ Scroll down to the **Background** section on **Settings → Appearance**:
 
 ![Settings — Appearance Background gallery showing 13 bundled scenic photographs plus Midnight, custom Upload a photo, and Contrast / Glass opacity sliders](./images/18-settings-appearance-scenes.png)
 
-1. **13 Bundled Offline Photographs + Midnight:** Choose from *Lake & clouds*, *Forest mist*, *Quiet boardwalk*, *Moss garden*, *Forest path*, *Autumn reflections*, *Open sky*, *Golden evening*, *Above the clouds*, *Coastal blue*, *Quiet shore*, *Winter waterfront*, and *Alpine*, plus *Midnight* or *None*. The sidebar and main workspace panels automatically switch to translucent frosted glass over your chosen photograph.
+1. **13 Bundled Offline Photographs + Midnight:** Choose from _Lake & clouds_, _Forest mist_, _Quiet boardwalk_, _Moss garden_, _Forest path_, _Autumn reflections_, _Open sky_, _Golden evening_, _Above the clouds_, _Coastal blue_, _Quiet shore_, _Winter waterfront_, and _Alpine_, plus _Midnight_ or _None_. The sidebar and main workspace panels automatically switch to translucent frosted glass over your chosen photograph.
 2. **Upload Your Own Photo:** Click **`Upload a photo`** to use any local `.jpg`, `.png`, or `.webp` image (kept strictly inside your local browser storage — never uploaded or synced off-device).
 3. **Fine-Tune Readability:** Adjust **Contrast** and **Glass opacity** sliders in real time so text and buttons stay crisp at any translucency level.
 
@@ -147,6 +149,7 @@ This track gets you running **100% private, `$0` local AI** on your own Mac or G
 Instead of guessing which local model is fastest or which model should handle quick questions vs. coding vs. deep reasoning, let Workshop measure your real hardware in ~20 seconds at **`$0.00`**.
 
 **Click-by-Click:**
+
 1. On **Settings → Local models**, locate the **Local Model Benchmark & JEV Lane Auto-Tuner** card.
 2. Confirm the safety badge: **`$0 Local · Sequential 1-at-a-time · Auto-Unloads RAM`** (Workshop strictly blocks non-loopback endpoints with `redirect: "error"`, tests only one model at a time so models never collide in RAM, and unloads each model immediately via `keep_alive: 0` when its run finishes).
 3. Click **`Run $0 Local Benchmark`**.
@@ -167,7 +170,8 @@ Return to the main workspace (click **`← Back`** in the bottom-left sidebar).
 ![Provider configuration and safety settings](./images/10-settings-providers.png)
 
 **Click-by-Click:**
-1. On any new draft thread, click a **Quick Runs** recipe card below the composer (e.g., *Review open PRs / diff*, *Triage & fix a bug*, *Build a feature*, or *Local private chat*). Workshop prefills a structured prompt and sets the recommended lane automatically.
+
+1. On any new draft thread, click a **Quick Runs** recipe card below the composer (e.g., _Review open PRs / diff_, _Triage & fix a bug_, _Build a feature_, or _Local private chat_). Workshop prefills a structured prompt and sets the recommended lane automatically.
 2. Adjust depth in one click using the **`QUICK | THINK | DEEP`** effort pills directly below the text box:
    - **`QUICK`**: Short answers, summaries, quick Q&A.
    - **`THINK`**: Balanced coding, debugging, refactoring, diff review.
@@ -205,6 +209,7 @@ Once you're comfortable running local models, unlock Alstead's signature superpo
 Click the **Local Compute Bar** pill in the top-right header (`Apple Silicon · qwen3.5-9b-quick · Auto (JEV) · 39/128 GB`) to open the **Task Model Switcher Popover**:
 
 **What you can control right from this popover (zero page navigation):**
+
 - **Live Memory Gauge:** Shows `UNIFIED RAM` on Apple Silicon (e.g., `39.2 / 128 GB (31%)`) or `VRAM` + GPU utilization on NVIDIA CUDA.
 - **Installed Local Models List:** Click any installed model to switch immediately; click **`Unload`** on any resident model (or the **`Unload`** button right on the top header pill) to immediately free memory (`keep_alive=0`).
 - **Auto-Switch by Task (JEV) Toggle:** Automatically selects the fastest sufficient local model for every prompt (`Quick`, `Code`, `Deep`, or `Vision` when images are attached).
@@ -217,10 +222,12 @@ Click the **Local Compute Bar** pill in the top-right header (`Apple Silicon · 
 You should **never** have to guess which model answered a turn or why. Test any prompt right inside the **Last JEV Routing Receipt** box at the bottom of the popover:
 
 **Example 1 — Fast Low-Stakes Prompt (`Quick` Lane):**
+
 1. Type `hey thanks, summarize this in one sentence` into the `Test JEV route` field and click **Route**.
 2. Inspect the live receipt: routes to **`QUICK`** (`tier:nano` / `fast`) on `qwen3.5-9b-quick:q4km` in **`<1ms`**.
 
 **Example 2 — High-Stakes Security/Database Prompt (`Stakes Guard` → `Deep` Lane):**
+
 1. Type `we leaked a production private key, verify DROP TABLE rollback` and click **Route**.
 2. Observe the amber **`Stakes Guard Active (High-Stakes Tripwire) [security, irreversible]`** banner: confidence escalates to **`96%`**, the top header pill flips to amber **`Auto · Deep`**, and Workshop automatically selects your flagship `Deep` model (`orcarouter/Qwen4-35B-A3B-abliterated:latest`).
 
@@ -244,13 +251,14 @@ Start every morning with an instant, grounded briefing of your active projects �
 ![Scheduled tasks and nightly local automation settings](./images/11-settings-scheduled-tasks.png)
 
 **Click-by-Click:**
+
 1. Open a new thread in Workshop — the **Morning Desk Brief** card sits cleanly above the **Quick Runs** deck.
 2. Click the **Refresh** (`↻`) button to run an immediate local synthesis:
    - Workshop reads only high-level local git pulse (branch names, 24h commit count, dirty file count) and open Agent Board card counts — **no source code diffs or private file paths ever leave your machine**.
    - Untrusted repo titles and commit subjects are wrapped in randomized 16-hex prompt-injection delimiters before local synthesis.
    - Synthesis runs **strictly on loopback local models (`127.0.0.1` / `localhost`)** and immediately unloads the model afterward (`RAM Unloaded` badge).
    - If no local model server is running, Workshop still generates a clean **Offline deterministic** brief automatically.
-3. Click any **Action Card** inside the brief (e.g., *Review dirty changes* or *Summarize 24h commits*) to prefill the composer with the exact task and matching effort pill in one click.
+3. Click any **Action Card** inside the brief (e.g., _Review dirty changes_ or _Summarize 24h commits_) to prefill the composer with the exact task and matching effort pill in one click.
 4. **Enable Opt-In Nightly Dreaming:** Toggle **`Nightly`** ON to automatically refresh your brief overnight (default 3:00 AM local time, `$0` local, auto-unloads RAM immediately on completion). Nightly Dreaming is **OFF by default** until you enable it.
 
 ---
@@ -268,6 +276,7 @@ Open **Settings → Source Control**:
 Workshop natively integrates with **6 Git hosts**: **GitHub** (`gh`), **GitLab** (`glab`), **Bitbucket**, **Azure DevOps** (`az`), **Forgejo**, and **GitCafe**.
 
 **Recommended Pro Settings:**
+
 - **Automatically pull:** Keeps default branches fresh when your checkout is clean.
 - **Remove agent credits when merging:** Optionally strips automated agent co-author trailers on merge/squash PRs.
 - **Default merge method:** Standardize squash, rebase, or merge commits across all projects.
@@ -275,6 +284,7 @@ Workshop natively integrates with **6 Git hosts**: **GitHub** (`gh`), **GitLab**
 ### Isolated Git Worktrees & Per-Turn Hidden-Ref Checkpoints
 
 When running multiple agents in parallel on the same repository:
+
 1. Click the branch selector underneath the composer (`Current checkout ▾`) and choose **New isolated worktree**. Each thread gets its own Git worktree so parallel agents never trample each other's uncommitted edits.
 2. Every agent turn automatically records a **hidden Git ref checkpoint** inside your repository.
 3. Open the right-hand **Changes** drawer to inspect inline diffs (`@pierre/diffs`), review PR guides, or **revert any single agent turn cleanly in one click** without touching your Git history.
@@ -290,6 +300,7 @@ Open **Settings → Scheduled Tasks** to automate recurring engineering workflow
 ![Settings — Scheduled Tasks configuration](./images/11-settings-scheduled-tasks.png)
 
 **Click-by-Click:**
+
 1. Choose scope at the top (`All projects` or a specific repo, across `All computers` or one host).
 2. Click **`+ New task`**.
 3. Define the prompt, cron schedule, target provider/local model, and approval policy.
@@ -312,7 +323,9 @@ Open **Settings → Connections** to inspect your host address, permissions, pai
 
 ### Windows 11 Native & WSL2 Dual-Mode + Verified Foldable Postures (`v1.6.8`)
 
-- **Windows 11 Native & WSL2 (`Ubuntu-24.04`):** Workshop runs natively on Windows 11 (NTFS Git worktrees with Developer Mode OFF, ConPTY terminals, `@napi-rs/keyring` DPAPI) and switches or pairs seamlessly with **WSL2 (`Ubuntu-24.04`) Dual-Mode** in **Settings → Connections**.
+- **Windows 11 Native & WSL2 (`Ubuntu-24.04`):** Workshop runs natively on Windows 11 (native top-right minimize/maximize/close controls matched to your theme chrome, 4-provider Welcome Wizard with **Codex**, **Claude**, **Grok**, and **Gemini (Antigravity)**, NTFS Git worktrees with Developer Mode OFF, ConPTY terminals, `@napi-rs/keyring` DPAPI) and switches or pairs seamlessly with **WSL2 (`Ubuntu-24.04`) Dual-Mode** in **Settings → Connections**.
+
+![Windows 11 Initial Setup Step 2 showing Codex, Claude, Grok, and Gemini Antigravity](./images/v1.6.8/v1.6.8-00bb8e596-win11-onboarding-providers.png)
 
 ![Windows 11 WSL2 Dual-Mode Settings showing Ubuntu-24.04 backend](./images/v1.6.8/v1.6.8-a062a3a06-win11-wsl-dual-mode-connections.png)
 
@@ -346,30 +359,30 @@ Open **Settings → Connections** to inspect your host address, permissions, pai
 
 ### Essential CLI Commands
 
-| Command | Purpose |
-| :--- | :--- |
-| `node apps/server/dist/bin.mjs serve` | Start the local Workshop server (`127.0.0.1:3773` by default). |
-| `node apps/server/dist/bin.mjs pair --label "phone"` | Mint a short-lived pairing link/code for another browser or device. |
-| `node scripts/benchmark-local-models.ts --json` | Run the `$0` sequential loopback Ollama benchmark directly from the CLI and print JSON metrics. |
-| `alstead import-t3-state` | One-time migration of conversations and settings from T3 Code. |
+| Command                                              | Purpose                                                                                         |
+| :--------------------------------------------------- | :---------------------------------------------------------------------------------------------- |
+| `node apps/server/dist/bin.mjs serve`                | Start the local Workshop server (`127.0.0.1:3773` by default).                                  |
+| `node apps/server/dist/bin.mjs pair --label "phone"` | Mint a short-lived pairing link/code for another browser or device.                             |
+| `node scripts/benchmark-local-models.ts --json`      | Run the `$0` sequential loopback Ollama benchmark directly from the CLI and print JSON metrics. |
+| `alstead import-t3-state`                            | One-time migration of conversations and settings from T3 Code.                                  |
 
 ### Key Local Files (`~/.alstead/workshop/userdata/`)
 
-| File / Directory | Permissions | Purpose |
-| :--- | :---: | :--- |
-| `statev2.sqlite` | `0600` | Primary local SQLite WAL database (threads, orchestration state, Agent Board, pairing links; `userdata/` locked to `0700`). |
-| `backups/sqlite/` | `0700` | Automatic daily WAL-safe `VACUUM INTO` backups (`0600` files; never blocks active writers). |
-| `settings.json` | `0644` | Registered local inference servers, providers, UI and workspace preferences. |
-| `task-routing-policy.json` | `0600` | Atomically persisted JEV auto-routing policy and `Quick`/`Code`/`Deep`/`Vision` lane assignments. |
-| `morning-brief.json` | `0600` | Atomically persisted `$0` local Morning Desk Brief and Nightly Dreaming toggle state. |
-| `secrets/` | `0700` | Local Ed25519 signing keys and secret request salts (never logged or synced unencrypted). |
+| File / Directory           | Permissions | Purpose                                                                                                                     |
+| :------------------------- | :---------: | :-------------------------------------------------------------------------------------------------------------------------- |
+| `statev2.sqlite`           |   `0600`    | Primary local SQLite WAL database (threads, orchestration state, Agent Board, pairing links; `userdata/` locked to `0700`). |
+| `backups/sqlite/`          |   `0700`    | Automatic daily WAL-safe `VACUUM INTO` backups (`0600` files; never blocks active writers).                                 |
+| `settings.json`            |   `0644`    | Registered local inference servers, providers, UI and workspace preferences.                                                |
+| `task-routing-policy.json` |   `0600`    | Atomically persisted JEV auto-routing policy and `Quick`/`Code`/`Deep`/`Vision` lane assignments.                           |
+| `morning-brief.json`       |   `0600`    | Atomically persisted `$0` local Morning Desk Brief and Nightly Dreaming toggle state.                                       |
+| `secrets/`                 |   `0700`    | Local Ed25519 signing keys and secret request salts (never logged or synced unencrypted).                                   |
 
 ### Quick Troubleshooting Matrix
 
-| Symptom | Fast Verified Fix |
-| :--- | :--- |
-| **Local models not appearing in top bar** | Open **Settings → Local models**, confirm Ollama (`127.0.0.1:11434/v1`) or LM Studio is running, and click **Scan again**. |
-| **MacBook RAM feels tight after a big local run** | Click the **`Unload`** button directly on the top-right **Local Compute Bar** (sends `keep_alive=0` immediately and reclaims unified memory). |
+| Symptom                                                     | Fast Verified Fix                                                                                                                                                                                                               |
+| :---------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Local models not appearing in top bar**                   | Open **Settings → Local models**, confirm Ollama (`127.0.0.1:11434/v1`) or LM Studio is running, and click **Scan again**.                                                                                                      |
+| **MacBook RAM feels tight after a big local run**           | Click the **`Unload`** button directly on the top-right **Local Compute Bar** (sends `keep_alive=0` immediately and reclaims unified memory).                                                                                   |
 | **Slow local responses on thinking models (Qwen3.5/Qwen4)** | Workshop automatically sends `reasoning_effort: "none"` for fast JSON/benchmark calls. For interactive quick chats, switch to the **`QUICK`** effort pill or let **Auto (JEV)** route trivial turns to your `Quick` lane model. |
-| **Benchmark skipped a server** | By design, `Run $0 Local Benchmark` strictly requires loopback URLs (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials or redirects so it can never incur cloud spend. |
-| **Want to reset a bad agent edit** | Open the right-hand **Changes** drawer and restore the previous hidden-ref turn checkpoint in one click. |
+| **Benchmark skipped a server**                              | By design, `Run $0 Local Benchmark` strictly requires loopback URLs (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials or redirects so it can never incur cloud spend.                                            |
+| **Want to reset a bad agent edit**                          | Open the right-hand **Changes** drawer and restore the previous hidden-ref turn checkpoint in one click.                                                                                                                        |

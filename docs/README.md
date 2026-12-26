@@ -1,15 +1,22 @@
 # Alstead Workshop docs
 
+## Start here
+
+- [**Complete End-to-End User Manual**](./USER-MANUAL.md)
+- [**Frequently Asked Questions (FAQ)**](./FAQ.md)
+- [**`v1.6.8` Screenshot Matrix by Device**](./images/v1.6.8/MANIFEST.md)
+
 ## Using Workshop
 
 - [Install Workshop](./user/install.md)
-- [Messages and context](./user/composer.md)
+- [Welcome wizard](./user/welcome-wizard.md)
+- [Messages, Persistent Mode & Voice](./user/composer.md)
 - [Working with threads](./user/thread-sidebar.md)
 - [Permission modes](./user/permission-modes.md)
 - [Terminal history](./user/terminal.md)
 - [Source control](./user/source-control.md)
 - [Project settings](./user/project-settings.md)
-- [Appearance and themes](./user/appearance.md)
+- [Appearance, themes & background scenes](./user/appearance.md)
 - [Keyboard shortcuts](./user/keybindings.md)
 - [SnapShots](./user/snap-shot.md)
 - [Visual replies](./user/html-renders.md)
@@ -22,8 +29,8 @@
 - [Outside agents (MCP)](./user/outside-agents.md)
 - [Running in the background](./user/background-service.md)
 - [Updating Workshop](./user/updating.md)
-- [Local models](./user/local-models.md)
-- Provider guides: [Codex](./user/providers-codex.md) · [Claude](./user/providers-claude.md) · [OpenCode](./user/providers-opencode.md) · [Antigravity](./user/providers-antigravity.md) · [Pi](./user/providers-pi.md) · [Muse Code](./user/providers-muse.md)
+- [Local models & `$0` benchmark](./user/local-models.md)
+- Provider guides: [Codex](./user/providers-codex.md) · [Claude](./user/providers-claude.md) · [ACP (`hermes-acp` & Registry)](./user/providers-acp.md) · [OpenCode](./user/providers-opencode.md) · [Antigravity / Gemini](./user/providers-antigravity.md) · [Pi](./user/providers-pi.md) · [Muse Code](./user/providers-muse.md)
 
 ---
 
