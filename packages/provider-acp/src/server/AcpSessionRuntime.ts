@@ -1614,7 +1614,7 @@ export const make = (
             ELECTRON_RUN_AS_NODE: "1",
             ALSTEAD_ACP_CGROUP_WRAPPER: "1",
           };
-    const spawnDetached = ownDetachedProcessGroup && effectivePlatform !== "win32";
+    const spawnDetached = ownDetachedProcessGroup && hostPlatform !== "win32";
     const child = yield* spawner
       .spawn(
         ChildProcess.make(containedSpawnCommand.command, containedSpawnCommand.args, {
@@ -1784,7 +1784,15 @@ export const make = (
     if (ownDetachedProcessGroup) {
       const forceTerminateOwnedProcessGroup =
         effectivePlatform === "win32"
-          ? terminateWindowsProcessTree(Number(child.pid))
+          ? hostPlatform === "win32"
+            ? terminateWindowsProcessTree(Number(child.pid))
+            : terminateWindowsProcessTree(Number(child.pid)).pipe(
+                Effect.ensuring(
+                  terminateDefaultProcessGroup(0, hostPlatform).pipe(
+                    Effect.ignoreCause({ log: true }),
+                  ),
+                ),
+              )
           : linuxCgroupLease !== undefined
             ? terminateLinuxCgroupLease(linuxCgroupLease)
             : options.ownDescendantProcessGroups === true

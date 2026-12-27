@@ -118,25 +118,34 @@ function attachListItemIndentationNormalizer(this: MarkdownParser) {
       return;
     }
     const markdown = file.value;
+    const stack: Array<{ node: MarkdownAstNode; source: string }> = [
+      { node: tree, source: markdown },
+    ];
 
-    const visit = (node: MarkdownAstNode, source: string) => {
+    while (stack.length > 0) {
+      const { node, source } = stack.pop()!;
       if (!node.children) {
-        return;
+        continue;
       }
-      node.children = node.children.flatMap((child) => {
+      const nextChildren: MarkdownAstNode[] = [];
+      const toVisit: Array<{ node: MarkdownAstNode; source: string }> = [];
+      for (const child of node.children) {
         if (isSameLineOverIndentedCode(child, node, source)) {
           const recovered = blocksFromIndentedCode(child, this);
           for (const block of recovered.blocks) {
-            visit(block, recovered.source);
+            nextChildren.push(block);
+            toVisit.push({ node: block, source: recovered.source });
           }
-          return recovered.blocks;
+        } else {
+          nextChildren.push(child);
+          toVisit.push({ node: child, source });
         }
-        visit(child, source);
-        return [child];
-      });
-    };
-
-    visit(tree, markdown);
+      }
+      node.children = nextChildren;
+      for (let i = toVisit.length - 1; i >= 0; i -= 1) {
+        stack.push(toVisit[i]!);
+      }
+    }
   };
 }
 

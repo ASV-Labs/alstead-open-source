@@ -60,15 +60,23 @@ function soleImageDescendant(node: MarkdownImageHastNode): MarkdownImageHastNode
     : undefined;
 }
 
-function markStandaloneImages(node: MarkdownImageHastNode) {
-  // A raw `<img>` on its own line reaches the root without a paragraph.
-  if (node.type === "root" || (node.tagName && STANDALONE_IMAGE_BLOCKS.has(node.tagName))) {
-    const image = soleImageDescendant(node);
-    if (image) image.properties = { ...image.properties, dataStandalone: true };
+function markStandaloneImages(root: MarkdownImageHastNode) {
+  const stack: MarkdownImageHastNode[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    // A raw `<img>` on its own line reaches the root without a paragraph.
+    if (node.type === "root" || (node.tagName && STANDALONE_IMAGE_BLOCKS.has(node.tagName))) {
+      const image = soleImageDescendant(node);
+      if (image) image.properties = { ...image.properties, dataStandalone: true };
+    }
+    const children = node.children;
+    if (children) {
+      for (let i = children.length - 1; i >= 0; i -= 1) {
+        const child = children[i];
+        if (child?.type === "element") stack.push(child);
+      }
+    }
   }
-  node.children?.forEach((child) => {
-    if (child.type === "element") markStandaloneImages(child);
-  });
 }
 
 /** Keep unmatched inline `<A>` placeholders from opening an HTML link over later blocks. */
@@ -76,7 +84,9 @@ function rehypePreserveBareAnchorPlaceholders() {
   return (tree: MarkdownImageHastNode) => {
     const anchors: Array<MarkdownImageHastNode | null> = [];
     let rawTextTag: string | undefined;
-    const visit = (node: MarkdownImageHastNode) => {
+    const stack: MarkdownImageHastNode[] = [tree];
+    while (stack.length > 0) {
+      const node = stack.pop()!;
       if (node.type === "raw" && typeof node.value === "string") {
         // Raw blocks can contain several tags. Consume whole tags, quoted attributes,
         // and comments so text resembling a closing anchor cannot pair a placeholder.
@@ -109,10 +119,15 @@ function rehypePreserveBareAnchorPlaceholders() {
           }
         }
       }
-      node.children?.forEach(visit);
-    };
+      const children = node.children;
+      if (children) {
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          const child = children[i];
+          if (child) stack.push(child);
+        }
+      }
+    }
 
-    visit(tree);
     for (const anchor of anchors) {
       if (anchor) anchor.type = "text";
     }
@@ -122,7 +137,9 @@ function rehypePreserveBareAnchorPlaceholders() {
 /** Carries authored image source metadata through the sanitizer to the image renderer. */
 function rehypePreserveImageSourceMeta() {
   return (tree: MarkdownImageHastNode) => {
-    const visit = (node: MarkdownImageHastNode) => {
+    const stack: MarkdownImageHastNode[] = [tree];
+    while (stack.length > 0) {
+      const node = stack.pop()!;
       const src = node.properties?.src;
       const title = node.properties?.title;
       if (node.type === "element" && node.tagName === "img") {
@@ -132,10 +149,15 @@ function rehypePreserveImageSourceMeta() {
           ...(typeof title === "string" ? { dataMarkdownTitle: title } : {}),
         };
       }
-      node.children?.forEach(visit);
-    };
+      const children = node.children;
+      if (children) {
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          const child = children[i];
+          if (child) stack.push(child);
+        }
+      }
+    }
 
-    visit(tree);
     markStandaloneImages(tree);
   };
 }
@@ -209,7 +231,9 @@ type MarkdownAstNode = {
 
 function remarkPreserveCodeMeta() {
   return (tree: MarkdownAstNode) => {
-    const visit = (node: MarkdownAstNode) => {
+    const stack: MarkdownAstNode[] = [tree];
+    while (stack.length > 0) {
+      const node = stack.pop()!;
       if (node.type === "code" && typeof node.meta === "string" && node.meta.trim().length > 0) {
         node.data = {
           ...node.data,
@@ -219,10 +243,14 @@ function remarkPreserveCodeMeta() {
           },
         };
       }
-      node.children?.forEach(visit);
-    };
-
-    visit(tree);
+      const children = node.children;
+      if (children) {
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          const child = children[i];
+          if (child) stack.push(child);
+        }
+      }
+    }
   };
 }
 
@@ -233,7 +261,11 @@ function remarkPreserveCodeMeta() {
  */
 function remarkNormalizeLinksAndTagInlineCode() {
   return (tree: MarkdownAstNode) => {
-    const visit = (node: MarkdownAstNode, insideLink: boolean) => {
+    const stack: Array<{ node: MarkdownAstNode; insideLink: boolean }> = [
+      { node: tree, insideLink: false },
+    ];
+    while (stack.length > 0) {
+      const { node, insideLink } = stack.pop()!;
       if (
         (node.type === "link" || node.type === "definition") &&
         typeof node.url === "string" &&
@@ -251,10 +283,14 @@ function remarkNormalizeLinksAndTagInlineCode() {
         };
       }
       const childInsideLink = insideLink || node.type === "link" || node.type === "linkReference";
-      node.children?.forEach((child) => visit(child, childInsideLink));
-    };
-
-    visit(tree, false);
+      const children = node.children;
+      if (children) {
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          const child = children[i];
+          if (child) stack.push({ node: child, insideLink: childInsideLink });
+        }
+      }
+    }
   };
 }
 

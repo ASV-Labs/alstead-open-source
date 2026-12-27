@@ -11,7 +11,12 @@ import { remarkGithubAlerts } from "@alstead/shared/markdownGithubAlerts";
 import { createIncrementalMarkdownPlugin } from "./markdown-incremental";
 import { remarkNormalizeListItemIndentation } from "@alstead/shared/markdownListIndentation";
 
-function render(source: string, incremental?: Plugin<[], Root>, parsedSources?: string[]) {
+function render(
+  source: string,
+  incremental?: Plugin<[], Root>,
+  parsedSources?: string[],
+  options?: { readonly captureTree?: boolean },
+) {
   let tree: Root | undefined;
   const observeParsing: Plugin<[], Root> = function () {
     const original = this.parser;
@@ -29,7 +34,7 @@ function render(source: string, incremental?: Plugin<[], Root>, parsedSources?: 
     <ReactMarkdown
       remarkPlugins={[
         observeParsing,
-        capture,
+        ...(options?.captureTree === false ? [] : [capture]),
         remarkGfm,
         remarkGithubAlerts,
         remarkNormalizeListItemIndentation,
@@ -251,8 +256,12 @@ describe("incremental Markdown parsing", () => {
   it("does not throw RangeError on deeply nested blockquotes (depth 1200)", () => {
     const incremental = createIncrementalMarkdownPlugin();
     const deepBlockquote = `${"> ".repeat(1200)}leaf\n\n`;
-    expect(() => render(deepBlockquote, incremental)).not.toThrow();
-    expect(() => render(`${deepBlockquote}after`, incremental)).not.toThrow();
+    expect(() =>
+      render(deepBlockquote, incremental, undefined, { captureTree: false }),
+    ).not.toThrow();
+    expect(() =>
+      render(`${deepBlockquote}after`, incremental, undefined, { captureTree: false }),
+    ).not.toThrow();
   });
 
   it("skips structuredClone on ordinary frozen blockquotes and loose lists", () => {

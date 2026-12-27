@@ -11,6 +11,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as NodeURL from "node:url";
@@ -54,7 +55,7 @@ const OLLAMA_ROOT = "http://127.0.0.1:11434";
 const OLLAMA_ENDPOINT = `${OLLAMA_ROOT}/v1`;
 const OUT_DIR =
   NodeProcess.env.PHASE1B_M3_OUT_DIR ||
-  "/Users/charlesbonetti/.gemini/antigravity/brain/4f94e767-b35d-4c99-a415-e147377b6a46/phase1b-m3-bench";
+  NodePath.join(NodeOS.tmpdir(), "alstead-bench", "phase1b-m3-bench");
 
 const PRIORITY_MODELS = [
   "qwen3.5-9b-quick:q4km",

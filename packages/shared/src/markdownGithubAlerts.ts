@@ -63,10 +63,23 @@ function readGithubAlert(node: MarkdownAstNode): void {
 
 export function remarkGithubAlerts() {
   return (tree: MarkdownAstNode) => {
-    const visit = (node: MarkdownAstNode) => {
-      node.children?.forEach(visit);
-      readGithubAlert(node);
-    };
-    visit(tree);
+    const stack: Array<{ node: MarkdownAstNode; visited: boolean }> = [
+      { node: tree, visited: false },
+    ];
+    while (stack.length > 0) {
+      const entry = stack.pop()!;
+      if (entry.visited) {
+        readGithubAlert(entry.node);
+        continue;
+      }
+      stack.push({ node: entry.node, visited: true });
+      const children = entry.node.children;
+      if (children) {
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          const child = children[i];
+          if (child) stack.push({ node: child, visited: false });
+        }
+      }
+    }
   };
 }

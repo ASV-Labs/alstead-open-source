@@ -13,6 +13,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalDateInEffect:off globalFetch:off globalTimers:off globalConsole:off globalConsoleInEffect:off preferSchemaOverJson:off
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as NodeUtil from "node:util";
@@ -56,7 +57,7 @@ const OLLAMA_ROOT = "http://127.0.0.1:11434";
 const OLLAMA_ENDPOINT = `${OLLAMA_ROOT}/v1`;
 const OUT_DIR =
   NodeProcess.env.PHASE1C_OUT_DIR ||
-  "/Users/charlesbonetti/.gemini/antigravity/brain/4f94e767-b35d-4c99-a415-e147377b6a46/phase1c-m4-bench";
+  NodePath.join(NodeOS.tmpdir(), "alstead-bench", "phase1c-m4-bench");
 
 const ALL_FIVE_MODELS = [
   "orcarouter/Qwen4-35B-A3B-abliterated:latest",
