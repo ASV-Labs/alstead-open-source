@@ -7,7 +7,7 @@ usage: release-mac-runtime-signing.py public-key
 Both read the Ed25519 private key (PKCS#8 PEM) from the WORKSHOP_RUNTIME_SIGNING_KEY environment
 variable, never from an argument, and never print it.
 
-public-key prints the base64 DER public key that builds bake as T3CODE_RELEASE_SIGNING_PUBLIC_KEY.
+public-key prints the base64 DER public key that builds bake as ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY.
 sign writes <runtime-dir>/SHA256SUMS.sig, refusing unless the key is the given public key (the one
 this release's servers bake). Run it after release-mac-runtime-sums.py.
 """
