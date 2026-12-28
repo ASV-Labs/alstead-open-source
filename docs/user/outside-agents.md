@@ -1,6 +1,28 @@
 # Outside agents
 
-Agents that Alstead Workshop did not start can work with a computer through its MCP
+Outside agents interact with Alstead in two distinct, complementary ways:
+
+1. **Drive a local Workshop computer (`/mcp`):** External agents (Claude Code, Codex, ChatGPT, bots) connect to your computer's own MCP server to read projects/threads and start or steer local runs.
+2. **Share Memory with Alstead Online (`/api/plane/mcp`):** Your local coding agents connect inbound over Streamable HTTP to **Alstead Online** (`https://alstead.asv-labs.com/api/plane/mcp`) using a scoped `Bearer alst_...` key (`health` + `memory`) so they share durable workspace memory without touching your local files or gaining email/billing powers. See [Alstead Online](./alstead-online.md).
+
+---
+
+## Option A: Shared Memory via Alstead Online (`/api/plane/mcp`)
+
+If you opt into [Alstead Online](./alstead-online.md), local coding CLIs on your machine can read and write workspace Memory (`About you`, `Company`, `Voice`, `People`, `Docs`) through Bridge 3:
+
+- **Endpoint:** `https://alstead.asv-labs.com/api/plane/mcp` (Streamable HTTP)
+- **Auth header:** `Authorization: Bearer alst_...`
+- **Scopes:** `health` and `memory` only — the key cannot send email, spend money, or run unticked tools, and can be paused, rotated, or revoked anytime on `/agents`.
+- **Hard security boundary:** Alstead Online never runs your local Workshop agents, never sees your local files, repos, threads, or provider sign-ins, and cannot stop a local Workshop process.
+
+In Alstead Online's **Workshop** (`/workshop`, Step 3) and **Agents** (`/agents`) pages, use the **5-client selector** (**Any MCP client**, **Claude Code**, **Codex**, **Cursor**, **Gemini CLI**, **OpenCode**) to copy the exact ready-to-run snippet for your client with your `alst_` key filled in.
+
+---
+
+## Option B: Drive a local Workshop computer (`/mcp`)
+
+Agents that Alstead Workshop did not start can work with a computer through its local MCP
 server. They can read projects and threads, start and message threads, and
 check which providers and models are available. This covers Claude Code or
 Codex in your own terminal, ChatGPT, and bots that support MCP. Each agent signs

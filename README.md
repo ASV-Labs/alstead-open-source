@@ -2,7 +2,7 @@
 
 **The local-first autonomous Personal Agent Harness & AI workstation — open source (Apache-2.0), zero mandatory account, zero telemetry.**
 
-Alstead Workshop runs local models and frontier agents directly on your machine and lets you drive them from the Electron desktop app (Apple Developer ID signed & notarized macOS `v1.6.7` release feed; `v1.6.8` verified across macOS Apple Silicon, Windows 11 Native & WSL2 Ubuntu-24.04, iPhone Duo 5-posture `iOS 27.3`, Android Foldables, and Wear OS), single-origin web app, foldable-ready mobile app (**Galaxy Z Fold**, **Pixel Fold**, & **Apple iPhone Duo**), and Wear OS companion. Start locally in 5 seconds with no account required — or opt into **Alstead Anywhere** (or self-host [`infra/relay`](./infra/relay/README.md) free forever) for phone/watch remote control, push notifications, and encrypted backup.
+Alstead Workshop runs local models and frontier agents directly on your machine and lets you drive them from the Electron desktop app (Apple Developer ID signed & notarized macOS `v1.6.7` release feed; `v1.6.8` source-verified across macOS Apple Silicon, Windows 11 Native & WSL2 Ubuntu-24.04, iPhone Duo 5-posture `iOS 27.3`, Android Foldables, and Wear OS), single-origin web app, foldable-ready mobile app (**Galaxy Z Fold**, **Pixel Fold**, & **Apple iPhone Duo**), and Wear OS companion. Start locally in 5 seconds with no account required — or opt into [**Alstead Online**](./docs/user/alstead-online.md) (`https://alstead.asv-labs.com`, also referred to as **Alstead Anywhere**), or self-host [`infra/relay`](./infra/relay/README.md) free forever, for multi-computer browser control, scoped `alst_` MCP memory keys, Team Agents Cloud Shadow directory, and managed phone/watch remote control.
 
 > **New here?** Read the [**Complete User Manual**](./docs/USER-MANUAL.md), browse the [**Complete FAQ**](./docs/FAQ.md), or explore the [**`v1.6.8` Screenshot Matrix**](./docs/images/v1.6.8/MANIFEST.md).
 
@@ -132,7 +132,7 @@ Measured live inside **Settings → Local models → Run `$0` Local Benchmark** 
 | `qwen3-coder-30b-a3b-abliterated:q5km`        | 20.2 GB | 3735 ms | 130.9 tok/s     | —                   |
 | `qwen3.8-27b-uncensored:q4km`                 | 15.7 GB | 3947 ms | 29.6 tok/s      | —                   |
 
-## Remote access: Direct, Self-Hosted Relay, or Alstead Anywhere
+## Remote access & Alstead Online (Option 3 — "Obsidian Playbook")
 
 Workshop supports every connectivity model without locking you in:
 
@@ -141,8 +141,21 @@ Workshop supports every connectivity model without locking you in:
    alstead serve --tailscale-serve   # expose on your tailnet over HTTPS
    alstead pair --tailscale          # print a pairing QR/link for phone or tablet
    ```
-2. **Self-Hosted Relay (free forever):** Deploy [`infra/relay`](./infra/relay/README.md) on your own infrastructure for encrypted remote relay, push notifications, and cross-device discovery.
-3. **Alstead Anywhere (optional):** Managed cloud relay, phone/watch push notifications, and planned encrypted off-device backup — strictly optional, never required for local open-source use.
+2. **Self-Hosted Relay (free forever):** Deploy [`infra/relay`](./infra/relay/README.md) on your own Cloudflare account for encrypted remote relay, push notifications, and cross-device discovery.
+3. **Alstead Online (`https://alstead.asv-labs.com` / Alstead Anywhere — strictly optional):** Hosted operating environment & PostgreSQL capability plane (invite-gated alpha, **free while in alpha**, nothing on sale yet; **Work** and **Board** are operator-lab gated; **Ledger** hides idle ticks by default with raw audit toggleable).
+
+### Hard Security Boundary & 6 Integration Bridges
+
+Alstead Online **never** runs local Workshop agents, **never** sees your local files, repositories, Workshop threads, or BYOS provider sign-ins, and **cannot** stop a local Workshop process. For direct Workshop computers, Alstead Online stores **only the computer's name and origin address** while `#token=...` stays in your browser URL fragment:
+
+1. **Direct pairing & embed (`@alstead/workshop-contract` v1):** `/.well-known/alstead-workshop/environment`, `?embed=alstead`, and `alstead:appearance` `postMessage`.
+2. **Optional managed remote access (`alstead connect`):** Short-lived `EdDSA` JWT (`connect:manage` / `connect:frame`), signed `POST /api/connect/allowance`, `MessagePort` token handoff, and free self-hostable `infra/relay`.
+3. **Shared Memory via inbound Streamable HTTP MCP (`/api/plane/mcp`):** Scoped `Bearer alst_...` keys (`health` + `memory`) with the 5-client selector (`Any MCP client`, `Claude Code`, `Codex`, `Cursor`, `Gemini CLI`, `OpenCode`).
+4. **Operator-lab bi-directional Board sync (`board__sync` on `/api/plane/mcp`):** Scoped `board_sync` key wired to Workshop **Settings → Connections → Alstead Board sync** (calling `tools/call` `board__sync` on `/api/plane/mcp`, while `/board` console UI uses `/api/plane/board` and `/api/plane/board/workshop/[id]/decide`); local execution remains in Workshop.
+5. **Team Agents / Co-Work Directory (`RFC-001`, `/team/agents`):** `L0–L4` Cloud Shadow directory (up to 16 KB), deterministic keyword lookup with no cloud AI inference, auto-secret scrubber, and escalation inbox (`L3`/`L4` live remote execution not active yet in alpha).
+6. **Signed release update feed & public routes:** `/workshop-updates/latest-mac.yml` (`v1.6.7` signed `.dmg` feed) plus `/download` and `/sponsors` — build artifacts only, zero telemetry.
+
+See the full [Alstead Online guide](./docs/user/alstead-online.md).
 
 ## Documentation, Manual & FAQ
 
@@ -152,6 +165,7 @@ Workshop supports every connectivity model without locking you in:
 
 Focused guides in [`docs/user/`](./docs/user):
 
+- [Alstead Online (optional hosted companion)](./docs/user/alstead-online.md) · [Board sync](./docs/user/board-sync.md)
 - [Install & first run](./docs/user/install.md) · [Welcome wizard](./docs/user/welcome-wizard.md) · [Appearance, themes & background scenes](./docs/user/appearance.md)
 - [Messages, Persistent Mode & Voice](./docs/user/composer.md) · [ACP providers (incl. `hermes-acp`)](./docs/user/providers-acp.md) · [Antigravity / Gemini](./docs/user/providers-antigravity.md)
 - [Local models & VRAM telemetry](./docs/user/local-models.md) · [Permission modes (`approval-required` default)](./docs/user/permission-modes.md)

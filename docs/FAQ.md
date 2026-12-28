@@ -38,8 +38,8 @@ Alstead unifies **local `$0` models + 9 frontier BYOS coding CLIs + Pro IDE tool
 
 Just like Obsidian gives away the full local-first core app free forever and charges only for optional Sync/Publish:
 
-- **Alstead Workshop is Apache-2.0 open source and `$0` forever** — zero mandatory account, zero feature paywalls, zero telemetry, plus a **free self-hostable Cloudflare Relay (`infra/relay`)**.
-- **Alstead Anywhere is strictly optional** — built for individuals and teams who prefer 1-click managed cellular relay, native push notifications / Live Activities, encrypted off-device `statev2.sqlite` backups, cross-machine `pgvector` memory sync, and append-only Team Audit Ledgers instead of operating their own infrastructure.
+- **Alstead Workshop is Apache-2.0 open source and `$0` forever** (`v1.6.8` source-verified across macOS Apple Silicon, Windows 11 Native + WSL2, iPhone Duo `iOS 27.3`, Android Foldables, and Wear OS; signed macOS `.dmg` feed on `v1.6.7`) — zero mandatory account, zero feature paywalls, zero telemetry, plus a **free self-hostable Cloudflare Relay (`infra/relay`)**.
+- **Alstead Online (`https://alstead.asv-labs.com` — also referred to as Alstead Anywhere) is strictly optional** — an optional hosted operating environment & PostgreSQL capability plane for multi-computer browser access, scoped `alst_` agent governance & `Needs you`, durable shared Memory over Streamable HTTP MCP, Team Agents (`RFC-001`) Cloud Shadow directory, append-only Ledger, operator-lab Board sync & bounded cloud Work, and planned 1-click managed remote access (`alstead connect`), push alerts, and encrypted off-device backup. Invite-gated and **free while in alpha** (nothing on sale yet). See [Alstead Online](./user/alstead-online.md).
 
 ### Q4. Do I ever have to create an Alstead account to use Workshop?
 
@@ -251,14 +251,27 @@ When previewing a local web app inside Workshop, runtime console/page errors are
 1. **Direct via LAN, SSH, or Tailscale** (`alstead serve --tailscale-serve` + `alstead pair --tailscale`).
 2. **Self-host `infra/relay`** — our Apache-2.0 open-source Cloudflare Worker relay included right in the repository.
 
-### Q34. Why would someone choose optional Alstead Anywhere instead of self-hosting?
+### Q34. What is Alstead Online (`https://alstead.asv-labs.com`), what is the hard security boundary, and what are all 6 integration bridges?
 
-Alstead Anywhere is for engineers and teams who value their time and want turnkey continuity:
+**Alstead Online** (also referred to as **Alstead Anywhere**) is the optional hosted operating environment & governance plane that sits beside local Workshop.
 
-- **1-Click Cellular Phone Relay (`alstead-connect.com`):** Works over 5G from anywhere with zero DNS, port-forwarding, or Cloudflare Worker maintenance (standalone cellular watch push planned).
-- **Push Notifications & Live Activities:** Instant phone alerts the second an agent finishes a long run or hits an approval gate (standalone cellular watch push planned).
-- **Cross-Machine `pgvector` Memory Sync & Encrypted Off-Device Backup (Planned):** Search hybrid memory across machines (isolated by 48-table PostgreSQL Row-Level Security), with encrypted off-device `statev2.sqlite` backups planned on the roadmap.
-- **Team Governance & Append-Only Audit Ledger:** Immutable attribution and cost settlement receipts for engineering teams.
+**Hard Security Boundary:**
+
+- Alstead Online **never** runs your local Workshop agents.
+- Alstead Online **never** sees your local files, repositories, Workshop threads, or BYOS provider sign-ins.
+- Alstead Online **cannot** stop a process running locally on your computer.
+- For direct Workshop computers, Alstead Online stores **only the computer's name and origin address**; one-time pairing tokens stay in the browser URL fragment (`#token=...`) and pass directly from browser to local Workshop.
+
+**The 6 Integration Bridges:**
+
+1. **Direct pairing & embed (`@alstead/workshop-contract` v1):** Probes `/.well-known/alstead-workshop/environment`, frames with `?embed=alstead`, and syncs theme via `alstead:appearance` `postMessage`.
+2. **Optional managed remote access (`alstead connect`):** Short-lived `EdDSA` JWT (`connect:manage` / `connect:frame`), signed `POST /api/connect/allowance`, and `MessagePort` token transfer (relay never reads Online's Postgres DB; `infra/relay` stays self-hostable free forever).
+3. **Shared Memory via inbound Streamable HTTP MCP (`/api/plane/mcp`):** Uses `Bearer alst_...` keys scoped to `health` + `memory` via the 5-client selector (`Any MCP client`, `Claude Code`, `Codex`, `Cursor`, `Gemini CLI`, `OpenCode`) on `/workshop` Step 3 and `/agents`.
+4. **Operator-lab bi-directional Board sync (`board__sync` on `/api/plane/mcp`):** Uses a `board_sync` key wired to Workshop **Settings → Connections → Alstead Board sync** (calling JSON-RPC `tools/call` `board__sync` on `/api/plane/mcp`, while `/board` UI uses `/api/plane/board` and `/api/plane/board/workshop/[id]/decide`); local execution remains in Workshop.
+5. **Team Agents / Co-Work Directory (`RFC-001`, `/team/agents`):** `L0–L4` Cloud Shadow directory (up to 16 KB), deterministic keyword lookup with no cloud AI inference, auto-secret scrubber, and escalation inbox (`L3`/`L4` live remote execution not active yet in alpha).
+6. **Signed release update feed & public routes:** `/workshop-updates/latest-mac.yml` (`v1.6.7` signed `.dmg` feed) plus `/download` and `/sponsors` — build artifacts only, zero telemetry.
+
+**Honest Alpha Limits:** Alstead Online is invite-gated and **free while in alpha** (`Free ($0)` vs planned `Personal $25/mo`; nothing on sale yet). **Work** (`/work`) and **Board** (`/board`) are operator-lab gated; **Ledger** (`/ledger`) hides idle `schedule.tick` (`count=0 code=ok`) rows by default with raw audit toggleable; and `L3`/`L4` live remote co-work execution is not active yet. See [Alstead Online](./user/alstead-online.md).
 
 ### Q35. What makes the Foldable and Galaxy Watch experience different from generic SSH apps?
 

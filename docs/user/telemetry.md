@@ -7,10 +7,11 @@ Workshop does read your provider sign-in files, such as `~/.codex/auth.json` and
 `~/.claude.json`, to run that provider and show its usage limits. That information goes only to
 the provider that owns the account.
 
-Workshop still connects to services it needs to work: the Alstead update server for update
-checks (which, like any web server, sees your IP address and app version), Alstead if you sign in
-with it, and the providers, Git hosts and connections you set up. Diagnostics go only where you
-point them, as described below.
+Workshop still connects to services it needs to work:
+
+- **Signed release update feed (`/workshop-updates/latest-mac.yml`):** Serves build metadata and signed/notarized macOS `.zip` update artifacts only (alongside public `/download` and `/sponsors` pages) with **zero telemetry**. Like any web server, the HTTP request sees your IP address and app version.
+- **Alstead Online (`https://alstead.asv-labs.com`), only if you opt in:** Under the hard security boundary, Alstead Online stores **only your computer's name and origin address** when you pair a Workshop computer directly (pairing `#token=...` stays in your browser URL fragment and never hits Alstead Online servers). Alstead Online **never** receives your local files, repositories, Workshop threads, or BYOS provider sign-ins, and cannot stop a local Workshop process. Its append-only **Ledger** (`/ledger`) records capability operations without message bodies, memory text, or secrets, and hides idle per-minute `schedule.tick` (`count=0 code=ok`) rows by default with a toggle for the full raw audit stream. See [Alstead Online](./alstead-online.md).
+- **Providers, Git hosts, and connections you set up:** Diagnostics go only where you point them, as described below.
 
 ## Export diagnostics to your own receiver
 

@@ -34,8 +34,9 @@ Alstead consists of two clean halves (**Option 3 — "The Obsidian Playbook"**):
    - Orchestrates **local models** (Ollama, llama.cpp, MLX, LM Studio, vLLM) AND **9 Bring-Your-Own-Subscription (BYOS) frontier CLIs** — 7 built-in drivers (**Claude Code, Codex, Grok, Cursor, OpenCode, Pi, Muse**), **Gemini CLI** via ACP Registry, and **Hermes** via Local ACP (`hermes-acp`) — side by side in one workspace.
    - Features **Persistent Mode (`ALPHA`)** durable SQLite multi-iteration execution with `SIGKILL` crash recovery, **HALO Hands-Free Desktop Control & Kokoro-82M Neural Voice** on macOS (`alstead-halo-hands` + `qwen2.5vl:7b` Grounder + 8 Kokoro studio voices + Whisper/Silero VAD + Slop-to-Prompt), **Co-Work & Team Agents (`L0–L4`)** with isolated guest worktrees and unconditional outbound secret scrubbing, **JEV Task-Aware Local Model Auto-Switching** (`Quick` / `Code` / `Deep` / `Vision`), the **6-domain Stakes Guard** (heuristic high-stakes tripwire), a **1-click `$0` Local Model Benchmark & JEV Lane Auto-Tuner**, **live Unified RAM / VRAM telemetry with 1-click `Unload`**, **`$0` Local Nightly Dreaming & Morning Desk Brief**, **Ghostty WASM terminal**, **6 Git hosts**, **isolated worktrees**, **per-turn hidden-ref checkpoints**, and **self-hostable Apache-2.0 Cloudflare Relay (`infra/relay`)**.
    - **Zero mandatory account. Zero analytics or telemetry enabled by default.**
-2. **Alstead Anywhere (Strictly Optional Managed Companion):**
-   - For engineers and teams who do not want to run their own relay infrastructure: 1-click managed cellular Phone/Foldable relay (`alstead-connect.com`), push notifications & Live Activities when agents need approval (standalone cellular watch push planned), cross-machine `pgvector` hybrid memory sync, an append-only Team Audit Ledger, and planned encrypted off-device `statev2.sqlite` backup.
+2. **Alstead Online (`https://alstead.asv-labs.com` / Alstead Anywhere — Strictly Optional Managed Companion):**
+   - For engineers and teams who want a browser-accessible hosted operating environment and capability plane beside their local machine: unified multi-computer desk, scoped `alst_` agent governance and `Needs you` human-in-the-loop approvals, durable shared Memory over Streamable HTTP MCP (`/api/plane/mcp` with 5-client selector), append-only **Ledger** (hiding idle ticks by default with raw audit toggleable), **Team Agents** (`RFC-001` `L0–L4` Cloud Shadow directory up to 16 KB, deterministic keyword lookup with no cloud AI inference), operator-lab **Board** sync (`board__sync` MCP tool on `/api/plane/mcp`) and bounded read-only **Work** lab, plus optional 1-click managed remote access (`alstead connect`), push notifications & Live Activities (standalone cellular watch push planned), and planned encrypted off-device `statev2.sqlite` backup.
+   - **Hard security boundary:** Alstead Online **never** runs local Workshop agents, **never** sees local files, repositories, threads, or provider sign-ins, and **cannot** stop a local Workshop process; for direct Workshop computers it stores only the computer's name and origin address while `#token=...` stays in your browser URL fragment. Invite-gated and **free while in alpha** (nothing on sale yet). See the [Alstead Online guide](./user/alstead-online.md).
 
 ---
 
@@ -335,7 +336,7 @@ Open **Settings → Connections** to inspect your host address, permissions, pai
 
 ![Android Pixel 9 Pro Fold Half-Open Book Posture (Agent Board)](./images/v1.6.8/v1.6.8-a062a3a06-android-pixel9fold-3-book-board.png)
 
-### Three Ways to Connect Remotely
+### Three Ways to Connect Remotely & Alstead Online's 6 Integration Bridges
 
 1. **Direct (LAN, SSH Tunnel, or Tailscale — Free Forever):**
    ```bash
@@ -344,8 +345,17 @@ Open **Settings → Connections** to inspect your host address, permissions, pai
    ```
 2. **Self-Hosted Cloudflare Relay (`infra/relay` — 100% Open Source, Free Forever):**
    - Deploy the included Apache-2.0 Cloudflare Worker under `infra/relay` on your own Cloudflare account for encrypted phone relay and push alerts without opening router ports.
-3. **Alstead Anywhere (`alstead.asv-labs.com` — Strictly Optional Managed Companion):**
-   - Zero-config managed cellular relay (`alstead-connect.com`), native phone push notifications & Live Activities when an agent hits an approval gate (standalone cellular watch push planned), cross-machine `pgvector` memory sync, Team Audit Ledger, and planned encrypted off-device `statev2.sqlite` backups.
+3. **Alstead Online (`https://alstead.asv-labs.com` / Alstead Anywhere — Strictly Optional Managed Companion):**
+   - Invite-gated and **free while in alpha** (`Free ($0)` vs planned `Personal $25/mo`; nothing on sale yet).
+   - **Hard security boundary:** Alstead Online **never** runs local Workshop agents, **never** sees your local files, repositories, Workshop threads, or provider sign-ins, and **cannot** stop a local Workshop process. Direct computers store only computer name and origin address while `#token=...` stays in your browser URL fragment.
+   - **All 6 Integration Bridges:**
+     1. **Direct pairing & embed (`@alstead/workshop-contract` v1):** `/.well-known/alstead-workshop/environment`, `?embed=alstead`, and `alstead:appearance` `postMessage`.
+     2. **Optional managed remote access (`alstead connect`):** Short-lived `EdDSA` JWT (`connect:manage` / `connect:frame`), signed `POST /api/connect/allowance`, and `MessagePort` token transfer (relay never reads Online's Postgres DB; `infra/relay` stays self-hostable).
+     3. **Shared Memory via inbound Streamable HTTP MCP (`/api/plane/mcp`):** Scoped `Bearer alst_...` keys (`health` + `memory`) with the 5-client selector (`Any MCP client`, `Claude Code`, `Codex`, `Cursor`, `Gemini CLI`, `OpenCode`) on `/workshop` Step 3 and `/agents`.
+     4. **Operator-lab bi-directional Board sync (`board__sync` on `/api/plane/mcp`):** Scoped `board_sync` key connected via **Settings → Connections → Alstead Board sync** (calling JSON-RPC `tools/call` `board__sync` on `/api/plane/mcp`, while `/board` UI uses `/api/plane/board` and `/api/plane/board/workshop/[id]/decide`; local execution stays in Workshop).
+     5. **Team Agents / Co-Work Directory (`RFC-001`, `/team/agents`):** `L0–L4` Cloud Shadow directory (up to 16 KB), deterministic keyword lookup with no cloud AI inference, auto-secret scrubber, and escalation inbox (`L3`/`L4` live remote execution not active yet in alpha).
+     6. **Signed release update feed & public routes:** `/workshop-updates/latest-mac.yml` (`v1.6.7` signed `.dmg` feed) plus `/download` and `/sponsors` — build artifacts only, zero telemetry.
+   - **Honest alpha limits:** **Work** (`/work`) and **Board** (`/board`) are operator-lab gated; **Ledger** (`/ledger`) hides idle `schedule.tick` (`count=0 code=ok`) ticks by default with raw audit toggleable. Read the full [Alstead Online guide](./user/alstead-online.md).
 
 ![Alstead Workshop public /download page in Alstead Slate Night theme](./images/14-cloud-download-night.png)
 
