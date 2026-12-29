@@ -14,8 +14,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import { expandHomePath } from "@alstead/provider-core/server/pathExpansion";
+import * as HostProcess from "@alstead/shared/HostProcess";
 
 export class WorkspaceRootNotExistsError extends Schema.TaggedError<WorkspaceRootNotExistsError>()(
   "WorkspaceRootNotExistsError",
@@ -117,7 +117,7 @@ export class WorkspacePaths extends Context.Service<
       WorkspacePathOutsideRootError
     >;
   }
->()("t3/workspace/WorkspacePaths") {}
+>()("@alstead/server/workspace/WorkspacePaths") {}
 
 function toPosixRelativePath(input: string): string {
   return input.replaceAll("\\", "/");
@@ -153,6 +153,12 @@ export const make = Effect.gen(function* () {
   const normalizeWorkspaceRoot: WorkspacePaths["Service"]["normalizeWorkspaceRoot"] = Effect.fn(
     "WorkspacePaths.normalizeWorkspaceRoot",
   )(function* (workspaceRoot, options) {
+    if (workspaceRoot.includes("\0")) {
+      return yield* new WorkspaceRootNotExistsError({
+        workspaceRoot,
+        normalizedWorkspaceRoot: workspaceRoot,
+      });
+    }
     const normalizedWorkspaceRoot = path.resolve(
       expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
     );
@@ -195,6 +201,12 @@ export const make = Effect.gen(function* () {
 
   const resolveRelativePathWithinRoot: WorkspacePaths["Service"]["resolveRelativePathWithinRoot"] =
     Effect.fn("WorkspacePaths.resolveRelativePathWithinRoot")(function* (input) {
+      if (input.workspaceRoot.includes("\0") || input.relativePath.includes("\0")) {
+        return yield* new WorkspacePathOutsideRootError({
+          workspaceRoot: input.workspaceRoot,
+          relativePath: input.relativePath,
+        });
+      }
       const normalizedInputPath = input.relativePath.trim();
       if (path.isAbsolute(normalizedInputPath)) {
         return yield* new WorkspacePathOutsideRootError({

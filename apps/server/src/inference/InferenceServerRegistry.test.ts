@@ -10,7 +10,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1060,5 +1060,142 @@ describe("InferenceServerRegistry — Responses API 400 guard, preflight health 
           reasoningEfforts: ["low", "medium", "high"],
         });
       }).pipe(Effect.scoped),
+  );
+
+  it("recognizes KV layouts for gemma4, qwen3.5, qwen3.6, and mistral sliding-window architectures", () => {
+    // gemma4: 5:1 sliding:global (60 layers -> 10 global, 50 sliding)
+    const gemma4 = InferenceServerRegistry.readOllamaShow({
+      model_info: {
+        "general.architecture": "gemma4",
+        "gemma4.block_count": 60,
+        "gemma4.attention.head_count": 16,
+        "gemma4.attention.head_count_kv": 8,
+        "gemma4.attention.key_length": 256,
+        "gemma4.attention.value_length": 256,
+        "gemma4.attention.sliding_window": 1024,
+      },
+    });
+    expect(gemma4.kvCacheBytesPerToken).toBe(10 * 8 * 512 * 2);
+    expect(gemma4.kvCacheWindowBytes).toBe(50 * 8 * 512 * 2 * 1024);
+
+    // qwen3.5 / qwen3.6: 3:1 hybrid (32 layers -> 8 global, 24 sliding)
+    for (const arch of ["qwen3.5", "qwen3.6"]) {
+      const qwen = InferenceServerRegistry.readOllamaShow({
+        model_info: {
+          "general.architecture": arch,
+          [`${arch}.block_count`]: 32,
+          [`${arch}.attention.head_count`]: 32,
+          [`${arch}.attention.head_count_kv`]: 8,
+          [`${arch}.attention.key_length`]: 128,
+          [`${arch}.attention.value_length`]: 128,
+          [`${arch}.attention.sliding_window`]: 4096,
+        },
+      });
+      expect(qwen.kvCacheBytesPerToken).toBe(8 * 8 * 256 * 2);
+      expect(qwen.kvCacheWindowBytes).toBe(24 * 8 * 256 * 2 * 4096);
+    }
+
+    // mistral: all layers sliding -> 0 per-token growth, bounded windowBytes
+    const mistral = InferenceServerRegistry.readOllamaShow({
+      model_info: {
+        "general.architecture": "mistral",
+        "mistral.block_count": 32,
+        "mistral.attention.head_count": 32,
+        "mistral.attention.head_count_kv": 8,
+        "mistral.attention.key_length": 128,
+        "mistral.attention.value_length": 128,
+        "mistral.attention.sliding_window": 4096,
+      },
+    });
+    expect(mistral.kvCacheBytesPerToken).toBe(0);
+    expect(mistral.kvCacheWindowBytes).toBe(32 * 8 * 256 * 2 * 4096);
+  });
+
+  it("distinguishes ECONNREFUSED, DNS, TLS, and timeout error classes in classifyProbeError and checkEndpointHealth", () => {
+    expect(InferenceServerRegistry.classifyProbeError({ cause: { code: "ECONNREFUSED" } })).toEqual(
+      { kind: "connection_refused", code: "ECONNREFUSED" },
+    );
+    expect(InferenceServerRegistry.classifyProbeError({ cause: { code: "ENOTFOUND" } })).toEqual({
+      kind: "dns_error",
+      code: "ENOTFOUND",
+    });
+    expect(InferenceServerRegistry.classifyProbeError({ cause: { code: "EAI_AGAIN" } })).toEqual({
+      kind: "dns_error",
+      code: "EAI_AGAIN",
+    });
+    expect(
+      InferenceServerRegistry.classifyProbeError({
+        cause: { code: "DEPTH_ZERO_SELF_SIGNED_CERT" },
+      }),
+    ).toEqual({ kind: "tls_error", code: "DEPTH_ZERO_SELF_SIGNED_CERT" });
+    expect(
+      InferenceServerRegistry.classifyProbeError({ cause: { code: "UND_ERR_CONNECT_TIMEOUT" } }),
+    ).toEqual({ kind: "timeout", code: "UND_ERR_CONNECT_TIMEOUT" });
+  });
+
+  it("models Qwen3.5/3.6 hybrid linear-attention KV ratio via full_attention_interval without sliding_window", () => {
+    const qwen35Linear = InferenceServerRegistry.readOllamaShow({
+      model_info: {
+        "general.architecture": "qwen3.5",
+        "qwen3.5.block_count": 32,
+        "qwen3.5.full_attention_interval": 4,
+        "qwen3.5.attention.head_count": 32,
+        "qwen3.5.attention.head_count_kv": 8,
+        "qwen3.5.attention.key_length": 128,
+        "qwen3.5.attention.value_length": 128,
+      },
+    });
+    // Only 32 / 4 = 8 full-attention layers allocate token-growing KV cache
+    expect(qwen35Linear.kvCacheBytesPerToken).toBe(8 * 8 * 256 * 2);
+    expect(qwen35Linear.kvCacheWindowBytes).toBeUndefined();
+  });
+
+  it.effect(
+    "unloads models from LM Studio via /api/v1/models/unload with graceful DELETE fallback",
+    () =>
+      Effect.gen(function* () {
+        const seenPaths: Array<string> = [];
+        const lmStudioV1 = yield* stubServer((request) => {
+          seenPaths.push(`${request.method} ${request.path}`);
+          if (request.method === "POST" && request.path === "/api/v1/models/unload") {
+            return { status: 200, json: { unloaded: true } };
+          }
+          return undefined;
+        });
+        const client = yield* HttpClient.HttpClient;
+        const v1Res = yield* InferenceServerRegistry.unloadLmStudioModel(
+          client,
+          `http://127.0.0.1:${lmStudioV1.port}`,
+          "",
+          InferenceServerId.make("lmstudio"),
+          "qwen3-coder-30b",
+        );
+        expect(v1Res.unloaded).toBe(true);
+        expect(seenPaths).toContain("POST /api/v1/models/unload");
+
+        const legacyPaths: Array<string> = [];
+        const lmStudioLegacy = yield* stubServer((request) => {
+          legacyPaths.push(`${request.method} ${request.path}`);
+          if (request.method === "POST" && request.path === "/api/v1/models/unload") {
+            return { status: 404 };
+          }
+          if (request.method === "DELETE" && request.path === "/api/v0/models/qwen3-coder-30b") {
+            return { status: 200, json: { ok: true } };
+          }
+          return undefined;
+        });
+        const legacyRes = yield* InferenceServerRegistry.unloadLmStudioModel(
+          client,
+          `http://127.0.0.1:${lmStudioLegacy.port}`,
+          "",
+          InferenceServerId.make("lmstudio-legacy"),
+          "qwen3-coder-30b",
+        );
+        expect(legacyRes.unloaded).toBe(true);
+        expect(legacyPaths).toEqual([
+          "POST /api/v1/models/unload",
+          "DELETE /api/v0/models/qwen3-coder-30b",
+        ]);
+      }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped),
   );
 });

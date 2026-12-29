@@ -29,6 +29,7 @@ export function WorkspaceFileWebPreview(props: { readonly uri: string | null }) 
         originWhitelist={["*"]}
         allowsBackForwardNavigationGestures
         allowsFullscreenVideo
+        contentInsetAdjustmentBehavior="automatic"
         setSupportMultipleWindows={false}
         startInLoadingState
         onLoadProgress={(event) => {

@@ -1,15 +1,15 @@
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
-import type { UsageProviderKind } from "@t3tools/contracts";
+import type { UsageProviderKind } from "@alstead/contracts";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import type { DailyTotals, HourlyTotals } from "@t3tools/shared/usageMerge";
+import type { DailyTotals, HourlyTotals } from "@alstead/shared/usageMerge";
 import {
   formatDayShort,
   formatHourShort,
   formatRelativeHourShort,
   formatTokens,
   formatUsd,
-} from "@t3tools/shared/usageFormat";
+} from "@alstead/shared/usageFormat";
 import { cn } from "~/lib/utils";
 import { PROVIDER_ORDER, PROVIDER_PRESENTATION } from "./usageProviders";
 import { observeResize } from "~/lib/observeResize";
@@ -165,17 +165,43 @@ function areaPath(line: string) {
  * peak leaves the tallest day drawn past the top of the plot, where it is
  * clipped.
  */
+const MIN_NORMAL_NUMBER = 2.2250738585072014e-308;
+
 export function niceScale(peak: number, count: number): { max: number; ticks: readonly number[] } {
-  if (peak <= 0) return { max: 0, ticks: [0] };
+  if (!Number.isFinite(peak) || peak <= 0 || !Number.isFinite(count) || count <= 0) {
+    return { max: 0, ticks: [0] };
+  }
 
   const rawStep = peak / count;
+  if (!Number.isFinite(rawStep) || rawStep < MIN_NORMAL_NUMBER) {
+    return { max: 0, ticks: [0] };
+  }
+
   const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  if (!Number.isFinite(magnitude) || magnitude <= 0) {
+    return { max: 0, ticks: [0] };
+  }
+
   const normalized = rawStep / magnitude;
+  if (!Number.isFinite(normalized) || normalized <= 0) {
+    return { max: 0, ticks: [0] };
+  }
+
   const step = (normalized > 5 ? 10 : normalized > 2 ? 5 : normalized > 1 ? 2 : 1) * magnitude;
+  if (!Number.isFinite(step) || step <= 0) {
+    return { max: 0, ticks: [0] };
+  }
 
   const max = Math.ceil(peak / step) * step;
+  if (!Number.isFinite(max) || max <= 0) {
+    return { max: 0, ticks: [0] };
+  }
+
   const ticks: number[] = [];
-  for (let value = 0; value <= max + step * 1e-6; value += step) ticks.push(value);
+  const maxTicks = Math.max(2, Math.ceil(count) * 4);
+  for (let value = 0; value <= max + step * 1e-6 && ticks.length < maxTicks; value += step) {
+    ticks.push(value);
+  }
   return { max, ticks };
 }
 

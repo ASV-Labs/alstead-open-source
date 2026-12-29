@@ -4,7 +4,7 @@ import {
   type InferenceServerModel,
   type ModelFitEstimate,
   servedModelFit,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { computerHardwareAtom } from "../../state/inference";

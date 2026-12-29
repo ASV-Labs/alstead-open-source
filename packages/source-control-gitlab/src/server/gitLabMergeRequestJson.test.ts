@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   decodeAwardEmojiJson,
+  decodeDiscussionsJson,
   decodeRepositoryBlobsJson,
   decodeCommitsJson,
   decodeMergeRequestDetailJson,
@@ -799,5 +800,51 @@ describe("decodeRepositoryBlobsJson", () => {
   it("fails on output that is not the query's shape", () => {
     expect(Result.isSuccess(decodeRepositoryBlobsJson("not json"))).toBe(false);
     expect(Result.isSuccess(decodeRepositoryBlobsJson(JSON.stringify({ errors: [] })))).toBe(false);
+  });
+});
+
+describe("GitLab nested array resilience", () => {
+  it("skips null or malformed reviewers, labels, and discussion notes without dropping the parent", () => {
+    const mrBatch = expectSuccess(
+      decodeMergeRequestListJson(
+        JSON.stringify([
+          {
+            iid: 11,
+            title: "Resilient MR",
+            web_url: "https://gitlab.example/group/repo/-/merge_requests/11",
+            source_branch: "feat",
+            target_branch: "main",
+            created_at: "2026-07-02T00:00:00Z",
+            updated_at: "2026-07-02T00:00:00Z",
+            reviewers: [null, { id: 1, username: "alice" }],
+            labels: [null, "bug"],
+          },
+        ]),
+      ),
+    );
+    expect(mrBatch.items).toHaveLength(1);
+    expect(mrBatch.items[0]?.reviewRequestLogins).toEqual(["alice"]);
+    expect(mrBatch.items[0]?.labels).toEqual([{ name: "bug", color: null }]);
+
+    const discussions = expectSuccess(
+      decodeDiscussionsJson(
+        JSON.stringify([
+          {
+            id: "disc-1",
+            notes: [
+              { id: 1, system: true },
+              {
+                id: 2,
+                body: "Valid note",
+                created_at: "2026-07-02T00:00:00Z",
+                position: { position_type: "text", new_path: "a.ts", new_line: 3 },
+              },
+            ],
+          },
+        ]),
+      ),
+    );
+    expect(discussions.threads).toHaveLength(1);
+    expect(discussions.threads[0]?.comments.map((c) => c.id)).toEqual(["2"]);
   });
 });

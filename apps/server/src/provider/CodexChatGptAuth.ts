@@ -7,8 +7,8 @@ import {
   type ChatGptReconnectProfile,
   type ChatGptTransferredProfile,
   type ProviderInstanceId,
-} from "@t3tools/contracts";
-import { codexCallbackUrl } from "@t3tools/shared/codexAuthHandoff";
+} from "@alstead/contracts";
+import { codexCallbackUrl } from "@alstead/shared/codexAuthHandoff";
 import * as Clock from "effect/Clock";
 import * as Exit from "effect/Exit";
 import { codexAuthCallbackPage, codexAuthReturnUrl } from "./CodexAuthCallbackPage.ts";
@@ -16,8 +16,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
-import type { ProviderAuthFlowContext } from "@t3tools/provider-core/server/providerAuthFlow";
+import * as ProviderAuthFlow from "@alstead/provider-core/server/providerAuthFlow";
+import type { ProviderAuthFlowContext } from "@alstead/provider-core/server/providerAuthFlow";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
 import { withChatGptSessionLock } from "./CodexChatGptSessionLock.ts";

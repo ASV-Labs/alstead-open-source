@@ -1,6 +1,7 @@
 package expo.modules.t3voiceambient
 
 import android.content.Context
+import android.graphics.Color
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -28,24 +29,50 @@ internal object AmbientWidgetStore {
 
   private val promptQueueLock = Any()
 
+  fun defaultSchemeForPackage(packageName: String): String = when {
+    packageName.endsWith(".dev") -> "alstead-dev"
+    packageName.endsWith(".preview") -> "alstead-preview"
+    else -> "alstead"
+  }
+
+  fun statusColorForTone(tone: String): Int = when (tone) {
+    "working" -> Color.parseColor("#3B82F6") // Workshop blue
+    "waiting" -> Color.parseColor("#F59E0B") // Workshop amber
+    "failed" -> Color.parseColor("#EF4444") // Workshop red
+    "done" -> Color.parseColor("#10B981") // Workshop emerald green
+    else -> Color.parseColor("#8E8E93") // Neutral gray for idle
+  }
+
   fun saveAmbientState(context: Context, stateJson: String, scheme: String) {
+    val defaultScheme = defaultSchemeForPackage(context.packageName)
+    val sanitizedScheme = scheme.trim().takeIf {
+      it.isNotEmpty() && isSchemeValidForPackage(it, context.packageName)
+    } ?: defaultScheme
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .edit()
       .putString(KEY_STATE_JSON, stateJson)
-      .putString(KEY_SCHEME, scheme.ifBlank { "alstead-preview" })
+      .putString(KEY_SCHEME, sanitizedScheme)
       .apply()
   }
 
-  fun readAmbientStateJson(context: Context): String? {
-    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+  fun readAmbientStateJson(context: Context): String? =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .getString(KEY_STATE_JSON, null)
-  }
 
   fun readScheme(context: Context): String {
-    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .getString(KEY_SCHEME, null)
-      ?.takeIf { it.isNotBlank() }
-      ?: "alstead-preview"
+      ?.trim()
+    if (!saved.isNullOrEmpty() && isSchemeValidForPackage(saved, context.packageName)) {
+      return saved
+    }
+    return defaultSchemeForPackage(context.packageName)
+  }
+
+  internal fun isSchemeValidForPackage(scheme: String, packageName: String): Boolean = when {
+    packageName.endsWith(".dev") -> scheme == "alstead-dev" || scheme == "haven-dev"
+    packageName.endsWith(".preview") -> scheme == "alstead-preview" || scheme == "haven-preview"
+    else -> scheme == "alstead" || scheme == "haven"
   }
 
   fun setWidgetPinnedProjectKey(context: Context, appWidgetId: Int, projectKey: String) {
@@ -55,10 +82,9 @@ internal object AmbientWidgetStore {
       .apply()
   }
 
-  fun getWidgetPinnedProjectKey(context: Context, appWidgetId: Int): String? {
-    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+  fun getWidgetPinnedProjectKey(context: Context, appWidgetId: Int): String? =
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .getString("$PREFIX_WIDGET_PIN$appWidgetId", null)
-  }
 
   fun clearWidgetPin(context: Context, appWidgetId: Int) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -110,8 +136,8 @@ internal object AmbientWidgetStore {
   }
 
   internal fun parsePendingPromptQueue(raw: String?): List<String> {
-    if (raw.isNullOrBlank()) return emptyList()
-    val arr = runCatching { JSONArray(raw) }.getOrElse { return emptyList() }
+    val arr = if (raw.isNullOrBlank()) null else runCatching { JSONArray(raw) }.getOrNull()
+    if (arr == null) return emptyList()
     val out = mutableListOf<String>()
     for (i in 0 until arr.length()) {
       if (!arr.isNull(i)) {
@@ -127,43 +153,51 @@ internal object AmbientWidgetStore {
   }
 
   fun parseProjects(stateJson: String?): List<AmbientProjectItem> {
-    if (stateJson.isNullOrBlank()) return emptyList()
-    val root = runCatching { JSONObject(stateJson) }.getOrNull() ?: return emptyList()
-    val projects = root.optJSONArray("projects") ?: return emptyList()
+    val root = if (stateJson.isNullOrBlank()) {
+      null
+    } else {
+      runCatching { JSONObject(stateJson) }.getOrNull()
+    }
+    val projects = root?.optJSONArray("projects") ?: return emptyList()
     val result = mutableListOf<AmbientProjectItem>()
     for (i in 0 until projects.length()) {
-      val item = projects.optJSONObject(i) ?: continue
-      val key = item.optNullableString("key") ?: continue
-      val environmentId = item.optNullableString("environmentId") ?: continue
-      val projectId = item.optNullableString("projectId") ?: continue
-      val projectTitle = item.optNullableString("projectTitle") ?: continue
-      result.add(
-        AmbientProjectItem(
-          key = key,
-          environmentId = environmentId,
-          projectId = projectId,
-          projectTitle = projectTitle,
-          computerLabel = item.optNonBlankString("computerLabel", "Computer"),
-          activeThreadId = item.optNullableString("activeThreadId"),
-          activeThreadTitle = item.optNullableString("activeThreadTitle"),
-          statusWord = item.optNonBlankString("statusWord", "Idle"),
-          statusTone = item.optNonBlankString("statusTone", "idle"),
-          subtitle = item.optNonBlankString("subtitle", DEFAULT_SUBTITLE)
-        )
-      )
+      projects.optJSONObject(i)?.let(::parseProjectItem)?.let(result::add)
     }
     return result
+  }
+
+  private fun parseProjectItem(item: JSONObject): AmbientProjectItem? {
+    val key = item.optNullableString("key")
+    val environmentId = item.optNullableString("environmentId")
+    val projectId = item.optNullableString("projectId")
+    val projectTitle = item.optNullableString("projectTitle")
+    val hasRequiredFields =
+      key != null && environmentId != null && projectId != null && projectTitle != null
+    return if (!hasRequiredFields) {
+      null
+    } else {
+      AmbientProjectItem(
+        key = key,
+        environmentId = environmentId,
+        projectId = projectId,
+        projectTitle = projectTitle,
+        computerLabel = item.optNonBlankString("computerLabel", "Computer"),
+        activeThreadId = item.optNullableString("activeThreadId"),
+        activeThreadTitle = item.optNullableString("activeThreadTitle"),
+        statusWord = item.optNonBlankString("statusWord", "Idle"),
+        statusTone = item.optNonBlankString("statusTone", "idle"),
+        subtitle = item.optNonBlankString("subtitle", DEFAULT_SUBTITLE)
+      )
+    }
   }
 
   fun resolveProjectForWidget(
     projects: List<AmbientProjectItem>,
     pinnedKey: String?
-  ): AmbientProjectItem? {
-    if (projects.isEmpty()) return null
-    if (!pinnedKey.isNullOrBlank()) {
-      projects.firstOrNull { it.key == pinnedKey }?.let { return it }
-    }
-    return projects.first()
+  ): AmbientProjectItem? = when {
+    projects.isEmpty() -> null
+    !pinnedKey.isNullOrBlank() -> projects.firstOrNull { it.key == pinnedKey } ?: projects.first()
+    else -> projects.first()
   }
 
   internal fun JSONObject.optNullableString(name: String): String? {
@@ -171,7 +205,6 @@ internal object AmbientWidgetStore {
     return optString(name).takeIf { it.isNotBlank() }
   }
 
-  internal fun JSONObject.optNonBlankString(name: String, fallback: String): String {
-    return optNullableString(name) ?: fallback
-  }
+  internal fun JSONObject.optNonBlankString(name: String, fallback: String): String =
+    optNullableString(name) ?: fallback
 }

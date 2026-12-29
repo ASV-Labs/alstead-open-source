@@ -4,7 +4,7 @@
  * instructions and tools come from this checkout. Pi declares the bridge's direct tools up front
  * and defers the rest behind its `tool_search`, which loads matches for the next call.
  */
-import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@alstead/provider-core/server/orchestrationInstructions";
 
 const OPENAI_COMPATIBLE_PREFIX = "openai-compatible:";
 export type OpenAiCompatibleModel = `openai-compatible:${string}`;

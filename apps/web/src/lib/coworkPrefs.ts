@@ -2,13 +2,13 @@ import {
   COWORK_WS_METHODS,
   type CoworkAccessTier,
   type GitCommitAttribution,
-} from "@t3tools/contracts";
-import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/contracts";
+import { createEnvironmentRpcCommand } from "@alstead/client-runtime/state/runtime";
 import {
   isGuestWorktreeBranch,
   normalizeHandle,
   parseGuestBranchOwner,
-} from "@t3tools/shared/agentAttribution";
+} from "@alstead/shared/agentAttribution";
 import { useSyncExternalStore } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime";

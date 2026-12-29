@@ -5,7 +5,7 @@ import {
   RunAttemptId,
   RunId,
   type OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as DateTime from "effect/DateTime";
 
 import {
@@ -13,6 +13,8 @@ import {
   cancelledTurnItemWork,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
+  previousTurnInterruptedOnFailure,
+  SERVER_FAILURE_INTERRUPT_NOTE,
   restartCancelledBackgroundWorkNote,
   restartContinuationNote,
   mergeRestartCancelledBackgroundWork,
@@ -234,4 +236,43 @@ it("counts a prompted mid-turn or chained continuation as delivering the note", 
     }),
     [],
   );
+});
+
+it("tells the next turn only after a failed run whose turn Alstead Workshop interrupted", () => {
+  const at = (seconds: number) => DateTime.makeUnsafe(seconds * 1000);
+  const started = (ordinal: number, extra: Partial<OrchestrationV2Run> = {}) =>
+    run(ordinal, claudeThread, {
+      startedAt: at(ordinal),
+      completedAt: at(ordinal + 0.5),
+      ...extra,
+    });
+  const turn = (source: OrchestrationV2Run, status: "interrupted" | "failed") => ({
+    runAttemptId: source.activeAttemptId!,
+    ordinal: source.ordinal,
+    status,
+  });
+  const failed = started(1, { status: "failed" });
+  const next = run(2, claudeThread, { status: "starting", startedAt: at(2), completedAt: null });
+  const told = (runs: ReadonlyArray<OrchestrationV2Run>, status: "interrupted" | "failed") =>
+    previousTurnInterruptedOnFailure({
+      run: runs.at(-1)!,
+      runs,
+      providerTurns: runs.filter((source) => source.id === failed.id).map((s) => turn(s, status)),
+    });
+
+  assert.isTrue(told([failed, next], "interrupted"));
+  // The provider failed the turn itself, so nothing was presented as the user's.
+  assert.isFalse(told([failed, next], "failed"));
+  // A user Stop interrupts the run, not fails it.
+  assert.isFalse(
+    previousTurnInterruptedOnFailure({
+      run: next,
+      runs: [started(1, { status: "interrupted" }), next],
+      providerTurns: [turn(failed, "interrupted")],
+    }),
+  );
+  const later = run(3, claudeThread, { status: "starting", startedAt: at(3), completedAt: null });
+  assert.isFalse(told([failed, started(2), later], "interrupted"));
+  assert.include(SERVER_FAILURE_INTERRUPT_NOTE, "Alstead Workshop");
+  assert.notInclude(SERVER_FAILURE_INTERRUPT_NOTE, "T3 Code");
 });

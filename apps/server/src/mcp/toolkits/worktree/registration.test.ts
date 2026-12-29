@@ -3,11 +3,12 @@ import * as CoworkService from "../../../cowork/CoworkService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as DeviceService from "../../../device/DeviceService.ts";
+import * as HaloService from "../../../halo/HaloService.ts";
 import * as ServerConfig from "../../../config.ts";
 import { expect, it } from "@effect/vitest";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { ProviderInstanceId, ThreadId } from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -41,6 +42,7 @@ const layerStubServices = Layer.mergeAll(
   Layer.mock(Orchestrator.OrchestratorV2)({}),
   Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
   Layer.mock(DeviceService.DeviceService)({}),
+  Layer.mock(HaloService.HaloService)({ isArmedForProfile: () => false }),
   Layer.mock(ThreadManagementService.ThreadManagementService)({}),
   Layer.mock(ProviderRegistry.ProviderRegistry)({}),
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
@@ -141,8 +143,8 @@ it.effect("production mcp layer lists worktree tools over http", () =>
       const payload = yield* decodeToolsListPayload(bodyText.match(/\{.*\}/s)![0]);
       const tools = payload.result.tools;
       const toolNames = tools.map((tool) => tool.name);
-      expect(toolNames).toContain("t3_worktree_handoff");
-      expect(toolNames).toContain("t3_worktree_status");
+      expect(toolNames).toContain("alstead_worktree_handoff");
+      expect(toolNames).toContain("alstead_worktree_status");
       // The worktree registration merges alongside the other toolkits rather
       // than replacing them.
       expect(toolNames).toContain("preview_status");
@@ -151,11 +153,11 @@ it.effect("production mcp layer lists worktree tools over http", () =>
       // The handoff tool mutates thread state, reaches the network (origin
       // fetch), and runs project setup scripts, so its MCP hints must not
       // promise a read-only, closed-world, non-destructive tool.
-      const handoff = tools.find((tool) => tool.name === "t3_worktree_handoff");
+      const handoff = tools.find((tool) => tool.name === "alstead_worktree_handoff");
       expect(handoff?.annotations?.readOnlyHint).toBe(false);
       expect(handoff?.annotations?.destructiveHint).toBe(true);
       expect(handoff?.annotations?.openWorldHint).toBe(true);
-      const status = tools.find((tool) => tool.name === "t3_worktree_status");
+      const status = tools.find((tool) => tool.name === "alstead_worktree_status");
       expect(status?.annotations?.readOnlyHint).toBe(true);
       expect(status?.annotations?.destructiveHint).toBe(false);
 

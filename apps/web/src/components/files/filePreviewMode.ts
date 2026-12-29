@@ -1,5 +1,5 @@
-import type { AssetResource, ProjectReadFileError, ScopedThreadRef } from "@t3tools/contracts";
-import { isAbsolutePath, workspaceRelativeFilePath } from "@t3tools/shared/path";
+import type { AssetResource, ProjectReadFileError, ScopedThreadRef } from "@alstead/contracts";
+import { isAbsolutePath, workspaceRelativeFilePath } from "@alstead/shared/path";
 
 /** Resolve workspace links before choosing between the explorer and a file preview. */
 export function resolveFilePreviewPath(path: string | null, cwd: string): string | null {
@@ -28,6 +28,34 @@ export function filePreviewReadErrorMessage(error: ProjectReadFileError): string
     default:
       return error.message;
   }
+}
+
+export const FILE_EDITOR_MIN_WIDTH = 280;
+export const FILE_EXPLORER_MIN_WIDTH = 200;
+export const FILE_EXPLORER_MAX_WIDTH = 720;
+
+export interface FileExplorerLayout {
+  /** Whether the explorer overlays the editor as a drawer so narrow panels never crush the code column. */
+  readonly overlay: boolean;
+  /** Maximum side-by-side width in pixels for the explorer, or null when not constrained side-by-side. */
+  readonly maxWidthPx: number | null;
+}
+
+export function resolveFileExplorerLayout(input: {
+  readonly containerWidth: number | null;
+  readonly previewOpen: boolean;
+}): FileExplorerLayout {
+  if (!input.previewOpen || input.containerWidth === null || input.containerWidth <= 0) {
+    return { overlay: false, maxWidthPx: null };
+  }
+  const maxSideBySideWidth = input.containerWidth - FILE_EDITOR_MIN_WIDTH;
+  if (maxSideBySideWidth < FILE_EXPLORER_MIN_WIDTH) {
+    return { overlay: true, maxWidthPx: null };
+  }
+  return {
+    overlay: false,
+    maxWidthPx: Math.min(FILE_EXPLORER_MAX_WIDTH, maxSideBySideWidth),
+  };
 }
 
 export function shouldShowFileExplorer(input: {

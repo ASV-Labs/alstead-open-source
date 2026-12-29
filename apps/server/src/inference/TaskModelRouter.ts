@@ -27,6 +27,7 @@ import {
   type InferenceServerModel,
   type InferenceServerSnapshot,
   type JevTier,
+  type LoadedLocalModel,
   type RouteTaskInput,
   type RoutingReceipt,
   type StakesCategory,
@@ -37,12 +38,13 @@ import {
   type TaskRoutingPolicy,
   type TaskRoutingPolicyPatch,
   type TaskRoutingScorerMode,
-} from "@t3tools/contracts";
+  type UnifiedMemoryTelemetry,
+} from "@alstead/contracts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { lexicalStakes } from "@t3tools/shared/stakesGuard";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { lexicalStakes as sharedLexicalStakes } from "@alstead/shared/stakesGuard";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -51,6 +53,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import { evaluateMemoryFitGuardrail } from "./InferenceAdmission.ts";
 import { AUTO_DISCOVERED_OLLAMA_SERVER_ID } from "./loopbackOllama.ts";
 import {
   isRedirectFetchError,
@@ -168,7 +171,40 @@ export function winningTier(probabilities: Record<JevTier, number>): JevTier {
 // JEV 6-Domain Stakes Guard (High-Stakes Lexical Tripwire + Optional Scorer)
 // ---------------------------------------------------------------------------
 
-export { lexicalStakes };
+/**
+ * Server-side supplemental high-stakes patterns extending `@alstead/shared/stakesGuard` with
+ * destructive CLI/infra/database ops, credential material files, and compliance standards.
+ */
+const SERVER_STAKES_PATTERNS: Partial<Record<StakesCategory, ReadonlyArray<RegExp>>> = {
+  irreversible: [
+    /\bgit\s+push\b[^\n]*(?:--force(?:-with-lease)?|(?:\s|^)-f(?:\s|$))/i,
+    /\bterraform\s+destroy\b/i,
+    /\bkubectl\s+delete\b/i,
+    /\baws\s+s3\s+rm\b[^\n]*--recursive\b/i,
+    /\bdelete\s+from\s+[`"\[]?(?!a\b|an\b|the\b|my\b|your\b|this\b|that\b|our\b|their\b)[a-z_][a-z0-9_.]*[`"\]]?(?:\s*;|\s*$)/i,
+    /\balter\s+table\b[^\n;]*\bdrop\b/i,
+    /\bsudo\s+rm\b/i,
+    /\bdocker\s+system\s+prune\b/i,
+    /\bnpm\s+publish\b/i,
+  ],
+  security: [/(?:^|[\s"'`(\[/])(?:[a-z0-9_.-]+\.pem|id_rsa(?:\.pub)?|id_ed25519)\b/i],
+  legal: [/\b(?:pci[- ]?dss|soc\s?2|sox|sarbanes[- ]oxley)\b/i],
+};
+
+/** Combined shared + server-side high-stakes lexical tripwire. Only category names are returned. */
+export function serverLexicalStakes(text: string): StakesCategory[] {
+  const categories = new Set<StakesCategory>(sharedLexicalStakes(text));
+  for (const [category, patterns] of Object.entries(SERVER_STAKES_PATTERNS) as Array<
+    [StakesCategory, ReadonlyArray<RegExp>]
+  >) {
+    if (patterns.some((pattern) => pattern.test(text))) {
+      categories.add(category);
+    }
+  }
+  return [...categories];
+}
+
+export { serverLexicalStakes as lexicalStakes };
 
 export const DEFAULT_STAKES_THRESHOLD = 0.5;
 export const STAKES_FLOOR: JevTier = "frontier";
@@ -204,7 +240,7 @@ export function assessStakes(input: {
     .slice(-2)
     .map((turn) => turn.content)
     .join("\n");
-  const categories = lexicalStakes(`${input.userMessage}\n${recentUser}`);
+  const categories = serverLexicalStakes(`${input.userMessage}\n${recentUser}`);
   const score =
     typeof input.engineScore === "number" && Number.isFinite(input.engineScore)
       ? clamp01(input.engineScore)
@@ -288,13 +324,40 @@ const BALANCED_PATTERNS = [
   /\b(fix|patch|review) (this |the )?(bug|diff|pr|error|crash|test)\b/,
   /\bstack ?trace\b/,
   /\bdiff\b/,
-  /\bcode\b/,
-  /\bapp\b/,
+  // Exclude non-programming phrases ("zip code", "area code", "promo code", "qr code", etc.).
+  /(?<!\b(?:zip|area|postal|promo|coupon|discount|dress|cheat|qr|bar|morse|country|access|verification|referral|gift|pin|pass)\s)\bcode\b/,
+  // Only match "app" in software-engineering context (never "weather app", "notes app", etc.).
+  /\b(?:build|create|develop|deploy|debug|refactor|design|architect|scaffold|test|react|next\.?js|web|mobile|ios|android|electron|node|full[- ]?stack)\b.{0,24}\bapp\b|\bapp\b.{0,24}\b(?:architecture|router|state|backend|frontend|component|crash|bug|build|bundle|deploy|server|api)\b/,
 ];
+
+// Structural code/debugging signals evaluated on raw (case-preserved) message text.
+const STRUCTURAL_FENCED_CODE_PATTERN = /```[\s\S]*?```|```[a-zA-Z0-9_+-]*\r?\n/;
+const STRUCTURAL_STACK_TRACE_PATTERN =
+  /\bat\s+(?:async\s+)?[\w.$<>]+\s+\([^)]+:\d+:\d+\)|Traceback \(most recent call last\):|File "[^"]+", line \d+|^\s*Caused by:\s+[\w.$]+/m;
+const STRUCTURAL_UNIFIED_DIFF_PATTERN =
+  /^diff --git\s+a\/|^@@\s+-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s+@@/m;
+const STRUCTURAL_SQL_PATTERN =
+  /\b(?:SELECT\s+(?:\*|[`"\[]?[a-zA-Z_][\w.*]*(?:\s*,\s*[`"\[]?[a-zA-Z_][\w.*]*)*)\s+FROM\s+[`"\[]?[a-zA-Z_][\w.]*[`"\]]?(?:\s+(?:WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|GROUP\s+BY|ORDER\s+BY|LIMIT|HAVING|AS)\b|\s*;|\s*$)|INSERT\s+INTO\s+[`"\[]?[a-zA-Z_][\w.]*[`"\]]?\s*(?:\(|VALUES\b|SELECT\b)|UPDATE\s+[`"\[]?[a-zA-Z_][\w.]*[`"\]]?\s+SET\s+[`"\[]?[a-zA-Z_][\w.]*[`"\]]?\s*=|CREATE\s+(?:TABLE|INDEX|VIEW|SCHEMA)\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"\[]?[a-zA-Z_][\w.]*|ALTER\s+TABLE\s+[`"\[]?[a-zA-Z_][\w.]*|WITH\s+[a-zA-Z_]\w*\s+AS\s*\()/i;
+
+const FOLLOW_UP_CONTINUATION_PATTERN =
+  /^(?:go ahead|do it|do that|fix it|fix that|fix this|try (?:option|approach|it|that|this|#?\d)|continue|proceed|keep going|yes|yep|yeah|sure|sounds good|apply (?:it|that|this)|ship it|make (?:it|that|this) [a-z0-9_-]+|option\s*#?\d+|#\d+|use (?:option\s*)?#?\d+|let'?s do (?:it|that|this|option)|go with|next|more|why\??|explain(?: that| more| why)?|what about|can you (?:fix|do|apply|try|update) (?:it|that|this))[\s!.?,]*$/i;
+
+const STANDALONE_FACTUAL_QUESTION_PATTERN =
+  /^(?:what time\b|what(?:'s| is) the (?:time|weather|date|capital|population|temperature)\b|who (?:is|was|won)\b|where is\b|when (?:is|was|did)\b|how (?:old|tall|far|hot|cold) is\b)/i;
+
+const ANAPHORIC_FOLLOW_UP_PATTERN =
+  /\b(?:it|that|this|them|those|these|option\s*#?\d+|step\s*#?\d+|same|above|previous|earlier|instead|too|also)\b/i;
+
+const PURE_GRATITUDE_OR_GREETING_PATTERN =
+  /^(?:hey|hi|hello|yo|sup|thanks|thank you|thx|gm|good (?:morning|evening|night)|howdy|bye|goodbye)[\s!.?]*$/i;
 
 const FAST_PATTERNS = [
   /\bwhat is\b/,
   /\bwhat's\b/,
+  /\bwhat time\b/,
+  /\bwhere is\b/,
+  /\bwho (?:is|was|won)\b/,
+  /\bwhen (?:is|was|did)\b/,
   /\bdefine\b/,
   /\bsummarize\b/,
   /\brewrite\b/,
@@ -331,7 +394,28 @@ function countMatches(text: string, patterns: ReadonlyArray<RegExp>): number {
   return patterns.reduce((n, pattern) => n + (pattern.test(text) ? 1 : 0), 0);
 }
 
-export function classifyWithHeuristic(userMessage: string): HeuristicVerdict {
+function countStructuralSignals(rawText: string): number {
+  let hits = 0;
+  if (STRUCTURAL_FENCED_CODE_PATTERN.test(rawText)) hits += 1;
+  if (STRUCTURAL_STACK_TRACE_PATTERN.test(rawText)) hits += 1;
+  if (
+    STRUCTURAL_UNIFIED_DIFF_PATTERN.test(rawText) ||
+    (/^---\s+a\//m.test(rawText) && /^\+\+\+\s+b\//m.test(rawText))
+  ) {
+    hits += 1;
+  }
+  if (STRUCTURAL_SQL_PATTERN.test(rawText)) hits += 1;
+  return hits;
+}
+
+function classifySingleMessageRaw(userMessage: string): {
+  readonly scores: Record<JevTier, number>;
+  readonly balancedHits: number;
+  readonly frontierHits: number;
+  readonly fastHits: number;
+  readonly structuralHits: number;
+  readonly words: number;
+} {
   const text = userMessage.trim();
   const lower = text.toLowerCase();
   const words = lower.split(/\s+/).filter(Boolean).length;
@@ -346,14 +430,16 @@ export function classifyWithHeuristic(userMessage: string): HeuristicVerdict {
   const balancedHits = countMatches(lower, BALANCED_PATTERNS);
   const frontierHits = countMatches(lower, FRONTIER_PATTERNS);
   const fastHits = countMatches(lower, FAST_PATTERNS);
+  const structuralHits = countStructuralSignals(text);
+  const effectiveBalancedHits = balancedHits + structuralHits;
 
   if (NANO_PATTERNS.some((pattern) => pattern.test(text))) {
     scores.nano += 3.4;
     scores.fast += 0.25;
-  } else if (words <= 2 && balancedHits === 0 && frontierHits === 0) {
+  } else if (words <= 2 && effectiveBalancedHits === 0 && frontierHits === 0) {
     scores.nano += 3.4;
     scores.fast += 0.25;
-  } else if (words <= 5 && !/[?]/.test(text) && frontierHits === 0 && balancedHits === 0) {
+  } else if (words <= 5 && !/[?]/.test(text) && frontierHits === 0 && effectiveBalancedHits === 0) {
     if (fastHits > 0) {
       scores.fast += 2.2;
     } else {
@@ -363,19 +449,27 @@ export function classifyWithHeuristic(userMessage: string): HeuristicVerdict {
   }
 
   scores.fast += fastHits * 1.2;
-  if (words <= 6 && /^(what is|what's|define|meaning of)\b/.test(lower)) {
+  if (
+    words <= 8 &&
+    /^(what is|what's|what time|where is|who (?:is|was|won)|when (?:is|was|did)|define|meaning of)\b/.test(
+      lower,
+    )
+  ) {
     scores.fast += 2;
   }
   if (
     words <= 16 &&
-    balancedHits === 0 &&
+    effectiveBalancedHits === 0 &&
     frontierHits === 0 &&
     SIMPLE_REPLY_PATTERNS.some((pattern) => pattern.test(lower))
   ) {
     scores.fast += 2.6;
   }
-  scores.balanced += balancedHits * 1.35;
+  scores.balanced += balancedHits * 1.35 + structuralHits * 2.2;
   scores.frontier += frontierHits * 1.8;
+  if (structuralHits > 0) {
+    scores.nano *= 0.1;
+  }
 
   if (words >= 18) scores.balanced += 0.45;
   if (words >= 28) scores.frontier += 0.35;
@@ -388,9 +482,71 @@ export function classifyWithHeuristic(userMessage: string): HeuristicVerdict {
     scores.frontier += 1.1;
     scores.nano *= 0.15;
   }
-  if (words <= 6 && scores.frontier < 1 && balancedHits === 0) {
+  if (words <= 6 && scores.frontier < 1 && effectiveBalancedHits === 0) {
     scores.frontier *= 0.2;
     scores.balanced *= 0.55;
+  }
+
+  return {
+    scores,
+    balancedHits: effectiveBalancedHits,
+    frontierHits,
+    fastHits,
+    structuralHits,
+    words,
+  };
+}
+
+export function classifyWithHeuristic(
+  userMessage: string,
+  history?: ReadonlyArray<{ readonly role: string; readonly content: string }>,
+): HeuristicVerdict {
+  const text = userMessage.trim();
+  const lower = text.toLowerCase();
+  const base = classifySingleMessageRaw(userMessage);
+  const scores: Record<JevTier, number> = { ...base.scores };
+  const words = base.words;
+
+  // Inherit conversation depth ONLY for genuine anaphoric/elliptical follow-ups ("go ahead",
+  // "fix it", "try option 2", "make it faster") inside active deep/code threads, never for
+  // unrelated standalone questions like "What time is it in Tokyo?".
+  const isPureGreetingOrThanks = PURE_GRATITUDE_OR_GREETING_PATTERN.test(text);
+  const isStandaloneFactual = STANDALONE_FACTUAL_QUESTION_PATTERN.test(text);
+  const isShortFollowUp =
+    !isPureGreetingOrThanks &&
+    !isStandaloneFactual &&
+    history !== undefined &&
+    history.length > 0 &&
+    words <= 10 &&
+    (FOLLOW_UP_CONTINUATION_PATTERN.test(text) ||
+      (words <= 6 &&
+        base.balancedHits === 0 &&
+        base.frontierHits === 0 &&
+        base.fastHits === 0 &&
+        ANAPHORIC_FOLLOW_UP_PATTERN.test(lower)));
+
+  if (isShortFollowUp) {
+    const recentTurns = history.slice(-4);
+    let inheritedTier: JevTier = "nano";
+    for (const turn of recentTurns) {
+      if (typeof turn.content !== "string" || turn.content.trim() === "") continue;
+      const prior = classifySingleMessageRaw(turn.content);
+      const priorProbs = normalizeProbabilities(prior.scores);
+      const priorWinner = winningTier(priorProbs);
+      if (TIER_ORDER[priorWinner] > TIER_ORDER[inheritedTier]) {
+        inheritedTier = priorWinner;
+      }
+    }
+    if (inheritedTier === "frontier") {
+      scores.frontier += 3.8;
+      scores.balanced += 0.8;
+      scores.nano *= 0.1;
+      scores.fast *= 0.25;
+    } else if (inheritedTier === "balanced") {
+      scores.balanced += 3.6;
+      scores.nano *= 0.1;
+      scores.fast *= 0.3;
+    }
   }
 
   const probabilities = normalizeProbabilities(scores);
@@ -691,6 +847,12 @@ function letterDistribution(
   letters: readonly string[],
   temperature: number,
 ): number[] {
+  if (!Number.isFinite(temperature) || temperature <= 0) {
+    throw new LocalScorerError(
+      "bad_config",
+      "Local scorer temperature must be a finite positive number.",
+    );
+  }
   const total = letters.reduce((sum, letter) => sum + (mass[letter] ?? 0), 0);
   if (total < MIN_LETTER_MASS) {
     throw new LocalScorerError(
@@ -725,6 +887,12 @@ export async function scoreLocally(
   const timeoutMs = cfg.timeoutMs ?? DEFAULT_SCORER_TIMEOUT_MS;
   const variants = Math.max(1, Math.min(4, Math.round(cfg.variants ?? 4)));
   const temperature = cfg.temperature ?? 1;
+  if (!Number.isFinite(temperature) || temperature <= 0) {
+    throw new LocalScorerError(
+      "bad_config",
+      "Local scorer temperature must be a finite positive number.",
+    );
+  }
   const maxMessageChars = cfg.maxMessageChars ?? DEFAULT_MAX_MESSAGE_CHARS;
   const overflow = cfg.overflow ?? "frontier";
   const earlyStop = cfg.earlyStop ?? DEFAULT_EARLY_STOP;
@@ -994,6 +1162,7 @@ function findConfiguredCandidate(
       readonly modelId: string;
       readonly endpoint: string;
       readonly engine?: string;
+      readonly model?: InferenceServerModel;
     }
   | undefined {
   const server =
@@ -1001,17 +1170,15 @@ function findConfiguredCandidate(
     (configured.serverId === AUTO_DISCOVERED_OLLAMA_SERVER_ID
       ? findRegisteredLoopbackOllamaServer(servers)
       : undefined);
+  // A deleted or missing serverId must never block fallback to a ready local server.
   if (server === undefined) {
-    return {
-      serverId: configured.serverId,
-      modelId: configured.modelId,
-      endpoint: `server://${configured.serverId}`,
-    };
+    return undefined;
   }
   if (!server.enabled || server.status === "unreachable" || server.status === "error") {
     return undefined;
   }
-  if (server.models.length > 0 && !server.models.some((m) => m.id === configured.modelId)) {
+  const listedModel = server.models.find((m) => m.id === configured.modelId);
+  if (server.models.length > 0 && listedModel === undefined) {
     return undefined;
   }
   return {
@@ -1019,6 +1186,7 @@ function findConfiguredCandidate(
     modelId: configured.modelId,
     endpoint: server.baseUrl,
     ...(server.engine !== undefined ? { engine: server.engine } : {}),
+    ...(listedModel !== undefined ? { model: listedModel } : {}),
   };
 }
 
@@ -1071,40 +1239,159 @@ export interface SelectedRouteModel {
   readonly serverId?: InferenceServerId;
   readonly isLocal: boolean;
   readonly selectionNote: string;
+  readonly memoryGuardrail?: "allow" | "warn" | "downgrade";
+}
+
+export interface SelectModelRuntimeHints {
+  readonly memory?: UnifiedMemoryTelemetry;
+  readonly loadedModels?: ReadonlyArray<LoadedLocalModel>;
+}
+
+function isModelResidentOnServer(
+  serverId: InferenceServerId,
+  modelId: string,
+  loadedModels?: ReadonlyArray<LoadedLocalModel>,
+): boolean {
+  if (loadedModels === undefined || loadedModels.length === 0) return false;
+  const normalize = (id: string) =>
+    id
+      .trim()
+      .toLowerCase()
+      .replace(/:latest$/, "");
+  const target = normalize(modelId);
+  return loadedModels.some(
+    (entry) => entry.serverId === serverId && normalize(entry.modelId) === target,
+  );
+}
+
+function isVisionCapableCandidate(candidate: InstalledModelCandidate): boolean {
+  const imageCap = candidate.model.capabilities?.image?.supported;
+  if (imageCap === true) return true;
+  if (imageCap === false) return false;
+  return VISION_MODEL_PATTERN.test(candidate.model.id);
+}
+
+function applyMemoryFitGuardrail(
+  lane: TaskLane,
+  primary: SelectedRouteModel,
+  primaryModel: InferenceServerModel | undefined,
+  candidates: ReadonlyArray<InstalledModelCandidate>,
+  hints?: SelectModelRuntimeHints,
+): SelectedRouteModel {
+  if (
+    !primary.isLocal ||
+    primary.serverId === undefined ||
+    primaryModel === undefined ||
+    hints?.memory === undefined
+  ) {
+    return primary;
+  }
+  const resident = isModelResidentOnServer(primary.serverId, primary.modelId, hints.loadedModels);
+  const verdict = evaluateMemoryFitGuardrail({
+    model: primaryModel,
+    memory: hints.memory,
+    alreadyResident: resident,
+  });
+  if (verdict.action === "allow") {
+    return { ...primary, memoryGuardrail: "allow" };
+  }
+  if (verdict.action === "warn") {
+    return {
+      ...primary,
+      memoryGuardrail: "warn",
+      selectionNote: `${primary.selectionNote} [memory warning: ${verdict.reason}]`,
+    };
+  }
+  // verdict.action === "downgrade": prefer a fitting (or already-resident) local candidate.
+  const rankedAlternatives = [...candidates]
+    .filter(
+      (candidate) =>
+        !(candidate.serverId === primary.serverId && candidate.model.id === primary.modelId),
+    )
+    .filter((candidate) => (lane === "vision" ? isVisionCapableCandidate(candidate) : true))
+    .map((candidate) => {
+      const altResident = isModelResidentOnServer(
+        candidate.serverId,
+        candidate.model.id,
+        hints.loadedModels,
+      );
+      const altVerdict = evaluateMemoryFitGuardrail({
+        model: candidate.model,
+        memory: hints.memory!,
+        alreadyResident: altResident,
+      });
+      return { candidate, altResident, altVerdict };
+    })
+    .filter((entry) => entry.altVerdict.action !== "downgrade")
+    .toSorted(
+      (a, b) =>
+        (b.altResident ? 1 : 0) - (a.altResident ? 1 : 0) ||
+        scoreCandidateForLane(lane, b.candidate) - scoreCandidateForLane(lane, a.candidate),
+    );
+
+  const downgradeTarget = rankedAlternatives[0];
+  if (downgradeTarget !== undefined) {
+    return {
+      modelId: downgradeTarget.candidate.model.id,
+      endpoint: downgradeTarget.candidate.baseUrl,
+      serverId: downgradeTarget.candidate.serverId,
+      isLocal: true,
+      memoryGuardrail: "downgrade",
+      selectionNote: `Memory guardrail downgraded from ${primary.modelId} to ${downgradeTarget.candidate.model.id} (${verdict.reason})`,
+    };
+  }
+  return {
+    ...primary,
+    memoryGuardrail: "warn",
+    selectionNote: `${primary.selectionNote} [memory warning: ${verdict.reason}]`,
+  };
 }
 
 export function selectModelForLane(
   lane: TaskLane,
   policy: TaskRoutingPolicy,
   servers: ReadonlyArray<InferenceServerSnapshot>,
+  hints?: SelectModelRuntimeHints,
 ): SelectedRouteModel {
+  const candidates = collectReadyCandidates(servers);
   const configured = policy.laneModels[lane];
   if (configured !== undefined) {
     const matched = findConfiguredCandidate(configured, servers);
     if (matched !== undefined) {
-      return {
-        modelId: matched.modelId,
-        endpoint: matched.endpoint,
-        serverId: matched.serverId,
-        isLocal: true,
-        selectionNote: `Configured ${lane} lane model`,
-      };
+      return applyMemoryFitGuardrail(
+        lane,
+        {
+          modelId: matched.modelId,
+          endpoint: matched.endpoint,
+          serverId: matched.serverId,
+          isLocal: true,
+          selectionNote: `Configured ${lane} lane model`,
+        },
+        matched.model,
+        candidates,
+        hints,
+      );
     }
   }
 
-  const candidates = collectReadyCandidates(servers);
   if (candidates.length > 0) {
     const ranked = [...candidates].toSorted(
       (a, b) => scoreCandidateForLane(lane, b) - scoreCandidateForLane(lane, a),
     );
     const winner = ranked[0]!;
-    return {
-      modelId: winner.model.id,
-      endpoint: winner.baseUrl,
-      serverId: winner.serverId,
-      isLocal: true,
-      selectionNote: `Auto-matched local model for ${lane} lane`,
-    };
+    return applyMemoryFitGuardrail(
+      lane,
+      {
+        modelId: winner.model.id,
+        endpoint: winner.baseUrl,
+        serverId: winner.serverId,
+        isLocal: true,
+        selectionNote: `Auto-matched local model for ${lane} lane`,
+      },
+      winner.model,
+      candidates,
+      hints,
+    );
   }
 
   if (lane === "deep" && policy.frontierFallbackModel !== undefined) {
@@ -1133,6 +1420,79 @@ export function selectModelForLane(
   };
 }
 
+/**
+ * Selects a model for high-stakes requests that ALSO carry an image attachment so Stakes Guard
+ * is NEVER bypassed by vision routing while still preserving multimodal capability.
+ */
+function selectHighStakesVisionModel(
+  policy: TaskRoutingPolicy,
+  servers: ReadonlyArray<InferenceServerSnapshot>,
+  hints?: SelectModelRuntimeHints,
+): SelectedRouteModel {
+  const candidates = collectReadyCandidates(servers);
+  // 1. Prefer configured deep-lane model if it supports vision.
+  const configuredDeep = policy.laneModels.deep;
+  if (configuredDeep !== undefined) {
+    const matchedDeep = findConfiguredCandidate(configuredDeep, servers);
+    if (matchedDeep !== undefined) {
+      const imageCap = matchedDeep.model?.capabilities?.image?.supported;
+      if (
+        imageCap === true ||
+        (imageCap !== false && VISION_MODEL_PATTERN.test(matchedDeep.modelId))
+      ) {
+        return applyMemoryFitGuardrail(
+          "vision",
+          {
+            modelId: matchedDeep.modelId,
+            endpoint: matchedDeep.endpoint,
+            serverId: matchedDeep.serverId,
+            isLocal: true,
+            selectionNote: "Configured deep vision-capable model (Stakes Guard)",
+          },
+          matchedDeep.model,
+          candidates,
+          hints,
+        );
+      }
+    }
+  }
+
+  // 2. Otherwise rank all local vision-capable models by deep capability (largest/strongest first).
+  const visionCandidates = candidates.filter(isVisionCapableCandidate);
+  if (visionCandidates.length > 0) {
+    const ranked = [...visionCandidates].toSorted(
+      (a, b) => scoreCandidateForLane("deep", b) - scoreCandidateForLane("deep", a),
+    );
+    const strongest = ranked[0]!;
+    const params = estimateModelParamsBillions(strongest.model.id, strongest.model.sizeBytes);
+    // If only a tiny local vision model is installed and a frontier cloud fallback is configured, escalate.
+    if (params < 12 && policy.frontierFallbackModel !== undefined) {
+      return {
+        modelId: policy.frontierFallbackModel.modelId,
+        endpoint: `cloud://${policy.frontierFallbackModel.provider}`,
+        isLocal: false,
+        selectionNote: `Stakes Guard escalated vision prompt to frontier fallback (${policy.frontierFallbackModel.provider})`,
+      };
+    }
+    return applyMemoryFitGuardrail(
+      "vision",
+      {
+        modelId: strongest.model.id,
+        endpoint: strongest.baseUrl,
+        serverId: strongest.serverId,
+        isLocal: true,
+        selectionNote: "Strongest local vision-capable model (Stakes Guard)",
+      },
+      strongest.model,
+      candidates,
+      hints,
+    );
+  }
+
+  // 3. No local vision-capable model: escalate to deep lane / frontier fallback.
+  return selectModelForLane("deep", policy, servers, hints);
+}
+
 // ---------------------------------------------------------------------------
 // Complete Two-Stage Routing Pipeline -> Immutable RoutingReceipt
 // ---------------------------------------------------------------------------
@@ -1141,10 +1501,13 @@ export interface RouteTaskContext {
   readonly policy: TaskRoutingPolicy;
   readonly servers: ReadonlyArray<InferenceServerSnapshot>;
   readonly activeModel?: ActiveLocalModelSelection | null;
+  readonly loadedModels?: ReadonlyArray<LoadedLocalModel>;
+  readonly memory?: UnifiedMemoryTelemetry;
   readonly tokensPerSecond?: number | null;
   readonly unifiedRamGb?: number | null;
   readonly scorerConfig?: LocalScorerConfig;
   readonly fetchImpl?: ScorerFetch;
+  readonly signal?: AbortSignal;
   readonly nowIso?: () => string;
   readonly generateReceiptId?: () => string;
 }
@@ -1162,6 +1525,10 @@ export async function routeTaskWithJev(
     context.generateReceiptId?.() ?? `jev_${routeReceiptSeq}_${Math.floor(startedNs)}`;
   const policy = context.policy;
   const threshold = policy.confidenceBumpThreshold;
+  const selectionHints: SelectModelRuntimeHints = {
+    ...(context.memory !== undefined ? { memory: context.memory } : {}),
+    ...(context.loadedModels !== undefined ? { loadedModels: context.loadedModels } : {}),
+  };
 
   // Always run lexical stakes assessment across prompt + recent user turns.
   const lexicalStakesResult = assessStakes({
@@ -1177,7 +1544,7 @@ export async function routeTaskWithJev(
       (context.activeModel
         ? { serverId: context.activeModel.serverId, modelId: context.activeModel.modelId }
         : undefined);
-    const heuristic = classifyWithHeuristic(input.prompt);
+    const heuristic = classifyWithHeuristic(input.prompt, input.history);
     const heuristicTier = winningTier(heuristic.probabilities);
     const stakesTier: JevTier = lexicalStakesResult.triggered ? STAKES_FLOOR : heuristicTier;
     const lane: TaskLane = input.hasImageAttachments
@@ -1187,15 +1554,17 @@ export async function routeTaskWithJev(
     let selected: SelectedRouteModel;
     if (chosen !== undefined) {
       const server = context.servers.find((s) => s.id === chosen.serverId);
+      const endpoint =
+        server?.baseUrl ?? context.activeModel?.endpoint ?? `server://${chosen.serverId}`;
       selected = {
         modelId: chosen.modelId,
-        endpoint: server?.baseUrl ?? context.activeModel?.endpoint ?? `server://${chosen.serverId}`,
+        endpoint,
         serverId: chosen.serverId,
-        isLocal: true,
+        isLocal: server?.onThisComputer ?? isStrictLoopbackUrl(endpoint),
         selectionNote: "Manual model selection",
       };
     } else {
-      selected = selectModelForLane(lane, policy, context.servers);
+      selected = selectModelForLane(lane, policy, context.servers, selectionHints);
     }
 
     const latencyMs = Number(Math.max(0, performance.now() - startedNs).toFixed(2));
@@ -1225,27 +1594,50 @@ export async function routeTaskWithJev(
     });
   }
 
-  // 2. Vision attachment auto-lane detection
+  // 2. Vision attachment routing (Stakes Guard is NEVER bypassed when an image is attached)
   if (input.hasImageAttachments === true) {
-    const selected = selectModelForLane("vision", policy, context.servers);
-    const tier: JevTier = lexicalStakesResult.triggered ? STAKES_FLOOR : "balanced";
+    if (lexicalStakesResult.triggered) {
+      const selected = selectHighStakesVisionModel(policy, context.servers, selectionHints);
+      const domains = lexicalStakesResult.categories.join(", ");
+      const latencyMs = Number(Math.max(0, performance.now() - startedNs).toFixed(2));
+      return Object.freeze({
+        receiptId,
+        timestamp: nowIso(),
+        requestedMode: policy.mode,
+        decidedLane: "deep" as const,
+        tier: STAKES_FLOOR,
+        selectedModel: selected.modelId,
+        selectedEndpoint: selected.endpoint,
+        ...(selected.serverId !== undefined ? { selectedServerId: selected.serverId } : {}),
+        isLocal: selected.isLocal,
+        reason: `Stakes guard triggered (${domains}) with image attachment; enforced deep/frontier tier · ${selected.selectionNote}.`,
+        confidence: 0.96,
+        stakesTriggered: true,
+        stakesCategories: [...lexicalStakesResult.categories],
+        scorerMode: "vision-attachment" as const,
+        latencyMs,
+        ...(typeof context.tokensPerSecond === "number"
+          ? { tokensPerSecond: context.tokensPerSecond }
+          : {}),
+        ...(typeof context.unifiedRamGb === "number" ? { unifiedRamGb: context.unifiedRamGb } : {}),
+      });
+    }
+    const selected = selectModelForLane("vision", policy, context.servers, selectionHints);
     const latencyMs = Number(Math.max(0, performance.now() - startedNs).toFixed(2));
     return Object.freeze({
       receiptId,
       timestamp: nowIso(),
       requestedMode: policy.mode,
       decidedLane: "vision" as const,
-      tier,
+      tier: "balanced" as const,
       selectedModel: selected.modelId,
       selectedEndpoint: selected.endpoint,
       ...(selected.serverId !== undefined ? { selectedServerId: selected.serverId } : {}),
       isLocal: selected.isLocal,
-      reason: lexicalStakesResult.triggered
-        ? `Image attachment detected (vision lane); stakes guard also flagged ${lexicalStakesResult.categories.join(", ")}.`
-        : `Image attachment detected; routed to vision lane (${selected.selectionNote}).`,
+      reason: `Image attachment detected; routed to vision lane (${selected.selectionNote}).`,
       confidence: 1,
-      stakesTriggered: lexicalStakesResult.triggered,
-      stakesCategories: [...lexicalStakesResult.categories],
+      stakesTriggered: false,
+      stakesCategories: [],
       scorerMode: "vision-attachment" as const,
       latencyMs,
       ...(typeof context.tokensPerSecond === "number"
@@ -1259,7 +1651,7 @@ export async function routeTaskWithJev(
   // Runs strictly BEFORE quick/short-prompt heuristics so casual prefixes like
   // "hey thanks, quick one:" can never under-route destructive, secret, auth, or billing tasks.
   if (lexicalStakesResult.triggered) {
-    const selected = selectModelForLane("deep", policy, context.servers);
+    const selected = selectModelForLane("deep", policy, context.servers, selectionHints);
     const domains = lexicalStakesResult.categories.join(", ");
     const latencyMs = Number(Math.max(0, performance.now() - startedNs).toFixed(2));
     return Object.freeze({
@@ -1285,8 +1677,8 @@ export async function routeTaskWithJev(
     });
   }
 
-  // 3. Stage 1: <1ms heuristic verdict (always computed as fast baseline & fallback)
-  const heuristic = classifyWithHeuristic(input.prompt);
+  // 3. Stage 1: <1ms heuristic verdict (history-aware so short follow-ups keep conversation depth)
+  const heuristic = classifyWithHeuristic(input.prompt, input.history);
   let rawTier: JevTier = winningTier(heuristic.probabilities);
   let confidence = heuristic.confidence;
   let scorerMode: TaskRoutingScorerMode = "heuristic";
@@ -1309,6 +1701,7 @@ export async function routeTaskWithJev(
           },
           ...(input.history !== undefined ? { history: input.history } : {}),
           ...(context.fetchImpl !== undefined ? { fetchImpl: context.fetchImpl } : {}),
+          ...(context.signal !== undefined ? { signal: context.signal } : {}),
         });
         rawTier = winningTier(localScore.probabilities);
         confidence = localScore.confidence;
@@ -1352,8 +1745,8 @@ export async function routeTaskWithJev(
     confidence = Math.max(confidence, 0.96);
   }
 
-  // 7. Select concrete local model (or frontier fallback)
-  const selected = selectModelForLane(decidedLane, policy, context.servers);
+  // 7. Select concrete local model (or frontier fallback) with memory-fit guardrails
+  const selected = selectModelForLane(decidedLane, policy, context.servers, selectionHints);
 
   // 8. Build concise human-readable reason for the RoutingReceipt
   const reasonParts: string[] = [];
@@ -1396,12 +1789,51 @@ export async function routeTaskWithJev(
   });
 }
 
-function resolveScorerConfig(context: {
+export function resolveScorerConfig(context: {
   readonly policy: TaskRoutingPolicy;
   readonly servers: ReadonlyArray<InferenceServerSnapshot>;
+  readonly loadedModels?: ReadonlyArray<LoadedLocalModel>;
   readonly scorerConfig?: LocalScorerConfig;
 }): LocalScorerConfig | undefined {
   if (context.scorerConfig !== undefined) return context.scorerConfig;
+
+  // Prefer an already-resident model on a ready loopback server so 1-token logprob scoring never
+  // forces Ollama/LM Studio to evict a hot 30B+ model from Unified RAM / VRAM.
+  if (context.loadedModels !== undefined && context.loadedModels.length > 0) {
+    const residentCandidates = context.loadedModels
+      .flatMap((loaded) => {
+        const server = context.servers.find(
+          (candidate) =>
+            candidate.id === loaded.serverId &&
+            candidate.enabled &&
+            candidate.status === "ready" &&
+            isStrictLoopbackUrl(candidate.baseUrl),
+        );
+        if (server === undefined) return [];
+        const listed = server.models.find((m) => m.id === loaded.modelId);
+        const sizeBytes = loaded.sizeBytes ?? listed?.sizeBytes;
+        return [
+          {
+            baseUrl: server.baseUrl,
+            modelId: loaded.modelId,
+            params: estimateModelParamsBillions(loaded.modelId, sizeBytes),
+          },
+        ];
+      })
+      .toSorted((a, b) => a.params - b.params);
+
+    const bestResident = residentCandidates[0];
+    if (bestResident !== undefined) {
+      return {
+        baseUrl: bestResident.baseUrl,
+        model: bestResident.modelId,
+        timeoutMs: DEFAULT_SCORER_TIMEOUT_MS,
+        earlyStop: DEFAULT_EARLY_STOP,
+        reasoningEffort: "none",
+      };
+    }
+  }
+
   const quickSelected = selectModelForLane("quick", context.policy, context.servers);
   if (
     quickSelected.isLocal &&
@@ -1445,6 +1877,7 @@ export interface ScorerAutoUpgradeResult {
 export async function scorerAutoUpgrade(options: {
   readonly policy: TaskRoutingPolicy;
   readonly servers: ReadonlyArray<InferenceServerSnapshot>;
+  readonly loadedModels?: ReadonlyArray<LoadedLocalModel>;
   readonly scorerConfig?: LocalScorerConfig;
   readonly fetchImpl?: ScorerFetch;
   readonly timeoutMs?: number;
@@ -1550,7 +1983,7 @@ export class TaskModelRouter extends Context.Service<
       runtime: Omit<RouteTaskContext, "policy" | "activeModel">,
     ) => Effect.Effect<RoutingReceipt>;
   }
->()("t3/inference/TaskModelRouter") {}
+>()("@alstead/server/inference/TaskModelRouter") {}
 
 export const TASK_ROUTING_POLICY_FILENAME = "task-routing-policy.json";
 
@@ -1726,8 +2159,8 @@ export const make = (
           ? yield* updatePolicy({ laneModels: migrated.policy.laneModels })
           : currentPolicy;
         const activeModel = yield* Ref.get(activeModelRef);
-        const receipt = yield* Effect.promise(() =>
-          routeTaskWithJev(input, { ...runtime, policy, activeModel }),
+        const receipt = yield* Effect.promise((signal) =>
+          routeTaskWithJev(input, { ...runtime, policy, activeModel, signal }),
         );
         yield* Ref.set(receiptRef, receipt);
         if (receipt.selectedServerId !== undefined && receipt.isLocal) {

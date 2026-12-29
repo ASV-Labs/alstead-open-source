@@ -1,6 +1,6 @@
-import { T3_PROJECT_FILE_NAME, type EnvironmentId, type T3ProjectFile } from "@t3tools/contracts";
-import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
-import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
+import { T3_PROJECT_FILE_NAME, type EnvironmentId, type T3ProjectFile } from "@alstead/contracts";
+import { parseT3ProjectFile } from "@alstead/shared/t3ProjectFile";
+import { executeAtomQuery } from "@alstead/client-runtime/state/runtime";
 
 import {
   getProjectFileQueryAtom,
@@ -9,7 +9,7 @@ import {
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 
 /**
- * Read and decode the project's checked-in `t3.json`.
+ * Read and decode the project's checked-in `alstead.json`.
  *
  * Imperative counterpart to `useT3ProjectFileState` for the new-thread path,
  * which resolves defaults at call time rather than render time. The file

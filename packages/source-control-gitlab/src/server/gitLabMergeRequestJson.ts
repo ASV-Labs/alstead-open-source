@@ -17,10 +17,10 @@ import type {
   PullRequestReviewThread,
   PullRequestReviewerCandidate,
   PullRequestState,
-} from "@t3tools/contracts";
-import { TrimmedNonEmptyString } from "@t3tools/contracts";
-import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
-import { decodeJsonResult } from "@t3tools/shared/schemaJson";
+} from "@alstead/contracts";
+import { TrimmedNonEmptyString } from "@alstead/contracts";
+import { quoteGitPatchPath } from "@alstead/shared/gitPatchPath";
+import { decodeJsonResult } from "@alstead/shared/schemaJson";
 
 /**
  * GitLab's REST enums are decoded as plain strings and normalized here: a GitLab release that
@@ -60,8 +60,8 @@ const RawMergeRequestSchema = Schema.Struct({
   updated_at: Schema.String,
   merged_at: Schema.optional(Schema.NullOr(Schema.String)),
   closed_at: Schema.optional(Schema.NullOr(Schema.String)),
-  reviewers: Schema.optional(Schema.NullOr(Schema.Array(RawUserSchema))),
-  labels: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+  reviewers: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
+  labels: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
   // A string, and "1000+" past GitLab's counting limit, so it is parsed rather than decoded.
   changes_count: Schema.optional(Schema.NullOr(Schema.String)),
   head_pipeline: Schema.optional(Schema.NullOr(RawPipelineSchema)),
@@ -140,7 +140,7 @@ const RawDiscussionNoteSchema = Schema.Struct({
 
 const RawDiscussionSchema = Schema.Struct({
   id: Schema.String,
-  notes: Schema.optional(Schema.NullOr(Schema.Array(RawDiscussionNoteSchema))),
+  notes: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
 });
 
 const RawDiffRefsSchema = Schema.Struct({
@@ -282,9 +282,10 @@ function toMergeability(
   }
 }
 
-function toLabels(raw: ReadonlyArray<string> | null | undefined): ReadonlyArray<PullRequestLabel> {
+function toLabels(raw: ReadonlyArray<unknown> | null | undefined): ReadonlyArray<PullRequestLabel> {
   // GitLab returns label names only, so there is no colour to carry.
   return (raw ?? []).flatMap((label) => {
+    if (typeof label !== "string") return [];
     const name = trimmed(label);
     return name === null ? [] : [{ name, color: null }];
   });
@@ -338,9 +339,21 @@ function toChecks(
   ];
 }
 
+function decodeReviewers(
+  raw: ReadonlyArray<unknown> | null | undefined,
+): ReadonlyArray<Schema.Schema.Type<typeof RawUserSchema>> {
+  const reviewers: Array<Schema.Schema.Type<typeof RawUserSchema>> = [];
+  for (const entry of raw ?? []) {
+    const decoded = decodeUserEntry(entry);
+    if (Exit.isSuccess(decoded)) reviewers.push(decoded.value);
+  }
+  return reviewers;
+}
+
 function toListItem(
   raw: Schema.Schema.Type<typeof RawMergeRequestSchema>,
 ): GitLabMergeRequestListItem {
+  const reviewers = decodeReviewers(raw.reviewers);
   return {
     number: raw.iid,
     title: raw.title,
@@ -355,7 +368,7 @@ function toListItem(
     deletions: 0,
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
-    reviewRequestLogins: (raw.reviewers ?? []).flatMap((reviewer) => {
+    reviewRequestLogins: reviewers.flatMap((reviewer) => {
       const login = trimmed(reviewer.username);
       return login === null ? [] : [login];
     }),
@@ -365,6 +378,7 @@ function toListItem(
 
 function toDetail(raw: Schema.Schema.Type<typeof RawMergeRequestSchema>): GitLabMergeRequestDetail {
   const listItem = toListItem(raw);
+  const reviewers = decodeReviewers(raw.reviewers);
   const autoMerge =
     raw.merge_when_pipeline_succeeds == null && raw.auto_merge_enabled == null
       ? undefined
@@ -376,15 +390,13 @@ function toDetail(raw: Schema.Schema.Type<typeof RawMergeRequestSchema>): GitLab
     mergedAt: trimmed(raw.merged_at),
     closedAt: trimmed(raw.closed_at),
     // Built from the reviewers themselves rather than from their logins, so the avatars survive.
-    reviewers: (raw.reviewers ?? []).flatMap((reviewer) => {
+    reviewers: reviewers.flatMap((reviewer) => {
       const actor = toActor(reviewer);
       return actor === null ? [] : [actor];
     }),
     checks: toChecks(raw),
     viewerCanMerge: raw.user?.can_merge !== false,
-    reviewerIds: (raw.reviewers ?? []).flatMap((reviewer) =>
-      reviewer.id === undefined ? [] : [reviewer.id],
-    ),
+    reviewerIds: reviewers.flatMap((reviewer) => (reviewer.id === undefined ? [] : [reviewer.id])),
     ...(autoMerge === undefined ? {} : { autoMergeEnabled: autoMerge }),
     ...(autoMerge === true && raw.squash_on_merge === true
       ? { autoMergeMethod: "squash" as const }
@@ -401,6 +413,7 @@ const decodeUserEntry = Schema.decodeUnknownExit(RawUserSchema);
 const decodeCommitEntry = Schema.decodeUnknownExit(RawCommitSchema);
 const decodeCommit = decodeJsonResult(RawCommitSchema);
 const decodeDiffEntry = Schema.decodeUnknownExit(RawDiffSchema);
+const decodeDiscussionNoteEntry = Schema.decodeUnknownExit(RawDiscussionNoteSchema);
 const decodeDiscussionEntry = Schema.decodeUnknownExit(RawDiscussionSchema);
 const decodeDiffRefs = decodeJsonResult(RawDiffRefsSchema);
 const decodeViewer = decodeJsonResult(RawViewerSchema);
@@ -552,7 +565,13 @@ export function decodeDiscussionsJson(
   for (const entry of decoded.success) {
     const discussion = decodeDiscussionEntry(entry);
     if (!Exit.isSuccess(discussion)) continue;
-    const notes = (discussion.value.notes ?? []).filter((note) => note.system !== true);
+    const notes: Array<Schema.Schema.Type<typeof RawDiscussionNoteSchema>> = [];
+    for (const rawNote of discussion.value.notes ?? []) {
+      const decodedNote = decodeDiscussionNoteEntry(rawNote);
+      if (Exit.isSuccess(decodedNote) && decodedNote.value.system !== true) {
+        notes.push(decodedNote.value);
+      }
+    }
     const root = notes[0];
     const position = root?.position;
     if (root === undefined || !position || position.position_type !== "text") continue;

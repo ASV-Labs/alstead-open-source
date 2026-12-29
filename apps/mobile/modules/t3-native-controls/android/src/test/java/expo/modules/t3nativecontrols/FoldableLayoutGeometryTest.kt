@@ -84,8 +84,42 @@ class FoldableLayoutGeometryTest {
     assertEquals("compact", metrics["horizontalSizeClass"])
     assertEquals("flat", metrics["posture"])
     assertEquals(true, metrics["hasHinge"])
+    assertEquals(false, metrics["foldInWindow"])
     @Suppress("UNCHECKED_CAST")
     val regions = metrics["reservedRegions"] as List<Map<String, Any>>
     assertTrue(regions.isEmpty())
+  }
+
+  @Test
+  fun galaxyZFoldFlatUnfoldedEmitsCreaseRegionWithoutChangingPosture() {
+    // Unfolded flat Z Fold: 2106 x 2106 px @ density 2.5 -> 842.4 x 842.4 dp, soft 0px crease at x=1053
+    val metrics = FoldableLayoutGeometry.buildMetricsMap(
+      viewBoundsInWindowPx = RectPx(0, 0, 2106, 2106),
+      density = 2.5f,
+      safeAreaPx = SafeAreaPx(top = 60, bottom = 36, left = 0, right = 0),
+      foldingFeatures = listOf(
+        FoldingFeatureSnapshot(
+          boundsInWindowPx = RectPx(1053, 0, 1053, 2106),
+          orientation = FoldingOrientation.VERTICAL,
+          state = FoldingState.FLAT,
+          isSeparating = false,
+          isOccludingFull = false
+        )
+      ),
+      latchedHasHinge = false
+    )
+
+    assertEquals("flat", metrics["posture"])
+    assertEquals(true, metrics["hasHinge"])
+    assertEquals(true, metrics["foldInWindow"])
+    assertEquals("regular", metrics["horizontalSizeClass"])
+
+    @Suppress("UNCHECKED_CAST")
+    val regions = metrics["reservedRegions"] as List<Map<String, Any>>
+    assertEquals(1, regions.size)
+    assertEquals("crease", regions[0]["kind"])
+    assertEquals(421.2, regions[0]["x"] as Double, 0.01)
+    assertEquals(0.0, regions[0]["width"] as Double, 0.01)
+    assertEquals(842.4, regions[0]["height"] as Double, 0.01)
   }
 }

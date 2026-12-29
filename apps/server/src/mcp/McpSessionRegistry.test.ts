@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, InferenceServerId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, InferenceServerId, ProviderInstanceId, ThreadId } from "@alstead/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

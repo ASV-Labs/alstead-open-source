@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { inferenceStopNotice, inferenceStopRunKey } from "@t3tools/client-runtime/state/inference";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, ServerConfig } from "@t3tools/contracts";
+import { inferenceStopNotice, inferenceStopRunKey } from "@alstead/client-runtime/state/inference";
+import type { EnvironmentThreadShell } from "@alstead/client-runtime/state/shell";
+import type { EnvironmentId, ServerConfig } from "@alstead/contracts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { Atom } from "effect/reactivity";
 import { Pressable, View } from "react-native";

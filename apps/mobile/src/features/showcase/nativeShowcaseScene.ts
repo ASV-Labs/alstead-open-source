@@ -5,8 +5,12 @@ import { MOBILE_THEME_IDS, type MobileThemeId } from "../../lib/mobileTheme";
 export const SHOWCASE_SCENES = [
   "threads",
   "thread",
+  "board",
   "terminal",
   "review",
+  "local-compute",
+  "preview",
+  "voice",
   "environments",
   "agent-activity",
 ] as const;

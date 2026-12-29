@@ -2,7 +2,7 @@ import type {
   AgentBoardSnapshot,
   AlsteadBoardCard,
   BoardCardReviewInput,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 /**
  * The wire half of Board sync with Alstead Online, kept pure so it can be tested without a
@@ -83,6 +83,21 @@ export function syncRequestBody(input: {
 
 const ALSTEAD_STATUSES = new Set(["today", "doing", "waiting_you", "waiting_agent", "done"]);
 
+export const RETRYABLE_SYNC_ERRORS: ReadonlySet<string> = new Set([
+  "store_unavailable",
+  "timeout",
+  "temporarily_unavailable",
+  "rate_limited",
+  "busy",
+  "internal_error",
+]);
+
+export function isRetryableSyncError(error: string | undefined): boolean {
+  if (error === undefined) return false;
+  const bare = error.replace(/^board:/, "");
+  return RETRYABLE_SYNC_ERRORS.has(bare);
+}
+
 /** Reads Alstead Online's reply. Throws with a readable message on anything unexpected. */
 export function parseSyncReply(body: unknown): SyncReply {
   const rpc = body as {
@@ -93,16 +108,20 @@ export function parseSyncReply(body: unknown): SyncReply {
   const text = rpc?.result?.content?.[0]?.text;
   if (typeof text !== "string") throw new Error("Alstead Online sent a reply Workshop can't read.");
   if (rpc.result?.isError) throw new Error(syncErrorText(text));
-  let value: {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("Alstead Online sent a reply Workshop can't read.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Alstead Online sent a reply Workshop can't read.");
+  }
+  const value = parsed as {
     decisions?: unknown;
     applied?: unknown;
     alsteadCards?: unknown;
   };
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw new Error("Alstead Online sent a reply Workshop can't read.");
-  }
   const decisions = (Array.isArray(value.decisions) ? value.decisions : []).flatMap((raw) => {
     const d = raw as { cardId?: unknown; kind?: unknown; note?: unknown };
     if (typeof d.cardId !== "string" || (d.kind !== "accept" && d.kind !== "send_back")) return [];

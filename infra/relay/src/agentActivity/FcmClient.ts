@@ -42,6 +42,7 @@ const decodeFcmError = Schema.decodeUnknownOption(
 export class FcmClientError extends Schema.TaggedError<FcmClientError>()("FcmClientError", {
   operation: Schema.Literals(["configuration", "authorize", "send"]),
   status: Schema.NullOr(Schema.Number),
+  reason: Schema.optional(Schema.Literals(["payload_too_large"])),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message() {
@@ -117,7 +118,11 @@ export const make = Effect.gen(function* () {
   return FcmClient.of({
     send: Effect.fn("relay.fcm.send")(function* (input) {
       if (new TextEncoder().encode(encodeJson(input.data)).length > 4096)
-        return yield* new FcmClientError({ operation: "send", status: null });
+        return yield* new FcmClientError({
+          operation: "send",
+          status: null,
+          reason: "payload_too_large",
+        });
       if (Option.isNone(account))
         return yield* new FcmClientError({ operation: "configuration", status: null });
       const token = yield* accessToken.pipe(Effect.tapError(() => invalidateToken));

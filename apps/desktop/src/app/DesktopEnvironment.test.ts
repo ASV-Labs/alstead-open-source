@@ -45,17 +45,17 @@ describe("DesktopEnvironment", () => {
       const environment = yield* makeEnvironment(
         {},
         {
-          T3CODE_HOME: " /tmp/t3 ",
-          T3CODE_COMMIT_HASH: " 0123456789abcdef ",
-          T3CODE_PORT: "4949",
+          ALSTEAD_HOME: " /tmp/t3 ",
+          ALSTEAD_COMMIT_HASH: " 0123456789abcdef ",
+          ALSTEAD_PORT: "4949",
           VITE_DEV_SERVER_URL: "http://localhost:5173",
-          T3CODE_DEV_REMOTE_T3_SERVER_ENTRY_PATH: " /remote/server.mjs ",
-          T3CODE_OTLP_TRACES_URL: " http://127.0.0.1:4318/v1/traces ",
-          T3CODE_OTLP_METRICS_URL: " http://127.0.0.1:4318/v1/metrics ",
-          T3CODE_OTLP_LOGS_URL: " http://127.0.0.1:4318/v1/logs ",
-          T3CODE_OTLP_EXPORT_INTERVAL_MS: "2500",
-          T3CODE_OTLP_HEADERS: "authorization=Basic%20abc%3D%3D,x-tenant=t3",
-          T3CODE_OTLP_PROTOCOL: "http/protobuf",
+          ALSTEAD_DEV_REMOTE_SERVER_ENTRY_PATH: " /remote/server.mjs ",
+          ALSTEAD_OTLP_TRACES_URL: " http://127.0.0.1:4318/v1/traces ",
+          ALSTEAD_OTLP_METRICS_URL: " http://127.0.0.1:4318/v1/metrics ",
+          ALSTEAD_OTLP_LOGS_URL: " http://127.0.0.1:4318/v1/logs ",
+          ALSTEAD_OTLP_EXPORT_INTERVAL_MS: "2500",
+          ALSTEAD_OTLP_HEADERS: "authorization=Basic%20abc%3D%3D,x-tenant=t3",
+          ALSTEAD_OTLP_PROTOCOL: "http/protobuf",
         },
       );
 
@@ -110,7 +110,7 @@ describe("DesktopEnvironment", () => {
       const environment = yield* makeEnvironment(
         {},
         {
-          T3CODE_HOME: "/tmp/t3",
+          ALSTEAD_HOME: "/tmp/t3",
         },
       );
 
@@ -158,6 +158,26 @@ describe("DesktopEnvironment", () => {
     }),
   );
 
+  it.effect(
+    "ignores VITE_DEV_SERVER_URL in packaged builds and rejects non-loopback dev URLs",
+    () =>
+      Effect.gen(function* () {
+        const packaged = yield* makeEnvironment(
+          { isPackaged: true },
+          { VITE_DEV_SERVER_URL: "http://localhost:5173" },
+        );
+        assert.equal(packaged.isDevelopment, false);
+        assert.deepEqual(packaged.devServerUrl, Option.none());
+
+        const remoteDev = yield* makeEnvironment(
+          { isPackaged: false },
+          { VITE_DEV_SERVER_URL: "https://evil.example/app" },
+        );
+        assert.equal(remoteDev.isDevelopment, false);
+        assert.deepEqual(remoteDev.devServerUrl, Option.none());
+      }),
+  );
+
   it.effect("keeps implicit development state separate from production state", () =>
     Effect.gen(function* () {
       const development = yield* makeEnvironment(
@@ -184,14 +204,14 @@ describe("DesktopEnvironment", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("prefers ALSTEAD_WORKSHOP_HOME over HAVEN_HOME and T3CODE_HOME", () =>
+  it.effect("prefers ALSTEAD_WORKSHOP_HOME over HAVEN_HOME and ALSTEAD_HOME", () =>
     Effect.gen(function* () {
       const environment = yield* makeEnvironment(
         {},
         {
           ALSTEAD_WORKSHOP_HOME: " /data/workshop ",
           HAVEN_HOME: "/data/haven",
-          T3CODE_HOME: "/data/t3",
+          ALSTEAD_HOME: "/data/t3",
         },
       );
 
@@ -205,7 +225,7 @@ describe("DesktopEnvironment", () => {
       const environment = yield* makeEnvironment(
         {},
         {
-          T3CODE_DESKTOP_APP_USER_MODEL_ID: " com.asaltyvet.haven.desktop.dev.local ",
+          ALSTEAD_DESKTOP_APP_USER_MODEL_ID: " com.asaltyvet.haven.desktop.dev.local ",
           VITE_DEV_SERVER_URL: "http://localhost:5173",
         },
       );
@@ -216,11 +236,14 @@ describe("DesktopEnvironment", () => {
 
   it.effect("badges a staging build on the display name and exposes the flag", () =>
     Effect.gen(function* () {
-      const staging = yield* makeEnvironment({ isStagingBuild: true }, { T3CODE_HOME: "/tmp/t3" });
+      const staging = yield* makeEnvironment({ isStagingBuild: true }, { ALSTEAD_HOME: "/tmp/t3" });
       assert.equal(staging.isStagingBuild, true);
       assert.equal(staging.displayName, "Alstead Workshop (staging)");
 
-      const release = yield* makeEnvironment({ isStagingBuild: false }, { T3CODE_HOME: "/tmp/t3" });
+      const release = yield* makeEnvironment(
+        { isStagingBuild: false },
+        { ALSTEAD_HOME: "/tmp/t3" },
+      );
       assert.equal(release.isStagingBuild, false);
       assert.equal(release.displayName, "Alstead Workshop");
     }),

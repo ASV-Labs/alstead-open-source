@@ -3,8 +3,8 @@ import {
   PREVIEW_URL_MAX_LENGTH,
   type DiscoveredLocalServer,
   type EnvironmentId,
-} from "@t3tools/contracts";
-import { isLoopbackHost } from "@t3tools/shared/preview";
+} from "@alstead/contracts";
+import { isLoopbackHost } from "@alstead/shared/preview";
 import { useMemo } from "react";
 
 import { previewEnvironment } from "./state/preview";

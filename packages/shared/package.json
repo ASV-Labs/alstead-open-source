@@ -1,5 +1,5 @@
 {
-  "name": "@t3tools/shared",
+  "name": "@alstead/shared",
   "private": true,
   "type": "module",
   "exports": {
@@ -18,6 +18,10 @@
     "./securityScan": {
       "types": "./src/securityScan.ts",
       "import": "./src/securityScan.ts"
+    },
+    "./contentSanitizer": {
+      "types": "./src/contentSanitizer.ts",
+      "import": "./src/contentSanitizer.ts"
     },
     "./authScopeOptions": {
       "types": "./src/authScopeOptions.ts",
@@ -521,9 +525,9 @@
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {
+    "@alstead/contracts": "workspace:*",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
-    "@t3tools/contracts": "workspace:*",
     "effect": "catalog:",
     "jose": "catalog:",
     "mdast-util-directive": "catalog:",

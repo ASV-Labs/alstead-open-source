@@ -23,19 +23,19 @@
 import {
   AcpRegistryDriver,
   type AcpRegistryDriverEnv,
-} from "@t3tools/provider-acp-registry/server";
+} from "@alstead/provider-acp-registry/server";
 import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
-import { CursorDriver, type CursorDriverEnv } from "@t3tools/provider-cursor/server";
-import { GrokDriver, type GrokDriverEnv } from "@t3tools/provider-grok/server";
-import { OpenCodeDriver, type OpenCodeDriverEnv } from "@t3tools/provider-opencode/server";
-import { MuseDriver, type MuseDriverEnv } from "@t3tools/provider-muse/server";
-import { PiDriver, type PiDriverEnv } from "@t3tools/provider-pi/server";
+import { CursorDriver, type CursorDriverEnv } from "@alstead/provider-cursor/server";
+import { GrokDriver, type GrokDriverEnv } from "@alstead/provider-grok/server";
+import { OpenCodeDriver, type OpenCodeDriverEnv } from "@alstead/provider-opencode/server";
+import { MuseDriver, type MuseDriverEnv } from "@alstead/provider-muse/server";
+import { PiDriver, type PiDriverEnv } from "@alstead/provider-pi/server";
 import type {
   AnyProviderDriver,
   ProviderUsageReaderEnv,
-} from "@t3tools/provider-core/server/driver";
+} from "@alstead/provider-core/server/driver";
 
 /**
  * Union of infrastructure services required to construct any built-in
@@ -53,15 +53,15 @@ export type BuiltInDriversEnv =
   | PiDriverEnv
   | MuseDriverEnv;
 
-declare const __T3CODE_BUILD_ANTIGRAVITY__: boolean | undefined;
+declare const __ALSTEAD_BUILD_ANTIGRAVITY__: boolean | undefined;
 
 /**
  * Antigravity is included in source runs and packaged builds by default (disabled
  * in fresh user settings until opted in via Settings -> Providers). Set
- * `T3CODE_BUILD_ANTIGRAVITY=0` at build time to strip it.
+ * `ALSTEAD_BUILD_ANTIGRAVITY=0` at build time to strip it.
  */
 export const ANTIGRAVITY_INCLUDED: boolean =
-  typeof __T3CODE_BUILD_ANTIGRAVITY__ === "undefined" ? true : __T3CODE_BUILD_ANTIGRAVITY__;
+  typeof __ALSTEAD_BUILD_ANTIGRAVITY__ === "undefined" ? true : __ALSTEAD_BUILD_ANTIGRAVITY__;
 
 /** ACP Registry agents this build leaves out, for the same reason. */
 export const EXCLUDED_ACP_REGISTRY_AGENT_IDS: ReadonlyArray<string> = ANTIGRAVITY_INCLUDED

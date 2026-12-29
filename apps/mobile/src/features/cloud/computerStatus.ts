@@ -1,5 +1,5 @@
-import type { Discovery } from "@t3tools/client-runtime/relay";
-import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
+import type { Discovery } from "@alstead/client-runtime/relay";
+import type { RelayEnvironmentStatusResponse } from "@alstead/contracts/relay";
 
 /**
  * How long after the relay last reached a computer it still reads as asleep

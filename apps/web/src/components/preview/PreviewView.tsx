@@ -1,13 +1,13 @@
 "use client";
 
 import { useAtomValue } from "@effect/atom-react";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { DesktopPreviewAnnotationVoiceConfig } from "@t3tools/contracts";
-import { previewStreamDownloadUrl } from "@t3tools/client-runtime/preview/server-browser-stream";
+import { scopedThreadKey } from "@alstead/client-runtime/environment";
+import type { DesktopPreviewAnnotationVoiceConfig } from "@alstead/contracts";
+import { previewStreamDownloadUrl } from "@alstead/client-runtime/preview/server-browser-stream";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   DEFAULT_BROWSER_PROFILE_ID,
@@ -18,8 +18,8 @@ import {
   DEFAULT_PREVIEW_ZOOM_FACTOR,
   PREVIEW_ZOOM_LEVELS,
   type PreviewAdjustInput,
-} from "@t3tools/contracts";
-import { normalizePreviewUrl, resolveAddressBarInput } from "@t3tools/shared/preview";
+} from "@alstead/contracts";
+import { normalizePreviewUrl, resolveAddressBarInput } from "@alstead/shared/preview";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {

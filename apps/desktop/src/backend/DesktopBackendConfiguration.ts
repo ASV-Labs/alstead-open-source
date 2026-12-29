@@ -1,8 +1,8 @@
 import * as NodeOS from "node:os";
 
-import { WORKSHOP_HOME_ENV_NAMES } from "@t3tools/shared/havenHome";
-import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
-import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
+import { WORKSHOP_HOME_ENV_NAMES } from "@alstead/shared/havenHome";
+import { parsePersistedServerObservabilitySettings } from "@alstead/shared/serverSettings";
+import { currentDesktopBootstrapToken } from "@alstead/shared/desktopBootstrapToken";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -70,7 +70,7 @@ export class DesktopBackendConfiguration extends Context.Service<
     // so the renderer never holds one long-lived admin credential.
     readonly currentBootstrapToken: Effect.Effect<string, PlatformError.PlatformError>;
   }
->()("@t3tools/desktop/backend/DesktopBackendConfiguration") {}
+>()("@alstead/desktop/backend/DesktopBackendConfiguration") {}
 
 interface BackendObservabilitySettings {
   readonly otlpTracesUrl: Option.Option<string>;
@@ -85,16 +85,16 @@ const emptyBackendObservabilitySettings: BackendObservabilitySettings = {
 };
 
 const DESKTOP_BACKEND_ENV_NAMES = [
-  "T3CODE_PORT",
-  "T3CODE_MODE",
-  "T3CODE_NO_BROWSER",
-  "T3CODE_HOST",
-  "T3CODE_DESKTOP_WS_URL",
-  "T3CODE_DESKTOP_LAN_ACCESS",
-  "T3CODE_DESKTOP_LAN_HOST",
-  "T3CODE_DESKTOP_HTTPS_ENDPOINTS",
-  "T3CODE_TAILSCALE_SERVE",
-  "T3CODE_TAILSCALE_SERVE_PORT",
+  "ALSTEAD_PORT",
+  "ALSTEAD_MODE",
+  "ALSTEAD_NO_BROWSER",
+  "ALSTEAD_HOST",
+  "ALSTEAD_DESKTOP_WS_URL",
+  "ALSTEAD_DESKTOP_LAN_ACCESS",
+  "ALSTEAD_DESKTOP_LAN_HOST",
+  "ALSTEAD_DESKTOP_HTTPS_ENDPOINTS",
+  "ALSTEAD_TAILSCALE_SERVE",
+  "ALSTEAD_TAILSCALE_SERVE_PORT",
 ] as const;
 
 // Env vars that the WSL backend needs but Windows process.env won't forward
@@ -104,16 +104,16 @@ const WSL_FORWARDED_ENV_NAMES = [
   "OPENAI_API_KEY",
   "ANTHROPIC_API_KEY",
   // Otherwise the WSL server keeps exporting to endpoints from the bootstrap.
-  "T3CODE_OTEL_SDK_DISABLED",
+  "ALSTEAD_OTEL_SDK_DISABLED",
   "OTEL_SDK_DISABLED",
-  "T3CODE_OTLP_HEADERS",
-  "T3CODE_OTLP_PROTOCOL",
+  "ALSTEAD_OTLP_HEADERS",
+  "ALSTEAD_OTLP_PROTOCOL",
   // Forwarded without a WSLENV flag, so the values arrive untranslated. The
-  // server prefers an OTEL endpoint over the bootstrap envelope, so the T3CODE_OTLP_* URLs
+  // server prefers an OTEL endpoint over the bootstrap envelope, so the ALSTEAD_OTLP_* URLs
   // travel as variables to keep winning inside the distro as they do on Windows.
-  "T3CODE_OTLP_TRACES_URL",
-  "T3CODE_OTLP_METRICS_URL",
-  "T3CODE_OTLP_LOGS_URL",
+  "ALSTEAD_OTLP_TRACES_URL",
+  "ALSTEAD_OTLP_METRICS_URL",
+  "ALSTEAD_OTLP_LOGS_URL",
   "OTEL_EXPORTER_OTLP_ENDPOINT",
   "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
   "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
@@ -186,7 +186,7 @@ const logBackendObservabilitySettingsReadFailure = (
 };
 
 function resourceMonitorBinaryName(platform: NodeJS.Platform): string {
-  return platform === "win32" ? "t3-resource-monitor.exe" : "t3-resource-monitor";
+  return platform === "win32" ? "alstead-resource-monitor.exe" : "alstead-resource-monitor";
 }
 
 const resolveResourceMonitorPath = Effect.fn(
@@ -223,6 +223,41 @@ const resolveResourceMonitorPath = Effect.fn(
   return Option.none<string>();
 });
 
+const HALO_HANDS_BINARY_NAME = "alstead-halo-hands";
+
+const resolveHaloHandsPath = Effect.fn("desktop.backendConfiguration.resolveHaloHandsPath")(
+  function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    if (environment.platform !== "darwin") {
+      return Option.none<string>();
+    }
+    const fileSystem = yield* FileSystem.FileSystem;
+    const candidates = environment.isDevelopment
+      ? [
+          environment.path.join(
+            environment.rootDir,
+            "native",
+            "halo-hands",
+            "build",
+            HALO_HANDS_BINARY_NAME,
+          ),
+        ]
+      : environment.isPackaged
+        ? [environment.path.join(environment.resourcesPath, "halo-hands", HALO_HANDS_BINARY_NAME)]
+        : environment.resolveResourcePathCandidates(
+            environment.path.join("halo-hands", HALO_HANDS_BINARY_NAME),
+          );
+
+    for (const candidate of candidates) {
+      if (yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+        return Option.some(candidate);
+      }
+    }
+
+    return Option.none<string>();
+  },
+);
+
 const readPersistedBackendObservabilitySettings = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -250,7 +285,7 @@ const readPersistedBackendObservabilitySettings = Effect.gen(function* () {
 });
 
 // The bootstrap carries the OTLP endpoints to every backend, including a WSL
-// child that lacks the variables. The T3CODE_OTLP_* URLs also travel as variables in
+// child that lacks the variables. The ALSTEAD_OTLP_* URLs also travel as variables in
 // WSL_FORWARDED_ENV_NAMES so they outrank a forwarded OTEL endpoint. Env beats
 // the persisted settings file, matching the precedence resolveServerConfig and
 // DesktopObservability apply.
@@ -448,7 +483,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
           _tag: "Ready",
           runningDistro,
           windowsEntryPath: environment.backendEntryPath,
-          runtime: { kind: "executable", entryPath: `${runtime.linuxAppRoot}/t3` },
+          runtime: { kind: "executable", entryPath: `${runtime.linuxAppRoot}/alstead` },
           resolvedPath: stagedProbe.resolvedPath,
           runtimeId: input.runtimeArchive.runtimeId,
         } as const;
@@ -548,6 +583,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
   function* (
     input: SharedBootstrapInput & {
       readonly resourceMonitorPath: Option.Option<string>;
+      readonly haloHandsPath: Option.Option<string>;
       readonly cliPath: Option.Option<string>;
     },
   ): Effect.fn.Return<
@@ -602,9 +638,13 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         ...backendChildEnvPatch(),
         ELECTRON_RUN_AS_NODE: "1",
         // The server names this launcher in commands it asks a person to run.
-        T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
+        ALSTEAD_CLI_PATH: Option.getOrUndefined(input.cliPath),
+        ...Option.match(input.haloHandsPath, {
+          onNone: () => ({}),
+          onSome: (haloHandsPath) => ({ ALSTEAD_HALO_HANDS_BIN: haloHandsPath }),
+        }),
       },
-      // Primary wants process.env (PATH, dev-runner's T3CODE_HOME, etc.).
+      // Primary wants process.env (PATH, dev-runner's ALSTEAD_HOME, etc.).
       extendEnv: true,
       bootstrap,
       bootstrapDelivery: "fd3",
@@ -920,11 +960,20 @@ export const make = Effect.gen(function* () {
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
     );
+    const haloHandsPath = yield* resolveHaloHandsPath().pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
+    );
     const cliPath = yield* DesktopCliShim.install.pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
     );
-    return yield* resolvePrimaryStartConfig({ ...shared, resourceMonitorPath, cliPath }).pipe(
+    return yield* resolvePrimaryStartConfig({
+      ...shared,
+      resourceMonitorPath,
+      haloHandsPath,
+      cliPath,
+    }).pipe(
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
       Effect.provideService(DesktopServerExposure.DesktopServerExposure, serverExposure),
     );

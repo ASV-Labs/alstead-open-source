@@ -22,12 +22,12 @@ import release_mac_signing
 RUNTIME_PLATFORMS = ("darwin-arm64", "linux-arm64", "linux-x64")
 SUMS_FILE = "SHA256SUMS"
 SIGNATURE_FILE = release_mac_signing.SIGNATURE_FILE
-_ARCHIVE = re.compile(r"^t3-.+\.(?:tar\.gz|zip)$")
+_ARCHIVE = re.compile(r"^alstead-.+\.(?:tar\.gz|zip)$")
 _SUMS_LINE = re.compile(r"^([0-9a-f]{64})  (\S+)$")
 
 
 def archive_name(version, platform):
-    return "t3-%s-%s.tar.gz" % (version, platform)
+    return "alstead-%s-%s.tar.gz" % (version, platform)
 
 
 def required_archives(version):

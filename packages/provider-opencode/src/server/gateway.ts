@@ -1,12 +1,12 @@
-import type { ProviderInstanceId, ServerProviderModel } from "@t3tools/contracts";
-import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
-import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import type { ProviderInstanceId, ServerProviderModel } from "@alstead/contracts";
+import * as InferenceGateway from "@alstead/provider-core/server/inferenceGateway";
+import type { McpProviderSessionConfig } from "@alstead/provider-core/server/mcpSession";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 
 /** OpenCode reads the key through `{env:...}`, so the token never lands in its config. */
-export const OPENCODE_GATEWAY_TOKEN_ENV = "T3_GATEWAY_TOKEN";
+export const OPENCODE_GATEWAY_TOKEN_ENV = "ALSTEAD_GATEWAY_TOKEN";
 
 /**
  * OpenCode's provider id for a managed server. `t3-` is an internal prefix kept from the upstream
@@ -79,6 +79,17 @@ export function withOpenCodeGateway(
               model.id,
               {
                 name: model.id,
+                ...(model.images === true
+                  ? {
+                      attachment: true,
+                      modalities: { input: ["text", "image"], output: ["text"] },
+                    }
+                  : model.images === false
+                    ? {
+                        attachment: false,
+                        modalities: { input: ["text"], output: ["text"] },
+                      }
+                    : {}),
                 ...(model.reasoningEfforts === undefined || model.reasoningEfforts.length === 0
                   ? {}
                   : { reasoning: true }),

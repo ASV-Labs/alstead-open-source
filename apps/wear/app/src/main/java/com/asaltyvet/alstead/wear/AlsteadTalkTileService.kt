@@ -32,7 +32,8 @@ class AlsteadTalkTileService : TileService() {
     val snapshot = WatchAmbientStore.state.value
     val active = snapshot.activeProject
     val mood = snapshot.effectiveMood
-    val projectName = active?.projectTitle ?: "No project"
+    val projectName = active?.projectTitle
+      ?: if (!snapshot.pinnedProjectKey.isNullOrBlank()) "Offline" else "No project"
     val statusWord = when {
       active == null -> "Tap to open"
       snapshot.hasUnreadReply -> "New reply"

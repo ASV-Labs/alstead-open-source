@@ -4,8 +4,8 @@ import {
   issueRemoteWebSocketTicket,
   RemoteEnvironmentAuthUndeclaredStatusError,
   type RemoteEnvironmentAuthError,
-} from "@t3tools/client-runtime/authorization";
-import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
+} from "@alstead/client-runtime/authorization";
+import { fetchRemoteEnvironmentDescriptor } from "@alstead/client-runtime/environment";
 import {
   EnvironmentAuthInvalidError,
   DesktopDiscoveredSshHostSchema,
@@ -25,9 +25,9 @@ import {
   AuthAccessTokenResult,
   AuthSessionState,
   AuthWebSocketTicketResult,
-} from "@t3tools/contracts";
-import { SshHttpBridgeError } from "@t3tools/ssh/errors";
-import { resolveLoopbackSshHttpBaseUrl } from "@t3tools/ssh/tunnel";
+} from "@alstead/contracts";
+import { SshHttpBridgeError } from "@alstead/ssh/errors";
+import { resolveLoopbackSshHttpBaseUrl } from "@alstead/ssh/tunnel";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -109,6 +109,7 @@ const withLoopbackSshApi =
 
 export const discoverSshHosts = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.DISCOVER_SSH_HOSTS_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.Void,
   result: Schema.Array(DesktopDiscoveredSshHostSchema),
   handler: Effect.fn("desktop.ipc.sshEnvironment.discoverHosts")(function* () {
@@ -119,6 +120,7 @@ export const discoverSshHosts = DesktopIpc.makeIpcMethod({
 
 export const resolveSshHost = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.RESOLVE_SSH_HOST_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.String,
   result: DesktopSshEnvironmentTargetSchema,
   handler: Effect.fn("desktop.ipc.sshEnvironment.resolveHost")(function* (alias) {
@@ -129,6 +131,7 @@ export const resolveSshHost = DesktopIpc.makeIpcMethod({
 
 export const ensureSshEnvironment = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.ENSURE_SSH_ENVIRONMENT_CHANNEL,
+  requireMainWindow: true,
   payload: DesktopSshEnvironmentEnsureInputSchema,
   result: DesktopSshEnvironmentEnsureResultSchema,
   handler: Effect.fn("desktop.ipc.sshEnvironment.ensureEnvironment")(function* ({
@@ -149,6 +152,7 @@ export const ensureSshEnvironment = DesktopIpc.makeIpcMethod({
 
 export const disconnectSshEnvironment = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.DISCONNECT_SSH_ENVIRONMENT_CHANNEL,
+  requireMainWindow: true,
   payload: DesktopSshEnvironmentTargetSchema,
   result: Schema.Void,
   handler: Effect.fn("desktop.ipc.sshEnvironment.disconnectEnvironment")(function* (target) {
@@ -159,6 +163,7 @@ export const disconnectSshEnvironment = DesktopIpc.makeIpcMethod({
 
 export const fetchSshEnvironmentDescriptor = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.FETCH_SSH_ENVIRONMENT_DESCRIPTOR_CHANNEL,
+  requireMainWindow: true,
   payload: DesktopSshHttpBaseUrlInputSchema,
   result: ExecutionEnvironmentDescriptor,
   handler: Effect.fn("desktop.ipc.sshEnvironment.fetchDescriptor")(function* ({ httpBaseUrl }) {
@@ -170,6 +175,7 @@ export const fetchSshEnvironmentDescriptor = DesktopIpc.makeIpcMethod({
 
 export const bootstrapSshBearerSession = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.BOOTSTRAP_SSH_BEARER_SESSION_CHANNEL,
+  requireMainWindow: true,
   payload: DesktopSshBearerBootstrapInputSchema,
   result: AuthAccessTokenResult,
   handler: Effect.fn("desktop.ipc.sshEnvironment.bootstrapBearerSession")(function* ({
@@ -187,6 +193,7 @@ export const bootstrapSshBearerSession = DesktopIpc.makeIpcMethod({
 
 export const fetchSshSessionState = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.FETCH_SSH_SESSION_STATE_CHANNEL,
+  requireMainWindow: true,
   payload: DesktopSshBearerRequestInputSchema,
   result: AuthSessionState,
   handler: Effect.fn("desktop.ipc.sshEnvironment.fetchSessionState")(function* ({
@@ -204,6 +211,7 @@ export const fetchSshSessionState = DesktopIpc.makeIpcMethod({
 
 export const issueSshWebSocketTicket = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.ISSUE_SSH_WEBSOCKET_TOKEN_CHANNEL,
+  requireMainWindow: true,
   payload: DesktopSshBearerRequestInputSchema,
   result: AuthWebSocketTicketResult,
   handler: Effect.fn("desktop.ipc.sshEnvironment.issueWebSocketTicket")(function* ({
@@ -221,6 +229,7 @@ export const issueSshWebSocketTicket = DesktopIpc.makeIpcMethod({
 
 export const resolveSshPasswordPrompt = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.RESOLVE_SSH_PASSWORD_PROMPT_CHANNEL,
+  requireMainWindow: true,
   payload: DesktopSshPasswordPromptResolutionInputSchema,
   result: Schema.Void,
   handler: Effect.fn("desktop.ipc.sshEnvironment.resolvePasswordPrompt")(function* ({

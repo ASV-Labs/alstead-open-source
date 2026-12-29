@@ -17,7 +17,7 @@ import {
   VcsProcessSpawnError,
   VcsProcessStdinWriteError,
   VcsProcessTimeoutError,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as ProcessRunner from "../processRunner.ts";
 
 export interface VcsProcessInput {
@@ -52,13 +52,56 @@ export class VcsProcess extends Context.Service<
   {
     readonly run: (input: VcsProcessInput) => Effect.Effect<VcsProcessOutput, VcsError>;
   }
->()("t3/vcs/VcsProcess") {}
+>()("@alstead/server/vcs/VcsProcess") {}
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
 const VCS_PROCESS_CONCURRENCY = 8;
 const GITHUB_PROCESS_CONCURRENCY = 4;
+
+// Mirror ProcessRunner's server-private secret scrubbing on caller-supplied
+// `input.env` (e.g. helpers that spread `process.env` before calling VcsProcess)
+// while preserving VCS auth tokens (GH_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, etc.)
+// and explicit `undefined` overrides (GIT_DIR: undefined, etc.).
+const SCRUBBED_VCS_ENV_NAMES: ReadonlySet<string> = new Set([
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "OPENAI_API_KEY",
+  "OPENAI_ADMIN_KEY",
+  "XAI_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_GENERATIVE_AI_API_KEY",
+  "CURSOR_API_KEY",
+  "CURSOR_AUTH_TOKEN",
+  "OPENROUTER_API_KEY",
+  "MISTRAL_API_KEY",
+  "COHERE_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "GROQ_API_KEY",
+  "TOGETHER_API_KEY",
+  "PERPLEXITY_API_KEY",
+  "FIREWORKS_API_KEY",
+  "CEREBRAS_API_KEY",
+  "AZURE_OPENAI_API_KEY",
+  "AZURE_API_KEY",
+  "OPENCODE_SERVER_PASSWORD",
+]);
+
+const SCRUBBED_VCS_ENV_PATTERN =
+  /^(?:ALSTEAD|T3CODE|HAVEN)_[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH_KEY|API_KEY)[A-Z0-9_]*$/i;
+
+function sanitizeVcsInputEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (SCRUBBED_VCS_ENV_NAMES.has(name.toUpperCase())) continue;
+    if (SCRUBBED_VCS_ENV_PATTERN.test(name)) continue;
+    sanitized[name] = value;
+  }
+  return sanitized;
+}
 
 export const CHECKPOINT_CAPTURE_OPERATION = "GitVcsDriver.checkpoints.captureCheckpoint";
 
@@ -96,8 +139,9 @@ const classifyNonZeroExit = (command: string, stderr: string): VcsProcessExitFai
         normalized.includes("pull request not found"))) ||
     (command === "glab" &&
       (normalized.includes("merge request not found") ||
-        normalized.includes("not found") ||
-        normalized.includes("404"))) ||
+        normalized.includes("no merge requests found") ||
+        ((normalized.includes("merge request") || normalized.includes("merge_requests")) &&
+          (normalized.includes("not found") || /\b(?:http\s+)?404\b/.test(normalized))))) ||
     (command === "az" &&
       normalized.includes("pull request") &&
       (normalized.includes("not found") || normalized.includes("does not exist")))
@@ -109,8 +153,11 @@ const classifyNonZeroExit = (command: string, stderr: string): VcsProcessExitFai
 };
 
 // Classify before discarding stderr; keep paths and process output out of errors.
-const isTransientGitExit = (stderr: string) =>
+const isTransientGitLockExit = (stderr: string) =>
   /unable to create [^\n]*\.lock['"]?: file exists/i.test(stderr) ||
+  /cannot lock ref\b[^\n]*(?:unable to create [^\n]*\.lock|file exists)/i.test(stderr);
+
+const isTransientCheckpointFileRaceExit = (stderr: string) =>
   /(?:unable to stat|lstat\(|error: open\()[^\n]+: no such file or directory/i.test(stderr);
 
 export const make = Effect.gen(function* () {
@@ -134,7 +181,7 @@ export const make = Effect.gen(function* () {
         ...(input.spawnCwd !== undefined ? { spawnCwd: input.spawnCwd } : {}),
         ...(input.stdin !== undefined ? { stdin: input.stdin } : {}),
         ...(input.onStdoutChunk !== undefined ? { onStdoutChunk: input.onStdoutChunk } : {}),
-        ...(input.env !== undefined ? { env: input.env } : {}),
+        ...(input.env !== undefined ? { env: sanitizeVcsInputEnv(input.env) } : {}),
         timeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         maxOutputBytes: input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
         outputMode: input.outputMode ?? "truncate",
@@ -187,7 +234,9 @@ export const make = Effect.gen(function* () {
         failureKind,
         input.command === "git" &&
           failureKind === "command-failed" &&
-          isTransientGitExit(result.stderr),
+          (isTransientGitLockExit(result.stderr) ||
+            (input.operation === CHECKPOINT_CAPTURE_OPERATION &&
+              isTransientCheckpointFileRaceExit(result.stderr))),
       );
     }
 
@@ -204,23 +253,19 @@ export const make = Effect.gen(function* () {
 
   const run = Effect.fn("VcsProcess.run")(function* (input: VcsProcessInput) {
     const bounded = vcsProcesses.withPermits(1)(runUnbounded(input));
-    if (
-      input.command === "git" &&
-      input.operation === CHECKPOINT_CAPTURE_OPERATION &&
-      input.onStdoutChunk === undefined
-    ) {
-      // Retry the failed command, retaining the private index/tree and recovery's outer deadline.
+    if (input.command === "git" && input.onStdoutChunk === undefined) {
+      // Retry transient Git lockfile / race failures with jittered exponential backoff.
       return yield* bounded.pipe(
         Effect.tapError((error) =>
-          Effect.logDebug("checkpoint Git command failed", {
+          Effect.logDebug("transient Git command failed", {
             operation: input.operation,
             errorTag: error._tag,
           }),
         ),
         Effect.retry({
-          times: 2,
+          times: 3,
           while: (error) => error._tag === "VcsProcessExitError" && error.retryable === true,
-          schedule: Schedule.spaced(Duration.millis(75)),
+          schedule: Schedule.exponential(Duration.millis(50), 2).pipe(Schedule.jittered),
         }),
       );
     }

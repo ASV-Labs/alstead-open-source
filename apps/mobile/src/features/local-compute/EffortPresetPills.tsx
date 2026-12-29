@@ -6,7 +6,7 @@ import {
   EFFORT_PRESET_LABELS,
   mapEffortPresetToProviderEffort,
   type EffortPreset,
-} from "@t3tools/client-runtime/task-routing";
+} from "@alstead/client-runtime/task-routing";
 
 import { AppText as Text } from "../../components/AppText";
 import { cn } from "../../lib/cn";

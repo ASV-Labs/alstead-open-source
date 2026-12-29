@@ -34,10 +34,10 @@ import {
   ProjectId,
   type RepositoryIdentity,
   type ThreadPullRequestKey,
-} from "@t3tools/contracts";
-import type { ReviewGuideStackLayer } from "@t3tools/provider-core/server/textGeneration";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { sourceControlRepositorySelector } from "@t3tools/shared/sourceControl";
+} from "@alstead/contracts";
+import type { ReviewGuideStackLayer } from "@alstead/provider-core/server/textGeneration";
+import { resolveProjectSettings } from "@alstead/shared/projectSettings";
+import { sourceControlRepositorySelector } from "@alstead/shared/sourceControl";
 
 import * as ServerConfig from "../config.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
@@ -46,7 +46,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { PATCH_RENDER_PREFIX_ARGS } from "../vcs/GitVcsDriverCore.ts";
+import { assertSafeGitRefOrRemote, PATCH_RENDER_PREFIX_ARGS } from "../vcs/GitVcsDriverCore.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import { pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 import { reviewGuideInputFromPullRequest } from "./pullRequestReviewGuideInput.ts";
@@ -72,7 +72,24 @@ export class PullRequestReviewGuideService extends Context.Service<
       PullRequestService.PullRequestError
     >;
   }
->()("t3/pullRequest/PullRequestReviewGuideService") {}
+>()("@alstead/server/pullRequest/PullRequestReviewGuideService") {}
+
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,64}$/i;
+
+const assertSafeCommitSha = (
+  sha: string,
+  cwd: string,
+  operation: string,
+): Effect.Effect<string, PullRequestOperationError> =>
+  COMMIT_SHA_PATTERN.test(sha)
+    ? Effect.succeed(sha)
+    : Effect.fail(
+        new PullRequestOperationError({
+          operation: "generateReviewGuide",
+          detail: "The pull request's head commit is not a valid commit SHA.",
+          cause: new Error(`Rejected invalid commit SHA in ${operation} (${cwd}).`),
+        }),
+      );
 
 const keyString = (key: ThreadPullRequestKey) => `${key.host}/${key.repository}#${key.number}`;
 
@@ -184,12 +201,22 @@ const make = Effect.gen(function* () {
     stack: PullRequestStack | null,
     runId: string,
   ) {
-    const remote = yield* git.resolvePrimaryRemoteName(workspaceRoot);
+    const safeHeadSha = yield* assertSafeCommitSha(
+      headSha,
+      workspaceRoot,
+      "PullRequestReviewGuideService.checkoutHead",
+    );
+    const remote = yield* assertSafeGitRefOrRemote(
+      yield* git.resolvePrimaryRemoteName(workspaceRoot),
+      "remote name",
+      "PullRequestReviewGuideService.checkoutHead",
+      workspaceRoot,
+    );
     const fetch = (args: ReadonlyArray<string>) =>
       git.execute({
         operation: "PullRequestReviewGuideService.fetch",
         cwd: workspaceRoot,
-        args: ["fetch", "--quiet", "--no-tags", remote, ...args],
+        args: ["fetch", "--quiet", "--no-tags", "--", remote, ...args],
         timeoutMs: 5 * 60_000,
       });
     // The base branch is what the change is measured from; the head commit is the change. Hosts
@@ -228,17 +255,23 @@ const make = Effect.gen(function* () {
     );
     const baseTip = yield* git.resolveCommit({ cwd: workspaceRoot, revision: baseRef });
     const fetchHead = (number: number, sha: string) =>
-      fetch([sha]).pipe(Effect.catch(() => fetch([`refs/pull/${number}/head`])));
-    yield* fetchHead(detail.number, headSha);
+      assertSafeCommitSha(sha, workspaceRoot, "PullRequestReviewGuideService.fetchHead").pipe(
+        Effect.flatMap((validSha) =>
+          fetch([validSha]).pipe(Effect.catch(() => fetch([`refs/pull/${number}/head`]))),
+        ),
+      );
+    yield* fetchHead(detail.number, safeHeadSha);
     // The other layers of a stack are context the model may read across a seam. A layer that
     // cannot be fetched is still named in the prompt, without a head to read.
     const layers: ReadonlyArray<ReviewGuideStackLayer> = yield* Effect.forEach(
       stack?.layers ?? [],
       (layer) => {
         const described = { number: layer.number, title: layer.title ?? null, state: layer.state };
-        if (layer.number === detail.number) return Effect.succeed({ ...described, headSha });
+        if (layer.number === detail.number)
+          return Effect.succeed({ ...described, headSha: safeHeadSha });
         const sha = layer.headSha;
-        if (sha === undefined) return Effect.succeed({ ...described, headSha: null });
+        if (sha === undefined || !COMMIT_SHA_PATTERN.test(sha))
+          return Effect.succeed({ ...described, headSha: null });
         return fetchHead(layer.number, sha).pipe(
           Effect.andThen(git.resolveCommit({ cwd: workspaceRoot, revision: sha })),
           Effect.as({ ...described, headSha: sha }),
@@ -255,7 +288,7 @@ const make = Effect.gen(function* () {
     yield* git.execute({
       operation: "PullRequestReviewGuideService.addWorktree",
       cwd: workspaceRoot,
-      args: ["worktree", "add", "--detach", "--quiet", path, headSha],
+      args: ["worktree", "add", "--detach", "--quiet", "--", path, safeHeadSha],
       timeoutMs: 5 * 60_000,
     });
     yield* Effect.addFinalizer(() =>
@@ -417,6 +450,11 @@ const make = Effect.gen(function* () {
         detail: "This host did not report the pull request's head commit.",
       });
     }
+    yield* assertSafeCommitSha(
+      currentHeadSha,
+      workspaceRoot,
+      "PullRequestReviewGuideService.generate",
+    );
     const running: PullRequestReviewGuideRun = {
       _tag: "Running",
       headSha: currentHeadSha,

@@ -294,12 +294,33 @@ describe("ssh command", () => {
     const badValues = [
       "-oProxyCommand=id",
       "-oProxyCommand=sh -c id",
+      "user@-oProxyCommand=id",
+      "ssh://alice@-oProxyCommand=id",
       "devbox -oProxyCommand=id",
       "devbox\n-oProxyCommand=id",
       "devbox\x00evil",
+      "devbox\x7fevil",
+      "devbox%h",
+      "foo;id",
     ];
 
     return Effect.gen(function* () {
+      for (const badPort of [-1, 0, 1.5, 65536, 999999, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const target = {
+          alias: "devbox",
+          hostname: "devbox.example.com",
+          username: "user",
+          port: badPort,
+        };
+        assert.throws(() => baseSshArgs(target));
+        assert.throws(() => buildSshCommand(target));
+        const hostSpecFailure = yield* Effect.result(buildSshHostSpecEffect(target));
+        assert.isTrue(Result.isFailure(hostSpecFailure));
+        if (Result.isFailure(hostSpecFailure)) {
+          assert.instanceOf(hostSpecFailure.failure, SshInvalidTargetError);
+        }
+      }
+
       for (const bad of badValues) {
         assert.throws(() =>
           buildSshCommand({
@@ -339,6 +360,44 @@ describe("ssh command", () => {
         assert.isTrue(Result.isFailure(runFailure));
         if (Result.isFailure(runFailure)) {
           assert.instanceOf(runFailure.failure, SshInvalidTargetError);
+        }
+      }
+
+      const validTarget = {
+        alias: "devbox",
+        hostname: "devbox.example.com",
+        username: "jordan",
+        port: 22,
+      };
+      // Reject duplicate userinfo when username is also set.
+      assert.throws(() =>
+        buildSshCommand({
+          alias: "alice@devbox",
+          hostname: "devbox.example.com",
+          username: "jordan",
+          port: null,
+        }),
+      );
+      // Allow legitimate -G and -i <path> preHostArgs, reject arbitrary options.
+      assert.isArray(
+        buildSshCommand(validTarget, { preHostArgs: ["-G", "-i", "/home/jordan/.ssh/id_ed25519"] }),
+      );
+      for (const badPreHostArgs of [
+        ["-oProxyCommand=id"],
+        ["-o", "ProxyCommand=id"],
+        ["-i"],
+        ["-i", ""],
+        ["-i", "-oProxyCommand=id"],
+        ["-i", "/tmp/key\x7f"],
+        ["--"],
+      ]) {
+        assert.throws(() => buildSshCommand(validTarget, { preHostArgs: badPreHostArgs }));
+        const preHostFailure = yield* Effect.result(
+          runSshCommand(validTarget, { preHostArgs: badPreHostArgs }),
+        );
+        assert.isTrue(Result.isFailure(preHostFailure));
+        if (Result.isFailure(preHostFailure)) {
+          assert.instanceOf(preHostFailure.failure, SshInvalidTargetError);
         }
       }
     }).pipe(Effect.provide(layerProcess));

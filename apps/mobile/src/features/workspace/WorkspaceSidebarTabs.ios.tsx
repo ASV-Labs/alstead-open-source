@@ -38,7 +38,7 @@ export function WorkspaceSidebarTabs() {
           <Text modifiers={[tag("board")]}>
             {boardWaitingCount > 0 ? `Board ${boardWaitingCount}` : "Board"}
           </Text>
-          <Text modifiers={[tag("pullRequests")]}>Pull requests</Text>
+          <Text modifiers={[tag("pullRequests")]}>PRs</Text>
         </Picker>
       </Host>
     </View>

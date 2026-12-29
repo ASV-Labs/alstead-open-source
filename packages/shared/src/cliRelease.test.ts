@@ -18,9 +18,9 @@ import {
 describe("cliRelease", () => {
   it("names archives by version and platform, zip only on Windows", () => {
     expect(cliArchiveFileName("1.2.3-preview.20260911.4", "linux-x64")).toBe(
-      "t3-1.2.3-preview.20260911.4-linux-x64.tar.gz",
+      "alstead-1.2.3-preview.20260911.4-linux-x64.tar.gz",
     );
-    expect(cliArchiveFileName("1.2.3", "win32-x64")).toBe("t3-1.2.3-win32-x64.zip");
+    expect(cliArchiveFileName("1.2.3", "win32-x64")).toBe("alstead-1.2.3-win32-x64.zip");
   });
 
   it("only maps platforms and architectures that have a release archive", () => {
@@ -66,10 +66,10 @@ describe("cliRelease", () => {
   it("keeps only this version's archive digests from a release's SHA256SUMS", () => {
     const digests = cliArchiveDigestsForVersion(
       [
-        `${"a".repeat(64)}  t3-1.2.3-linux-x64.tar.gz`,
-        `${"B".repeat(64)} *t3-1.2.3-darwin-arm64.tar.gz`,
-        `${"c".repeat(64)}  t3-1.2.4-linux-arm64.tar.gz`,
-        `${"d".repeat(64)}  t3-1.2.3-linux-arm64.tar.gz.sig`,
+        `${"a".repeat(64)}  alstead-1.2.3-linux-x64.tar.gz`,
+        `${"B".repeat(64)} *alstead-1.2.3-darwin-arm64.tar.gz`,
+        `${"c".repeat(64)}  alstead-1.2.4-linux-arm64.tar.gz`,
+        `${"d".repeat(64)}  alstead-1.2.3-linux-arm64.tar.gz.sig`,
       ].join("\n"),
       "1.2.3",
     );
@@ -80,14 +80,14 @@ describe("cliRelease", () => {
   it("parses sha256sum output including binary-mode markers", () => {
     const checksums = parseChecksums(
       [
-        `${"a".repeat(64)}  t3-1.2.3-linux-x64.tar.gz`,
-        `${"B".repeat(64)} *t3-1.2.3-win32-x64.zip`,
+        `${"a".repeat(64)}  alstead-1.2.3-linux-x64.tar.gz`,
+        `${"B".repeat(64)} *alstead-1.2.3-win32-x64.zip`,
         "not a checksum line",
         "",
       ].join("\n"),
     );
-    expect(checksums.get("t3-1.2.3-linux-x64.tar.gz")).toBe("a".repeat(64));
-    expect(checksums.get("t3-1.2.3-win32-x64.zip")).toBe("b".repeat(64));
+    expect(checksums.get("alstead-1.2.3-linux-x64.tar.gz")).toBe("a".repeat(64));
+    expect(checksums.get("alstead-1.2.3-win32-x64.zip")).toBe("b".repeat(64));
     expect(checksums.size).toBe(2);
   });
 

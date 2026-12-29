@@ -1,8 +1,8 @@
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ThreadId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/shell";
+import { EnvironmentId, ThreadId, type SidebarProjectGroupingMode } from "@alstead/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useFocusEffect } from "@react-navigation/native";
 import {
@@ -35,6 +35,7 @@ import { AsyncResult } from "effect/reactivity";
 import {
   deriveFileInspectorPaneLayout,
   deriveLayout,
+  deriveWindowSizeClass,
   deriveWorkspacePaneLayout,
   type FileInspectorPaneLayout,
   type Layout,
@@ -274,36 +275,16 @@ function AdaptiveWorkspaceLayoutContent(
   const [primarySidebarSearchQuery, setPrimarySidebarSearchQuery] = useState("");
   const [focusedAuxiliaryPaneRole, setFocusedAuxiliaryPaneRole] =
     useState<WorkspaceAuxiliaryPaneRole | null>(null);
-  const baseLayout = useMemo(
-    () => deriveLayout({ width: viewportWidth, height, nativeMetrics }),
-    [height, viewportWidth, nativeMetrics],
-  );
-  const layout = baseLayout;
-  // The rail consumes real space before either pane; inspectors and the detail
-  // navigator must use the remaining viewport rather than clipping behind it.
-  const shouldRenderNavigationRail = Platform.OS === "android" && layout.usesSplitView;
-  const navigationRailWidth =
-    shouldRenderNavigationRail && showPrimarySidebar
-      ? ANDROID_WORKSPACE_RAIL_WIDTH * Math.max(1, androidControlScale)
-      : 0;
-  const width = viewportWidth - navigationRailWidth;
-  // In split layouts the sidebar IS the thread list — it renders on every
-  // route, including Home (which shows an empty-detail pane instead of the
-  // compact list).
-  const shouldRenderPrimarySidebar = layout.usesSplitView;
-  const fileInspector = useMemo(
-    () =>
-      deriveFileInspectorPaneLayout({
-        layout,
-        viewportWidth: width,
-        preferredWidth: fileInspectorPreferredWidth ?? undefined,
-        reservedLeadingWidth:
-          shouldRenderPrimarySidebar && showPrimarySidebar
-            ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0)
-            : 0,
-      }),
-    [fileInspectorPreferredWidth, layout, showPrimarySidebar, shouldRenderPrimarySidebar, width],
-  );
+  // Wrapped in an object: bare functions in useState would be treated as
+  // lazy initializers/updaters. `active: false` keeps the outgoing route's
+  // content mounted so the pane can animate closed (or be replaced
+  // seamlessly by the next route's registration in the same commit).
+  const [workspaceInspector, setWorkspaceInspector] = useState<{
+    readonly render: () => ReactNode;
+    readonly active: boolean;
+  } | null>(null);
+  const workspaceInspectorOwner = useRef<symbol | null>(null);
+  const windowSizeClass = deriveWindowSizeClass(viewportWidth);
   const auxiliaryPaneRole: WorkspaceAuxiliaryPaneRole =
     focusedAuxiliaryPaneRole ?? (/\/files(?:\/|$)/.test(pathname) ? "inspector" : "supplementary");
   const auxiliaryPanePreferredVisible =
@@ -314,6 +295,77 @@ function AdaptiveWorkspaceLayoutContent(
     auxiliaryPaneRole === "inspector"
       ? fileInspectorPreferredWidth
       : supplementaryPanePreferredWidth;
+  // Pre-compute rail width so deriveLayout aligns vertical book divisions and
+  // flat creases accurately when the 80dp Android navigation rail is present.
+  const preliminaryLayout = useMemo(
+    () => deriveLayout({ width: viewportWidth, height, nativeMetrics }),
+    [height, viewportWidth, nativeMetrics],
+  );
+  // On medium Android foldables (600–839dp, e.g. Z Fold / Pixel Fold), embed
+  // a compact segmented tab strip inside the sidebar header to reclaim the 80dp
+  // far-left vertical rail; keep the 3-column rail for expanded (>= 840dp) displays.
+  const shouldRenderNavigationRail =
+    Platform.OS === "android" && preliminaryLayout.usesSplitView && windowSizeClass === "expanded";
+  const showEmbeddedSidebarTabs =
+    Platform.OS === "android" && preliminaryLayout.usesSplitView && windowSizeClass === "medium";
+  const allowAndroidDualCanvas = Platform.OS === "android" && preliminaryLayout.usesSplitView;
+  const hasVerticalFoldInWindow =
+    preliminaryLayout.verticalDivision !== undefined ||
+    preliminaryLayout.verticalCrease !== undefined;
+  const foldableInspectorActive =
+    auxiliaryPaneRole === "inspector" &&
+    auxiliaryPanePreferredVisible &&
+    workspaceInspector !== null &&
+    workspaceInspector.active &&
+    (hasVerticalFoldInWindow ||
+      ((allowAndroidDualCanvas || preliminaryLayout.hasHinge === true) && viewportWidth < 1100));
+  // The rail consumes real space before either pane; inspectors and the detail
+  // navigator must use the remaining viewport rather than clipping behind it.
+  // When foldable Dual-Canvas opens an inspector, collapse the rail as well so
+  // the two live canvases align cleanly across the physical hinge.
+  const navigationRailWidth =
+    shouldRenderNavigationRail && showPrimarySidebar && !foldableInspectorActive
+      ? ANDROID_WORKSPACE_RAIL_WIDTH * Math.max(1, androidControlScale)
+      : 0;
+  const layout = useMemo(
+    () =>
+      navigationRailWidth > 0
+        ? deriveLayout({
+            width: viewportWidth,
+            height,
+            nativeMetrics,
+            leadingChromeWidth: navigationRailWidth,
+          })
+        : preliminaryLayout,
+    [height, nativeMetrics, navigationRailWidth, preliminaryLayout, viewportWidth],
+  );
+  const width = viewportWidth - navigationRailWidth;
+  // In split layouts the sidebar IS the thread list — it renders on every
+  // route, including Home (which shows an empty-detail pane instead of the
+  // compact list).
+  const shouldRenderPrimarySidebar = layout.usesSplitView;
+  const fileInspector = useMemo(
+    () =>
+      deriveFileInspectorPaneLayout({
+        layout,
+        viewportWidth: allowAndroidDualCanvas ? viewportWidth : width,
+        preferredWidth: fileInspectorPreferredWidth ?? undefined,
+        reservedLeadingWidth:
+          shouldRenderPrimarySidebar && showPrimarySidebar
+            ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0)
+            : 0,
+        allowDualCanvas: allowAndroidDualCanvas,
+      }),
+    [
+      allowAndroidDualCanvas,
+      fileInspectorPreferredWidth,
+      layout,
+      showPrimarySidebar,
+      shouldRenderPrimarySidebar,
+      viewportWidth,
+      width,
+    ],
+  );
   const panes = useMemo(
     () =>
       deriveWorkspacePaneLayout({
@@ -323,8 +375,10 @@ function AdaptiveWorkspaceLayoutContent(
         auxiliaryPanePreferredVisible,
         auxiliaryPaneRole,
         auxiliaryPanePreferredWidth: auxiliaryPanePreferredWidth ?? undefined,
+        allowDualCanvas: allowAndroidDualCanvas,
       }),
     [
+      allowAndroidDualCanvas,
       auxiliaryPanePreferredVisible,
       auxiliaryPaneRole,
       auxiliaryPanePreferredWidth,
@@ -346,15 +400,6 @@ function AdaptiveWorkspaceLayoutContent(
       return null;
     }
   }, [environmentId, threadId]);
-  // Wrapped in an object: bare functions in useState would be treated as
-  // lazy initializers/updaters. `active: false` keeps the outgoing route's
-  // content mounted so the pane can animate closed (or be replaced
-  // seamlessly by the next route's registration in the same commit).
-  const [workspaceInspector, setWorkspaceInspector] = useState<{
-    readonly render: () => ReactNode;
-    readonly active: boolean;
-  } | null>(null);
-  const workspaceInspectorOwner = useRef<symbol | null>(null);
   const registerWorkspaceInspector = useCallback((render: () => ReactNode) => {
     const owner = Symbol("workspace-inspector");
     workspaceInspectorOwner.current = owner;
@@ -504,8 +549,9 @@ function AdaptiveWorkspaceLayoutContent(
     workspaceInspector !== null && workspaceInspector.active && panes.auxiliaryPaneVisible
       ? (panes.auxiliaryPaneWidth ?? 0)
       : 0;
+  const inspectorHingeGap = inspectorColumnTargetWidth > 0 ? (panes.auxiliaryPaneGap ?? 0) : 0;
   const contentTargetWidth = layout.usesSplitView
-    ? Math.max(0, panes.contentPaneWidth - inspectorColumnTargetWidth)
+    ? Math.max(0, panes.contentPaneWidth - inspectorColumnTargetWidth - inspectorHingeGap)
     : null;
   const [contentSizing, setContentSizing] = useState({
     viewportWidth,
@@ -594,7 +640,8 @@ function AdaptiveWorkspaceLayoutContent(
       viewportWidth -
         renderedRailWidth.value -
         renderedSidebarWidth.value -
-        renderedInspectorWidth.value,
+        renderedInspectorWidth.value -
+        inspectorHingeGap,
     ),
   );
 
@@ -742,16 +789,19 @@ function AdaptiveWorkspaceLayoutContent(
                   )}
                 >
                   <AndroidWorkspaceSidebar
+                    embeddedWorkspaceTabs={showEmbeddedSidebarTabs}
                     onRequestVisibility={revealPrimarySidebar}
                     selectedPullRequestKey={props.selectedPullRequestKey ?? null}
                     selectedThreadKey={selectedThreadKey}
                   >
-                    <AndroidHomeFabLayout sidebar onStartNewTask={handleStartNewTask}>
+                    <AndroidHomeFabLayout sidebar disabled onStartNewTask={handleStartNewTask}>
                       <ThreadNavigationSidebar
                         width={layout.listPaneWidth}
                         visible={panes.primarySidebarVisible}
+                        embeddedWorkspaceTabs={showEmbeddedSidebarTabs}
                         onRequestVisibility={revealPrimarySidebar}
                         selectedThreadKey={selectedThreadKey}
+                        onStartNewTask={handleStartNewTask}
                         onOpenSettings={handleOpenSettings}
                         onOpenEnvironmentSettings={handleOpenEnvironmentSettings}
                         onNewThreadInProject={handleNewThreadInProject}

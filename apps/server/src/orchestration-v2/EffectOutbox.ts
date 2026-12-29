@@ -13,12 +13,13 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -222,8 +223,8 @@ export interface EffectOutboxV2Shape {
     readonly reason: string;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
-  readonly awaitCancellation: (effectId: string) => Effect.Effect<void>;
-  readonly clearCancellation: (effectId: string) => Effect.Effect<void>;
+  readonly awaitCancellation: (effectId: string, leaseOwner?: string) => Effect.Effect<void>;
+  readonly clearCancellation: (effectId: string, leaseOwner?: string) => Effect.Effect<void>;
   readonly reconcileAfterProcessLoss: Effect.Effect<
     { readonly requeued: number; readonly cancelled: number },
     EffectOutboxError
@@ -233,6 +234,11 @@ export interface EffectOutboxV2Shape {
     readonly leaseDurationMs: number;
     readonly excludeRestartContinuations?: boolean;
   }) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
+  readonly renewLease: (input: {
+    readonly effectId: string;
+    readonly workerId: string;
+    readonly leaseDurationMs: number;
+  }) => Effect.Effect<boolean, EffectOutboxError>;
   readonly nextClaimableAt: Effect.Effect<Option.Option<DateTime.Utc>, EffectOutboxError>;
   readonly succeed: (input: {
     readonly effectId: string;
@@ -254,7 +260,7 @@ export interface EffectOutboxV2Shape {
 }
 
 export class EffectOutboxV2 extends Context.Service<EffectOutboxV2, EffectOutboxV2Shape>()(
-  "t3/orchestration-v2/EffectOutbox/EffectOutboxV2",
+  "@alstead/server/orchestration-v2/EffectOutbox/EffectOutboxV2",
 ) {}
 
 type EffectRow = {
@@ -306,7 +312,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     // authoritative. Retaining a small burst lets multiple worker slots wake
     // for distinct threads without allowing notifications to grow unbounded.
     const available = yield* Queue.dropping<void>(64);
-    const cancellationSignals = new Map<string, Deferred.Deferred<void>>();
+    const cancellationSignals = new Map<
+      string,
+      { readonly owner: string | null; readonly signal: Deferred.Deferred<void> }
+    >();
     const notifyAvailable = (count = 1) =>
       Queue.offerAll(
         available,
@@ -316,25 +325,50 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     // effect waiting out a retry backoff still blocks later ones, so a turn
     // cannot start while a failed rollback is about to restore files. A claim
     // that skips restart continuations is not blocked by them either.
+    // A running effect whose lease has expired (`lease_expires_at <= nowIso`)
+    // is reclaimable in place without letting later effects jump ahead of it.
     // Title generation is correlated metadata work, so it has its own
     // per-thread lane and cannot delay provider lifecycle effects.
     const claimableCandidatePredicate = (
-      availableBefore?: string,
+      nowIso: string,
       excludeRestartContinuations = false,
+      includeFutureDeadlines = false,
     ) =>
       sql`
-        ${
-          availableBefore === undefined
-            ? sql`1 = 1`
-            : sql`candidate.available_at <= ${availableBefore}`
-        }
-        AND candidate.status = 'pending'
+        (
+          (
+            candidate.status = 'pending'
+            AND ${includeFutureDeadlines ? sql`1 = 1` : sql`candidate.available_at <= ${nowIso}`}
+          )
+          OR (
+            candidate.status = 'running'
+            AND candidate.lease_expires_at IS NOT NULL
+            AND ${includeFutureDeadlines ? sql`1 = 1` : sql`candidate.lease_expires_at <= ${nowIso}`}
+          )
+        )
         AND NOT EXISTS (
           SELECT 1
           FROM orchestration_v2_effect_outbox AS active
           WHERE active.thread_id = candidate.thread_id
+            AND active.effect_id != candidate.effect_id
             AND (
-              active.status = 'running'
+              (
+                active.status = 'running'
+                AND (
+                  active.lease_expires_at IS NULL
+                  OR (
+                    ${includeFutureDeadlines ? sql`active.rowid < candidate.rowid` : sql`active.lease_expires_at > ${nowIso}`}
+                  )
+                  OR (
+                    active.rowid < candidate.rowid
+                    AND ${
+                      excludeRestartContinuations
+                        ? sql`active.effect_type != 'provider-runtime.continue'`
+                        : sql`1 = 1`
+                    }
+                  )
+                )
+              )
               OR (
                 active.status = 'pending'
                 AND active.rowid < candidate.rowid
@@ -359,11 +393,20 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         )
       `;
 
-    const cancellationSignal = (effectId: string) => {
+    const cancellationSignal = (effectId: string, leaseOwner?: string) => {
       const existing = cancellationSignals.get(effectId);
-      if (existing !== undefined) return existing;
+      if (existing !== undefined) {
+        if (leaseOwner !== undefined && existing.owner !== null && existing.owner !== leaseOwner) {
+          // Lease was already reclaimed by another worker: return a freshly completed Deferred
+          // without mutating the reclaiming worker's entry in `cancellationSignals`.
+          const alreadyCancelled = Deferred.makeUnsafe<void>();
+          Deferred.doneUnsafe(alreadyCancelled, Exit.succeed(undefined));
+          return alreadyCancelled;
+        }
+        return existing.signal;
+      }
       const created = Deferred.makeUnsafe<void>();
-      cancellationSignals.set(effectId, created);
+      cancellationSignals.set(effectId, { owner: leaseOwner ?? null, signal: created });
       return created;
     };
 
@@ -472,8 +515,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           yield* Effect.forEach(
             effectIds,
             (effectId) => {
-              const signal = cancellationSignals.get(effectId);
-              return signal === undefined ? Effect.void : Deferred.succeed(signal, undefined);
+              const entry = cancellationSignals.get(effectId);
+              return entry === undefined ? Effect.void : Deferred.succeed(entry.signal, undefined);
             },
             { discard: true },
           );
@@ -482,10 +525,33 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           // place to wake claimers after the durable status change.
           if (effectIds.length > 0) yield* notifyAvailable(effectIds.length);
         }),
-      awaitCancellation: (effectId) => Deferred.await(cancellationSignal(effectId)),
-      clearCancellation: (effectId) =>
+      awaitCancellation: (effectId, leaseOwner) => {
+        // Capture the claim's exact signal synchronously when armed (before execution
+        // starts) so a fast reclamation + completion cannot delete the map entry first.
+        const existing = cancellationSignals.get(effectId);
+        if (
+          existing !== undefined &&
+          leaseOwner !== undefined &&
+          existing.owner !== null &&
+          existing.owner !== leaseOwner
+        ) {
+          return Effect.void;
+        }
+        return Deferred.await(cancellationSignal(effectId, leaseOwner));
+      },
+      clearCancellation: (effectId, leaseOwner) =>
         Effect.sync(() => {
-          cancellationSignals.delete(effectId);
+          if (leaseOwner === undefined) {
+            cancellationSignals.delete(effectId);
+            return;
+          }
+          const existing = cancellationSignals.get(effectId);
+          if (
+            existing !== undefined &&
+            (existing.owner === null || existing.owner === leaseOwner)
+          ) {
+            cancellationSignals.delete(effectId);
+          }
         }),
       reconcileAfterProcessLoss: Effect.gen(function* () {
         const now = DateTime.formatIso(yield* DateTime.now);
@@ -546,7 +612,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               FROM orchestration_v2_effect_outbox AS candidate
               WHERE ${claimableCandidatePredicate(nowIso, excludeRestartContinuations)}
                 AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
-              ORDER BY candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC
+              ORDER BY
+                CASE
+                  WHEN candidate.status = 'running' THEN candidate.lease_expires_at
+                  ELSE candidate.available_at
+                END ASC,
+                candidate.created_at ASC,
+                candidate.effect_id ASC
               LIMIT 1
             )
             RETURNING *
@@ -554,14 +626,51 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           const rows = yield* claimStatement.pipe(Effect.withTracerEnabled(false));
           const row = rows[0];
           if (row === undefined) return Option.none();
-          cancellationSignals.set(row.effect_id, Deferred.makeUnsafe<void>());
+          const previousEntry = cancellationSignals.get(row.effect_id);
+          if (previousEntry !== undefined) {
+            // Reclaiming an expired lease signals any lingering in-process worker to abort.
+            yield* Deferred.succeed(previousEntry.signal, undefined);
+          }
+          cancellationSignals.set(row.effect_id, {
+            owner: workerId,
+            signal: Deferred.makeUnsafe<void>(),
+          });
           return Option.some(yield* rowToEffect(row));
         }).pipe(Effect.mapError((cause) => new EffectOutboxError({ operation: "claim", cause }))),
+      renewLease: ({ effectId, workerId, leaseDurationMs }) =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const nowIso = DateTime.formatIso(now);
+          const leaseExpiresAt = DateTime.formatIso(
+            DateTime.add(now, { milliseconds: Math.max(1, leaseDurationMs) }),
+          );
+          const rows = yield* sql<{ readonly effect_id: string }>`
+            UPDATE orchestration_v2_effect_outbox
+            SET
+              lease_expires_at = ${leaseExpiresAt},
+              updated_at = ${nowIso}
+            WHERE effect_id = ${effectId}
+              AND status = 'running'
+              AND lease_owner = ${workerId}
+            RETURNING effect_id
+          `.pipe(Effect.withTracerEnabled(false));
+          return rows.length === 1;
+        }).pipe(
+          Effect.mapError(
+            (cause) => new EffectOutboxError({ operation: "renew-lease", effectId, cause }),
+          ),
+        ),
       nextClaimableAt: Effect.gen(function* () {
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
         const rows = yield* sql<{ readonly available_at: string | null }>`
-          SELECT MIN(candidate.available_at) AS available_at
+          SELECT MIN(
+            CASE
+              WHEN candidate.status = 'running' THEN candidate.lease_expires_at
+              ELSE candidate.available_at
+            END
+          ) AS available_at
           FROM orchestration_v2_effect_outbox AS candidate
-          WHERE ${claimableCandidatePredicate()}
+          WHERE ${claimableCandidatePredicate(nowIso, false, true)}
         `.pipe(Effect.withTracerEnabled(false));
         const availableAt = rows[0]?.available_at;
         if (availableAt === undefined || availableAt === null) return Option.none();
@@ -598,7 +707,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             RETURNING effect_id
           `;
           if (rows.length === 1) {
-            cancellationSignals.delete(effectId);
+            const existing = cancellationSignals.get(effectId);
+            if (
+              existing !== undefined &&
+              (existing.owner === null || existing.owner === workerId)
+            ) {
+              cancellationSignals.delete(effectId);
+            }
             yield* notifyAvailable();
           }
           return rows.length === 1;
@@ -629,7 +744,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             RETURNING effect_id
           `;
           if (rows.length === 1) {
-            cancellationSignals.delete(effectId);
+            const existing = cancellationSignals.get(effectId);
+            if (
+              existing !== undefined &&
+              (existing.owner === null || existing.owner === workerId)
+            ) {
+              cancellationSignals.delete(effectId);
+            }
             yield* notifyAvailable();
           }
           return rows.length === 1;
@@ -656,7 +777,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             RETURNING effect_id
           `;
           if (rows.length === 1) {
-            cancellationSignals.delete(effectId);
+            const existing = cancellationSignals.get(effectId);
+            if (
+              existing !== undefined &&
+              (existing.owner === null || existing.owner === workerId)
+            ) {
+              cancellationSignals.delete(effectId);
+            }
             yield* notifyAvailable();
           }
           return rows.length === 1;

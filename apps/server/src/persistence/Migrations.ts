@@ -80,6 +80,9 @@ import Migration0063 from "./Migrations/063_InferenceRequests.ts";
 import Migration0064 from "./Migrations/064_ScheduledTaskGateScript.ts";
 import Migration0065 from "./Migrations/065_CoworkTeamAgents.ts";
 import Migration0066 from "./Migrations/066_CoworkSessionBinding.ts";
+import Migration0067 from "./Migrations/067_PersistentMode.ts";
+import Migration0068 from "./Migrations/068_PersistentModeLifecycleAndCache.ts";
+import Migration0069 from "./Migrations/069_PersistentModePhase1B.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -160,6 +163,9 @@ export const migrationEntries = [
   [64, "ScheduledTaskGateScript", Migration0064],
   [65, "CoworkTeamAgents", Migration0065],
   [66, "CoworkSessionBinding", Migration0066],
+  [67, "PersistentMode", Migration0067],
+  [68, "PersistentModeLifecycleAndCache", Migration0068],
+  [69, "PersistentModePhase1B", Migration0069],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

@@ -11,8 +11,8 @@ import * as Scheduler from "effect/Scheduler";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import * as PlatformError from "effect/PlatformError";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@alstead/contracts";
 import * as ServerSettings from "../serverSettings.ts";
 import { listNativeSpeechGpuDevices } from "./native.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
@@ -267,6 +267,38 @@ it.effect.each(["cancellation", "timeout"] as const)(
         stalled.resolve(abandoned);
       }
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("times out stalled transcription inference and releases the busy slot", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const started = Promise.withResolvers<void>();
+    const stalled = Promise.withResolvers<{ text: string }>();
+    const disposed = Promise.withResolvers<void>();
+    const hung = {
+      ...native,
+      transcribe: vi.fn(() => {
+        started.resolve();
+        return stalled.promise;
+      }),
+      dispose: vi.fn(() => disposed.resolve()),
+    };
+    loadNative.mockResolvedValueOnce(hung);
+    const request = yield* speech
+      .transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)
+      .pipe(Effect.forkChild);
+    yield* Effect.promise(() => started.promise);
+    yield* TestClock.adjust("5 minutes");
+    const exit = yield* Fiber.await(request);
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(Exit.findErrorOption(exit)).toMatchObject({
+      value: { _tag: "SpeechOperationError", operation: "inference" },
+    });
+    yield* Effect.promise(() => disposed.promise);
+    expect(hung.dispose).toHaveBeenCalledTimes(1);
+    expect(yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)).toBe("hello");
+    stalled.resolve({ text: "late" });
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("rejects model mutations outside the offered registry", () =>

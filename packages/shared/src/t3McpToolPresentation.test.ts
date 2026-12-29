@@ -7,15 +7,15 @@ describe("resolveT3McpToolPresentation", () => {
     for (const tool of T3_MCP_TOOL_NAMES) {
       const presentation = resolveT3McpToolPresentation(tool);
       for (const prefix of [
-        "mcp__t3-code__",
-        "mcp__t3_code__",
-        "mcp__t3code__",
-        "T3-code.",
-        "t3_code/",
-        "t3code:",
-        "mcp_t3-code_",
-        "T3 Code ",
-        "t3-code · ",
+        "mcp__alstead__",
+        "mcp__alstead-workshop__",
+        "mcp__alstead_workshop__",
+        "Alstead.",
+        "alstead/",
+        "alstead-workshop:",
+        "mcp_alstead_",
+        "Alstead Workshop ",
+        "alstead · ",
       ]) {
         expect(resolveT3McpToolPresentation(`${prefix}${tool} completed`), tool).toEqual(
           presentation,
@@ -25,63 +25,63 @@ describe("resolveT3McpToolPresentation", () => {
     }
   });
   it("pretty prints Claude and Cursor Workshop MCP tool names", () => {
-    expect(resolveT3McpToolPresentation("mcp__t3-code__t3_thread_read")).toEqual({
+    expect(resolveT3McpToolPresentation("mcp__alstead__alstead_thread_read")).toEqual({
       displayName: "Read a Workshop thread",
-      logo: "t3-code",
+      logo: "alstead",
     });
   });
 
   it("pretty prints Codex Workshop MCP tool names", () => {
-    expect(resolveT3McpToolPresentation("t3-code.create_threads")).toEqual({
+    expect(resolveT3McpToolPresentation("alstead.create_threads")).toEqual({
       displayName: "Create Workshop threads",
-      logo: "t3-code",
+      logo: "alstead",
     });
   });
 
   it("pretty prints thread metadata updates", () => {
-    expect(resolveT3McpToolPresentation("mcp__t3-code__t3_thread_update")).toEqual({
+    expect(resolveT3McpToolPresentation("mcp__alstead__alstead_thread_update")).toEqual({
       displayName: "Update Workshop thread metadata",
-      logo: "t3-code",
+      logo: "alstead",
     });
   });
 
   it("pretty prints bare Workshop MCP toolkit names", () => {
     expect(resolveT3McpToolPresentation("list_scheduled_tasks")).toEqual({
       displayName: "List scheduled tasks",
-      logo: "t3-code",
+      logo: "alstead",
     });
   });
 
   it("pretty prints worktree Workshop MCP tool names", () => {
-    expect(resolveT3McpToolPresentation("mcp__t3-code__t3_worktree_handoff")).toEqual({
+    expect(resolveT3McpToolPresentation("mcp__alstead__alstead_worktree_handoff")).toEqual({
       displayName: "Hand off thread to a git worktree",
-      logo: "t3-code",
+      logo: "alstead",
     });
-    expect(resolveT3McpToolPresentation("t3-code.t3_worktree_status")).toEqual({
+    expect(resolveT3McpToolPresentation("alstead.alstead_worktree_status")).toEqual({
       displayName: "Get thread worktree status",
-      logo: "t3-code",
+      logo: "alstead",
     });
   });
 
   it("pretty prints preview Workshop MCP tool names", () => {
-    expect(resolveT3McpToolPresentation("T3-code.preview_open")).toEqual({
+    expect(resolveT3McpToolPresentation("Alstead.preview_open")).toEqual({
       displayName: "Open a page in the preview browser",
-      logo: "t3-code",
+      logo: "alstead",
     });
-    expect(resolveT3McpToolPresentation("mcp__t3-code__preview_status")).toEqual({
+    expect(resolveT3McpToolPresentation("mcp__alstead__preview_status")).toEqual({
       displayName: "Get preview browser status",
-      logo: "t3-code",
+      logo: "alstead",
     });
   });
 
   it("matches the separator variants ACP registry agents emit", () => {
     for (const name of [
-      "mcp_t3-code_delegate_task",
-      "t3_code:delegate_task",
-      "t3code/delegate_task",
-      "t3-code delegate_task",
-      "T3 Code delegate_task",
-      "t3-code__delegate_task",
+      "mcp_alstead_delegate_task",
+      "alstead:delegate_task",
+      "alstead-workshop/delegate_task",
+      "alstead delegate_task",
+      "Alstead Workshop delegate_task",
+      "alstead__delegate_task",
     ]) {
       expect(resolveT3McpToolPresentation(name)?.displayName).toBe("Delegate a child task");
     }
@@ -89,13 +89,13 @@ describe("resolveT3McpToolPresentation", () => {
 
   it("matches OpenCode 2's per-thread server names, whose thread ids hold underscores", () => {
     expect(
-      resolveT3McpToolPresentation("t3-code-thread_opencode2-adapter_delegate_task")?.displayName,
+      resolveT3McpToolPresentation("alstead-thread_opencode2-adapter_delegate_task")?.displayName,
     ).toBe("Delegate a child task");
-    expect(resolveT3McpToolPresentation("t3-code-thread_opencode2-adapter_not_a_tool")).toBeNull();
+    expect(resolveT3McpToolPresentation("alstead-thread_opencode2-adapter_not_a_tool")).toBeNull();
   });
 
   it("keeps unknown MCP tools on the generic renderer path", () => {
     expect(resolveT3McpToolPresentation("mcp__github__search_issues")).toBeNull();
-    expect(resolveT3McpToolPresentation("t3-code.not_a_real_tool")).toBeNull();
+    expect(resolveT3McpToolPresentation("alstead.not_a_real_tool")).toBeNull();
   });
 });

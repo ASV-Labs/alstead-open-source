@@ -10,7 +10,7 @@
  *
  * @module agentAttribution
  */
-import { scanFileContent } from "./securityScan.ts";
+import { looksLikePlaceholderSecret, scanFileContent, shannonEntropy } from "./securityScan.ts";
 
 export type CoworkAccessTierCode = "L0" | "L1" | "L2" | "L3" | "L4";
 
@@ -204,12 +204,55 @@ export function parseAgentCommitTrailers(commitMessage: string): ParsedAgentComm
   };
 }
 
+const PEM_PRIVATE_KEY_BEGIN_RE = /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/;
+const PEM_PRIVATE_KEY_END_RE = /-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/;
+const BEARER_TOKEN_RE = /\bAuthorization\s*[:=]\s*["']?Bearer\s+([^\s"'`,;]+)/i;
+const CREDENTIAL_ASSIGNMENT_RE =
+  /(?:^|[\s,{;"'`])(?:password|passwd|pwd|secret|client_secret|api_?key|access_?token|auth_?token|private_?key)["']?\s*[:=]\s*(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|([^\s"'`,;}\])]{8,}))/gi;
+const GITHUB_TOKEN_EXTENDED_RE =
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_-]{20,}\b|\bgithub_pat_[A-Za-z0-9_-]{22,}\b/;
+const SK_TOKEN_EXTENDED_RE = /\bsk-(?!ant-|or-v1-|live_|test_)[A-Za-z0-9_-]{24,}\b/;
+const SAFE_VALUE_PREFIX_RE =
+  /^(?:process\.env\.|os\.environ|env\.|config\.|settings\.|req\.|ctx\.|input\.|props\.|this\.)/;
+
+function isPlaceholderLikeValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return true;
+  if (/^<[^>]+>$/.test(trimmed) || /^\$[A-Z_][A-Z0-9_]*$/i.test(trimmed)) return true;
+  if (SAFE_VALUE_PREFIX_RE.test(trimmed)) return true;
+  return looksLikePlaceholderSecret(trimmed);
+}
+
+function hasCredentialAssignmentSecret(line: string): boolean {
+  CREDENTIAL_ASSIGNMENT_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CREDENTIAL_ASSIGNMENT_RE.exec(line)) !== null) {
+    const quotedValue = match[1] ?? match[2];
+    const unquotedValue = match[3];
+    const value = quotedValue ?? unquotedValue;
+    if (!value || isPlaceholderLikeValue(value)) continue;
+    if (quotedValue !== undefined) {
+      if (shannonEntropy(quotedValue) >= 2.5 || quotedValue.length >= 16) {
+        return true;
+      }
+      continue;
+    }
+    if (value.includes("(")) continue;
+    if (/^[a-z_]+$/.test(value) && shannonEntropy(value) < 3.2) continue;
+    if (shannonEntropy(value) >= 2.8) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Mandatory outbound scrubber for Co-Work replies.
  *
  * Runs Alstead's deterministic `scanFileContent` detector (secrets + built-in Confidential
- * Hygiene Dictionary + optional owner custom watchlist) line-by-line and replaces any line
- * carrying a secret or confidential leak with `[redacted-by-alstead-security]`.
+ * Hygiene Dictionary + optional owner custom watchlist) plus multiline PEM, bearer-token,
+ * credential-assignment, and extended token-body checks, replacing any flagged line with
+ * `[redacted-by-alstead-security]`.
  */
 export function scrubCoworkOutput(
   text: string,
@@ -228,10 +271,6 @@ export function scrubCoworkOutput(
     isOutboundScrubber: true,
   });
 
-  if (findings.length === 0) {
-    return { text, redactionsApplied: 0, matchedRuleIds: [] };
-  }
-
   const flaggedLines = new Set<number>();
   const matchedRuleIds = new Set<string>();
   for (const finding of findings) {
@@ -247,11 +286,59 @@ export function scrubCoworkOutput(
     }
   }
 
+  const lines = text.split(/\r?\n/);
+  let inPemBlock = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    const lineNumber = index + 1;
+
+    if (PEM_PRIVATE_KEY_BEGIN_RE.test(line)) {
+      flaggedLines.add(lineNumber);
+      matchedRuleIds.add("secret.private-key");
+      if (!PEM_PRIVATE_KEY_END_RE.test(line)) {
+        inPemBlock = true;
+      }
+      continue;
+    }
+
+    if (inPemBlock) {
+      flaggedLines.add(lineNumber);
+      matchedRuleIds.add("secret.private-key");
+      if (PEM_PRIVATE_KEY_END_RE.test(line)) {
+        inPemBlock = false;
+      }
+      continue;
+    }
+
+    const bearerMatch = BEARER_TOKEN_RE.exec(line);
+    const bearerToken = bearerMatch?.[1]?.replace(/[.)]+$/, "");
+    if (bearerToken && bearerToken.length >= 8 && !isPlaceholderLikeValue(bearerToken)) {
+      flaggedLines.add(lineNumber);
+      matchedRuleIds.add("secret.bearer-token");
+    }
+
+    if (hasCredentialAssignmentSecret(line)) {
+      flaggedLines.add(lineNumber);
+      matchedRuleIds.add("secret.credential-assignment");
+    }
+
+    const ghMatch = GITHUB_TOKEN_EXTENDED_RE.exec(line);
+    if (ghMatch?.[0] && !isPlaceholderLikeValue(ghMatch[0])) {
+      flaggedLines.add(lineNumber);
+      matchedRuleIds.add("secret.github-token");
+    }
+
+    const skMatch = SK_TOKEN_EXTENDED_RE.exec(line);
+    if (skMatch?.[0] && !isPlaceholderLikeValue(skMatch[0])) {
+      flaggedLines.add(lineNumber);
+      matchedRuleIds.add("secret.openai-api-key");
+    }
+  }
+
   if (flaggedLines.size === 0) {
     return { text, redactionsApplied: 0, matchedRuleIds: [] };
   }
 
-  const lines = text.split(/\r?\n/);
   const redactedLines = lines.map((line, index) =>
     flaggedLines.has(index + 1) ? "[redacted-by-alstead-security]" : line,
   );

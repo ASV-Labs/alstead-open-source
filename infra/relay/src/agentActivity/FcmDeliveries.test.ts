@@ -1,5 +1,5 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
+import { EnvironmentId, ThreadId } from "@alstead/contracts";
+import type { RelayAgentActivityState } from "@alstead/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as Effect from "effect/Effect";
@@ -870,4 +870,47 @@ describe("FCM queue message isolation", () => {
       }).pipe(Effect.provide(h.layer));
     },
   );
+
+  it("bounds fitFcmData to 4,096 bytes for large Unicode paths, alert_group, and control chars", () => {
+    const encoder = new TextEncoder();
+    const unicodePath = `/${"あ".repeat(508)}`;
+    const fitted = fitFcmData({
+      t3_kind: "agent_activity",
+      active: "true",
+      device_id: "d".repeat(128),
+      user_id: "u".repeat(128),
+      activity_title: "5 active agents",
+      activity_body: "\u0001".repeat(400),
+      activity_line_0: `Approval\t${"漢".repeat(80)}\t${"P".repeat(80)}`,
+      activity_line_1: `Input\t${"漢".repeat(80)}\t${"P".repeat(80)}`,
+      activity_path: unicodePath,
+      alert_path: unicodePath,
+      alert_group: JSON.stringify(["env", "t".repeat(512)]),
+      alert_title: "\u0001".repeat(300),
+      alert_body: "\u0001".repeat(600),
+    });
+    expect(encoder.encode(JSON.stringify(fitted)).length).toBeLessThanOrEqual(4096);
+  });
+
+  it.effect("acks permanent payload_too_large FCM failures without retrying", () => {
+    const h = harness();
+    h.current.deliveryFailure = new FcmClient.FcmClientError({
+      operation: "send",
+      status: null,
+      reason: "payload_too_large",
+    });
+    const outcomes: Array<"ack" | "retry"> = [];
+    const message: Cloudflare.Queues.Message<unknown> = {
+      id: "oversized",
+      body: h.job,
+      timestamp: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
+      attempts: 1,
+      ack: () => outcomes.push("ack"),
+      retry: () => outcomes.push("retry"),
+    };
+    return Effect.gen(function* () {
+      yield* FcmDeliveryQueueConsumer.processMessage(message);
+      expect(outcomes).toEqual(["ack"]);
+    }).pipe(Effect.provide(h.layer));
+  });
 });

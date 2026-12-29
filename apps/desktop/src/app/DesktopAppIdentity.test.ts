@@ -127,7 +127,7 @@ const withIdentity = <A, E, R>(
           FileSystem.layerNoop({
             exists: () => Effect.succeed(false),
             readFileString: () =>
-              Effect.succeed(input.packageJson ?? '{"t3codeCommitHash":"abcdef1234567890"}'),
+              Effect.succeed(input.packageJson ?? '{"alsteadCommitHash":"abcdef1234567890"}'),
           }),
         ),
         Layer.provideMerge(layerAssets(input.pngIconPath ?? Option.none())),
@@ -160,7 +160,7 @@ describe("DesktopAppIdentity", () => {
           "/Users/alice/Library/Application Support/haven-dev",
         );
       }),
-      { environment: { env: { VITE_DEV_SERVER_URL: "http://localhost:5173" } } },
+      { environment: { isPackaged: false, env: { VITE_DEV_SERVER_URL: "http://localhost:5173" } } },
     ),
   );
 
@@ -188,7 +188,7 @@ describe("DesktopAppIdentity", () => {
         calls,
         environment: {
           env: {
-            T3CODE_COMMIT_HASH: "0123456789abcdef",
+            ALSTEAD_COMMIT_HASH: "0123456789abcdef",
           },
         },
         pngIconPath: Option.some("/icon.png"),
@@ -204,7 +204,7 @@ describe("DesktopAppIdentity", () => {
     },
     {
       stage: "Dev",
-      environment: { env: { VITE_DEV_SERVER_URL: "http://localhost:5173" } },
+      environment: { isPackaged: false, env: { VITE_DEV_SERVER_URL: "http://localhost:5173" } },
     },
   ])("uses a valid native User-Agent product name for $stage", ({ stage, environment }) => {
     const calls: ElectronAppCalls = {

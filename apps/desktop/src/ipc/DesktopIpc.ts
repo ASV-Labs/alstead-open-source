@@ -26,15 +26,71 @@ export interface DesktopIpcSyncEvent {
 
 export interface DesktopIpcSenderValidationOptions {
   readonly isDevelopment?: boolean;
+  readonly devServerUrl?: string | null;
+  /**
+   * Optional verifier checking whether `sender.id` belongs to a trusted app window
+   * (e.g., main window webContents.id). Rejects guest webviews and popups even on
+   * matching origins.
+   */
+  readonly isTrustedWebContentsId?: (webContentsId: number) => boolean;
+  /**
+   * When true, requires the sender's webContents.id to be registered as the main
+   * window via `registerTrustedMainWebContentsId` (or approved by `isTrustedWebContentsId`).
+   */
+  readonly requireMainWindow?: boolean;
 }
 
-const isDefaultDevelopmentMode = (): boolean =>
-  typeof process !== "undefined" && Boolean(process.env.VITE_DEV_SERVER_URL?.trim());
+const LOOPBACK_DEV_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const trustedMainWebContentsIds = new Set<number>();
+
+/** Registers a main BrowserWindow's `webContents.id` for privileged IPC verification. */
+export function registerTrustedMainWebContentsId(webContentsId: number): () => void {
+  trustedMainWebContentsIds.add(webContentsId);
+  return () => {
+    trustedMainWebContentsIds.delete(webContentsId);
+  };
+}
+
+/** Clears registered main window `webContents.id` entries (intended for tests/shutdown). */
+export function clearTrustedMainWebContentsIds(): void {
+  trustedMainWebContentsIds.clear();
+}
+
+export function isRegisteredMainWebContentsId(webContentsId: number): boolean {
+  return trustedMainWebContentsIds.has(webContentsId);
+}
+
+const isDefaultDevelopmentMode = (): boolean => resolvePinnedDevOrigin() !== null;
+
+const resolvePinnedDevOrigin = (options?: DesktopIpcSenderValidationOptions): string | null => {
+  const rawDevUrl =
+    options?.devServerUrl !== undefined
+      ? options.devServerUrl
+      : typeof process !== "undefined"
+        ? process.env.VITE_DEV_SERVER_URL
+        : undefined;
+  const trimmed = rawDevUrl?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      LOOPBACK_DEV_HOSTS.has(parsed.hostname.toLowerCase()) &&
+      parsed.username === "" &&
+      parsed.password === ""
+    ) {
+      return parsed.origin;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
 
 /**
  * Verifies that an IPC sender frame URL belongs to a trusted desktop app origin
  * (`haven://app` / `alstead://app`, plus `haven-dev://app` / `alstead-dev://app`
- * and loopback `http://localhost` / `http://127.0.0.1` in development).
+ * and the exact pinned `VITE_DEV_SERVER_URL` loopback origin in development).
  */
 export function isTrustedDesktopIpcOrigin(
   frameUrl: string,
@@ -57,10 +113,8 @@ export function isTrustedDesktopIpcOrigin(
     if (parsed.protocol === "haven-dev:" || parsed.protocol === "alstead-dev:") {
       return parsed.hostname === "app" && parsed.port === "";
     }
-    if (
-      parsed.protocol === "http:" &&
-      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
-    ) {
+    const pinnedDevOrigin = resolvePinnedDevOrigin(options);
+    if (pinnedDevOrigin !== null && parsed.origin === pinnedDevOrigin) {
       return true;
     }
   }
@@ -87,8 +141,9 @@ export function validateDesktopIpcSender(
   options?: DesktopIpcSenderValidationOptions,
 ): DesktopIpcUntrustedSenderError | null {
   const frame = event?.senderFrame ?? null;
-  const mainFrame = event?.sender?.mainFrame ?? null;
-  if (frame === null || mainFrame === null) {
+  const sender = event?.sender;
+  const mainFrame = sender?.mainFrame ?? null;
+  if (frame === null || mainFrame === null || sender === undefined) {
     return new DesktopIpcUntrustedSenderError({
       channel,
       frameUrl: frame?.url ?? null,
@@ -107,6 +162,21 @@ export function validateDesktopIpcSender(
       channel,
       frameUrl: frame.url,
       reason: "sender origin is not a trusted desktop origin",
+    });
+  }
+  if (options?.isTrustedWebContentsId !== undefined) {
+    if (!options.isTrustedWebContentsId(sender.id)) {
+      return new DesktopIpcUntrustedSenderError({
+        channel,
+        frameUrl: frame.url,
+        reason: "sender webContents is not authorized for this IPC channel",
+      });
+    }
+  } else if (options?.requireMainWindow === true && !isRegisteredMainWebContentsId(sender.id)) {
+    return new DesktopIpcUntrustedSenderError({
+      channel,
+      frameUrl: frame.url,
+      reason: "sender webContents is not the trusted main window",
     });
   }
   return null;
@@ -160,11 +230,13 @@ export type DesktopIpcError = typeof DesktopIpcError.Type;
 
 export interface DesktopIpcMethod<E, R> {
   readonly channel: string;
+  readonly requireMainWindow?: boolean;
   readonly handler: (raw: unknown, event?: DesktopIpcInvokeEvent) => Effect.Effect<unknown, E, R>;
 }
 
 export interface DesktopSyncIpcMethod<E, R> {
   readonly channel: string;
+  readonly requireMainWindow?: boolean;
   readonly handler: () => Effect.Effect<unknown, E, R>;
 }
 
@@ -178,7 +250,7 @@ export class DesktopIpc extends Context.Service<
       input: DesktopSyncIpcMethod<E, R>,
     ) => Effect.Effect<void, DesktopIpcRegistrationError, R | Scope.Scope>;
   }
->()("@t3tools/desktop/ipc/DesktopIpc") {}
+>()("@alstead/desktop/ipc/DesktopIpc") {}
 
 export const make = (
   ipcMain: DesktopIpcMain,
@@ -187,18 +259,21 @@ export const make = (
   DesktopIpc.of({
     handle: Effect.fn("desktop.ipc.registerInvoke")(function* <E, R>({
       channel,
+      requireMainWindow,
       handler,
     }: DesktopIpcMethod<E, R>) {
       yield* Effect.annotateCurrentSpan({ channel });
       const context = yield* Effect.context<R>();
       const runPromise = Effect.runPromiseWith(context);
+      const effectiveOptions: DesktopIpcSenderValidationOptions | undefined =
+        requireMainWindow === undefined ? options : { ...options, requireMainWindow };
 
       yield* Effect.acquireRelease(
         Effect.try({
           try: () => {
             ipcMain.removeHandler(channel);
             ipcMain.handle(channel, (event, raw) => {
-              const senderError = validateDesktopIpcSender(event, channel, options);
+              const senderError = validateDesktopIpcSender(event, channel, effectiveOptions);
               if (senderError !== null) {
                 return Promise.reject(senderError);
               }
@@ -224,18 +299,21 @@ export const make = (
 
     handleSync: Effect.fn("desktop.ipc.registerSync")(function* <E, R>({
       channel,
+      requireMainWindow,
       handler,
     }: DesktopSyncIpcMethod<E, R>) {
       yield* Effect.annotateCurrentSpan({ channel });
       const context = yield* Effect.context<R>();
       const runSync = Effect.runSyncWith(context);
+      const effectiveOptions: DesktopIpcSenderValidationOptions | undefined =
+        requireMainWindow === undefined ? options : { ...options, requireMainWindow };
 
       yield* Effect.acquireRelease(
         Effect.try({
           try: () => {
             ipcMain.removeAllListeners(channel);
             ipcMain.on(channel, (event) => {
-              const senderError = validateDesktopIpcSender(event, channel, options);
+              const senderError = validateDesktopIpcSender(event, channel, effectiveOptions);
               if (senderError !== null) {
                 event.returnValue = undefined;
                 throw senderError;
@@ -284,6 +362,7 @@ export interface DesktopIpcMethodRegistration<
   ResultEncodingServices = never,
 > {
   readonly channel: string;
+  readonly requireMainWindow?: boolean;
   readonly payload: Schema.Codec<
     Payload,
     EncodedPayload,
@@ -332,6 +411,9 @@ export const makeIpcMethod = <
 
   return {
     channel: method.channel,
+    ...(method.requireMainWindow === undefined
+      ? {}
+      : { requireMainWindow: method.requireMainWindow }),
     handler: (raw, event) =>
       decode(raw).pipe(
         Effect.flatMap((input) => method.handler(input, event)),
@@ -350,6 +432,7 @@ export interface DesktopSyncIpcMethodRegistration<
   ResultEncodingServices = never,
 > {
   readonly channel: string;
+  readonly requireMainWindow?: boolean;
   readonly result: Schema.Codec<
     Result,
     EncodedResult,
@@ -380,6 +463,9 @@ export const makeSyncIpcMethod = <
 
   return {
     channel: method.channel,
+    ...(method.requireMainWindow === undefined
+      ? {}
+      : { requireMainWindow: method.requireMainWindow }),
     handler: () =>
       method
         .handler()

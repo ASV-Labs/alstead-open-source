@@ -181,7 +181,7 @@ class T3WorkspaceNavigationView(
     "inbox" -> "Inbox"
     "threads" -> "Threads"
     "board" -> "Board"
-    else -> "Pull requests"
+    else -> "PRs"
   }
 
   /** Static counts on Inbox and Board; Material's badge does not animate. */

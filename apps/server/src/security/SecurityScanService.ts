@@ -12,6 +12,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // @effect-diagnostics globalDateInEffect:off
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
@@ -25,7 +26,7 @@ import {
   type SecurityScanRunInput,
   type SecurityScanUnstageAndIgnoreInput,
   type SecurityScanUnstageAndIgnoreResult,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   extractPackageJsonDependencies,
   matchPatchlineAdvisories,
@@ -36,7 +37,7 @@ import {
   sortSecurityFindings,
   summarizeSecurityFindings,
   type DeclaredPackageDependency,
-} from "@t3tools/shared/securityScan";
+} from "@alstead/shared/securityScan";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -81,7 +82,7 @@ export interface SecurityScanServiceShape {
 export class SecurityScanService extends Context.Service<
   SecurityScanService,
   SecurityScanServiceShape
->()("t3/security/SecurityScanService") {}
+>()("@alstead/server/security/SecurityScanService") {}
 
 async function runGit(cwd: string, args: readonly string[]): Promise<string | null> {
   try {
@@ -109,14 +110,23 @@ async function isGitleaksInstalled(): Promise<boolean> {
   }
 }
 
+function hasGitMetadataPathSegment(candidatePath: string): boolean {
+  return candidatePath
+    .split(/[\\/]+/)
+    .some((segment) => segment.length > 0 && segment.toLowerCase() === ".git");
+}
+
 export async function isCwdWithinAllowedRoots(
   cwd: string,
   allowedRoots: ReadonlyArray<string>,
 ): Promise<boolean> {
-  if (!cwd || cwd.includes("\0") || allowedRoots.length === 0) return false;
+  if (!cwd || cwd.includes("\0") || allowedRoots.length === 0 || hasGitMetadataPathSegment(cwd)) {
+    return false;
+  }
   const resolvedTarget = await NodeFSP.realpath(NodePath.resolve(cwd)).catch(() =>
     NodePath.resolve(cwd),
   );
+  if (hasGitMetadataPathSegment(resolvedTarget)) return false;
   for (const root of allowedRoots) {
     if (!root || root.includes("\0")) continue;
     const resolvedRoot = await NodeFSP.realpath(NodePath.resolve(root)).catch(() =>
@@ -153,10 +163,14 @@ async function resolveConfinedFile(
 ): Promise<{ readonly safeRel: string; readonly realFile: string } | null> {
   const safeRel = confineRelativePath(realRoot, relPath);
   if (!safeRel) return null;
-  const absPath = NodePath.resolve(realRoot, safeRel);
-  const linkStat = await NodeFSP.lstat(absPath).catch(() => null);
-  if (!linkStat) return null;
-  const realFile = await NodeFSP.realpath(absPath).catch(() => null);
+  const segments = safeRel.split("/").filter((segment) => segment.length > 0);
+  let current = realRoot;
+  for (const segment of segments) {
+    current = NodePath.join(current, segment);
+    const stat = await NodeFSP.lstat(current).catch(() => null);
+    if (!stat || stat.isSymbolicLink()) return null;
+  }
+  const realFile = await NodeFSP.realpath(current).catch(() => null);
   if (!realFile || !isPathWithinRealRoot(realRoot, realFile)) {
     return null;
   }
@@ -168,6 +182,36 @@ async function assertWritableTargetConfined(
   absPath: string,
   label: string,
 ): Promise<void> {
+  const relToRoot = NodePath.relative(realRoot, absPath);
+  if (
+    !relToRoot ||
+    relToRoot === "." ||
+    relToRoot === ".." ||
+    relToRoot.startsWith(`..${NodePath.sep}`) ||
+    NodePath.isAbsolute(relToRoot)
+  ) {
+    throw new SecurityScanError({
+      code: "invalid_path",
+      message: `Refusing to modify path escaping project root: ${label}`,
+    });
+  }
+
+  // Reject any symbolic link along parent directories AND on the target itself (including
+  // intra-repo symlinks) to prevent symlink redirection and TOCTOU swaps.
+  const segments = relToRoot.split(NodePath.sep).filter((segment) => segment.length > 0);
+  let current = realRoot;
+  for (const segment of segments) {
+    current = NodePath.join(current, segment);
+    const stat = await NodeFSP.lstat(current).catch(() => null);
+    if (stat === null) break;
+    if (stat.isSymbolicLink()) {
+      throw new SecurityScanError({
+        code: "invalid_path",
+        message: `Refusing to modify symbolic link target: ${label}`,
+      });
+    }
+  }
+
   const parentReal = await NodeFSP.realpath(NodePath.dirname(absPath)).catch(() => null);
   if (!parentReal || !isPathWithinRealRoot(realRoot, parentReal)) {
     throw new SecurityScanError({
@@ -175,15 +219,89 @@ async function assertWritableTargetConfined(
       message: `Refusing to modify path escaping project root: ${label}`,
     });
   }
-  const linkStat = await NodeFSP.lstat(absPath).catch(() => null);
-  if (linkStat !== null) {
-    const targetReal = await NodeFSP.realpath(absPath).catch(() => null);
-    if (!targetReal || !isPathWithinRealRoot(realRoot, targetReal)) {
+}
+
+async function readTextFileNoFollow(
+  absPath: string,
+  options: { readonly maxBytes: number; readonly rejectBinary?: boolean },
+): Promise<string | null> {
+  let handle: NodeFSP.FileHandle | null = null;
+  try {
+    const flags =
+      NodeFS.constants.O_RDONLY |
+      (NodeFS.constants.O_NONBLOCK ?? 0) |
+      (NodeFS.constants.O_NOFOLLOW ?? 0);
+    handle = await NodeFSP.open(absPath, flags);
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > options.maxBytes) {
+      return null;
+    }
+    if (stat.size === 0) {
+      return options.rejectBinary ? null : "";
+    }
+    const buf = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const { bytesRead } = await handle.read(buf, offset, stat.size - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    const slice = buf.subarray(0, offset);
+    if (options.rejectBinary) {
+      // Skip binary files (NUL byte in first 4 KB)
+      const probeLen = Math.min(slice.length, 4096);
+      for (let i = 0; i < probeLen; i += 1) {
+        if (slice[i] === 0) return null;
+      }
+    }
+    return slice.toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+async function writeTextFileNoFollow(
+  realRoot: string,
+  absPath: string,
+  contents: string,
+  label: string,
+): Promise<void> {
+  await assertWritableTargetConfined(realRoot, absPath, label);
+  const openFlags =
+    NodeFS.constants.O_WRONLY |
+    NodeFS.constants.O_CREAT |
+    NodeFS.constants.O_TRUNC |
+    (NodeFS.constants.O_NOFOLLOW ?? 0);
+  let handle: NodeFSP.FileHandle | null = null;
+  try {
+    handle = await NodeFSP.open(absPath, openFlags, 0o644);
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
       throw new SecurityScanError({
         code: "invalid_path",
-        message: `Refusing to modify symlink escaping project root: ${label}`,
+        message: `Refusing to write non-regular file: ${label}`,
       });
     }
+    const payload = Buffer.from(contents, "utf8");
+    let offset = 0;
+    while (offset < payload.length) {
+      const { bytesWritten } = await handle.write(payload, offset, payload.length - offset, offset);
+      offset += bytesWritten;
+    }
+  } catch (error) {
+    if (isSecurityScanError(error)) throw error;
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ELOOP") {
+      throw new SecurityScanError({
+        code: "invalid_path",
+        message: `Refusing to write through symbolic link: ${label}`,
+      });
+    }
+    throw error;
+  } finally {
+    await handle?.close().catch(() => {});
   }
 }
 
@@ -255,21 +373,13 @@ async function collectFilesToScan(cwd: string, scope: "changes" | "project"): Pr
 
 async function readTextIfScannable(absPath: string, realRoot: string): Promise<string | null> {
   try {
+    const linkStat = await NodeFSP.lstat(absPath);
+    if (linkStat.isSymbolicLink()) return null;
     const realFile = await NodeFSP.realpath(absPath);
     if (!isPathWithinRealRoot(realRoot, realFile)) {
       return null;
     }
-    const stat = await NodeFSP.stat(realFile);
-    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_FILE_BYTES) {
-      return null;
-    }
-    const buf = await NodeFSP.readFile(realFile);
-    // Skip binary files (NUL byte in first 4 KB)
-    const probeLen = Math.min(buf.length, 4096);
-    for (let i = 0; i < probeLen; i += 1) {
-      if (buf[i] === 0) return null;
-    }
-    return buf.toString("utf8");
+    return await readTextFileNoFollow(realFile, { maxBytes: MAX_FILE_BYTES, rejectBinary: true });
   } catch {
     return null;
   }
@@ -330,7 +440,9 @@ export function makeSecurityScanService(options?: {
 
           const confinedIgnoreFile = await resolveConfinedFile(realRoot, IGNORE_FILE_NAME);
           const ignoreRaw = confinedIgnoreFile
-            ? await NodeFSP.readFile(confinedIgnoreFile.realFile, "utf8").catch(() => "")
+            ? ((await readTextFileNoFollow(confinedIgnoreFile.realFile, {
+                maxBytes: MAX_FILE_BYTES,
+              })) ?? "")
             : "";
           const ignoredFingerprints = parseSecurityIgnoreFile(ignoreRaw);
 
@@ -471,7 +583,8 @@ export function makeSecurityScanService(options?: {
 
           const gitignorePath = NodePath.join(realRoot, ".gitignore");
           await assertWritableTargetConfined(realRoot, gitignorePath, ".gitignore");
-          const existing = await NodeFSP.readFile(gitignorePath, "utf8").catch(() => "");
+          const existing =
+            (await readTextFileNoFollow(gitignorePath, { maxBytes: MAX_FILE_BYTES })) ?? "";
           const lineSet = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
           let addedToGitignore = false;
           if (!lineSet.has(safeRel) && !lineSet.has(`/${safeRel}`)) {
@@ -479,10 +592,11 @@ export function makeSecurityScanService(options?: {
             const header = existing.includes("# Alstead Security Scan")
               ? ""
               : "# Alstead Security Scan\n";
-            await NodeFSP.writeFile(
+            await writeTextFileNoFollow(
+              realRoot,
               gitignorePath,
               `${existing}${prefix}${header}${safeRel}\n`,
-              "utf8",
+              ".gitignore",
             );
             addedToGitignore = true;
           }
@@ -530,7 +644,8 @@ export function makeSecurityScanService(options?: {
 
           const ignoreFilePath = NodePath.join(realRoot, IGNORE_FILE_NAME);
           await assertWritableTargetConfined(realRoot, ignoreFilePath, IGNORE_FILE_NAME);
-          const existing = await NodeFSP.readFile(ignoreFilePath, "utf8").catch(() => "");
+          const existing =
+            (await readTextFileNoFollow(ignoreFilePath, { maxBytes: MAX_FILE_BYTES })) ?? "";
           const existingSet = parseSecurityIgnoreFile(existing);
           let added = false;
 
@@ -543,7 +658,12 @@ export function makeSecurityScanService(options?: {
                 : existing.endsWith("\n")
                   ? ""
                   : "\n";
-            await NodeFSP.writeFile(ignoreFilePath, `${existing}${header}${entry}\n`, "utf8");
+            await writeTextFileNoFollow(
+              realRoot,
+              ignoreFilePath,
+              `${existing}${header}${entry}\n`,
+              IGNORE_FILE_NAME,
+            );
             added = true;
           }
 

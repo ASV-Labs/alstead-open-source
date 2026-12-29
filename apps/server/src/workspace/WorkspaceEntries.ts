@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as RcMap from "effect/RcMap";
 import * as Schema from "effect/Schema";
@@ -18,13 +19,15 @@ import type {
   ProjectSearchContentsResult,
   ProjectSearchEntriesInput,
   ProjectSearchEntriesResult,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { isExplicitRelativePath, isWindowsAbsolutePath } from "@t3tools/shared/path";
-import { normalizeSearchQuery } from "@t3tools/shared/searchRanking";
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { isExplicitRelativePath, isWindowsAbsolutePath } from "@alstead/shared/path";
+import { normalizeSearchQuery } from "@alstead/shared/searchRanking";
 
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { expandHomePath } from "@alstead/provider-core/server/pathExpansion";
+import * as ServerConfig from "../config.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { hasGitMetadataSegment, makeSensitiveHostPathChecker } from "./sensitiveHostPaths.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 
@@ -104,12 +107,20 @@ export class WorkspaceEntries extends Context.Service<
     ) => Effect.Effect<ProjectSearchContentsResult, WorkspaceEntriesError>;
     readonly refresh: (cwd: string) => Effect.Effect<void>;
   }
->()("t3/workspace/WorkspaceEntries") {}
+>()("@alstead/server/workspace/WorkspaceEntries") {}
 
 const resolveBrowseTarget = Effect.fn("WorkspaceEntries.resolveBrowseTarget")(function* (
   input: FilesystemBrowseInput,
   path: Path.Path,
 ): Effect.fn.Return<string, WorkspaceEntriesBrowseError> {
+  if (input.partialPath.includes("\0") || input.cwd?.includes("\0") === true) {
+    return yield* new WorkspaceEntriesReadDirectoryError({
+      cwd: input.cwd,
+      partialPath: input.partialPath,
+      parentPath: input.partialPath,
+      cause: new Error("Workspace path must not contain NUL bytes."),
+    });
+  }
   const platform = yield* HostProcess.Platform;
   if (platform !== "win32" && isWindowsAbsolutePath(input.partialPath)) {
     return yield* new WorkspaceEntriesWindowsPathUnsupportedError({
@@ -140,6 +151,11 @@ export const make = Effect.gen(function* () {
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const workspaceSearchIndexes = yield* WorkspaceSearchIndex.WorkspaceSearchIndexMap;
   const vcsProcess = yield* VcsProcess.VcsProcess;
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const { isSensitiveHostPath, tryRealPath } = makeSensitiveHostPathChecker({
+    path,
+    serverConfigOption,
+  });
 
   const normalizeWorkspaceRoot = Effect.fn("WorkspaceEntries.normalizeWorkspaceRoot")(function* (
     cwd: string,
@@ -193,6 +209,19 @@ export const make = Effect.gen(function* () {
       const parentPath = endsWithSeparator ? resolvedInputPath : path.dirname(resolvedInputPath);
       const prefix = endsWithSeparator ? "" : path.basename(resolvedInputPath);
 
+      const realParentPath = yield* tryRealPath(parentPath);
+      if (
+        (yield* isSensitiveHostPath(parentPath)) ||
+        (realParentPath !== null && (yield* isSensitiveHostPath(realParentPath)))
+      ) {
+        return yield* new WorkspaceEntriesReadDirectoryError({
+          cwd: input.cwd,
+          partialPath: input.partialPath,
+          parentPath,
+          cause: new Error("Refusing to browse sensitive host credential or state directory."),
+        });
+      }
+
       const dirents = yield* Effect.tryPromise({
         try: () => NodeFSP.readdir(parentPath, { withFileTypes: true }),
         catch: (cause) =>
@@ -221,9 +250,17 @@ export const make = Effect.gen(function* () {
           dirent.name.toLowerCase().startsWith(lowerPrefix) &&
           (showHidden || !dirent.name.startsWith("."))
         ) {
+          const fullPath = path.join(parentPath, dirent.name);
+          const realChildPath = yield* tryRealPath(fullPath);
+          if (
+            (yield* isSensitiveHostPath(fullPath)) ||
+            (realChildPath !== null && (yield* isSensitiveHostPath(realChildPath)))
+          ) {
+            continue;
+          }
           entries.push({
             name: dirent.name,
-            fullPath: path.join(parentPath, dirent.name),
+            fullPath,
           });
         }
       }
@@ -300,14 +337,19 @@ export const make = Effect.gen(function* () {
               relative === ".." ||
               relative.startsWith(`..${path.sep}`) ||
               path.isAbsolute(relative) ||
-              relative.split(path.sep).includes(".git") ||
-              target.relativePath.split("/").includes(".git")
+              hasGitMetadataSegment(relative.split(path.sep)) ||
+              hasGitMetadataSegment(target.relativePath.split("/"))
             ) {
               throw new Error("Directory must be inside the workspace and outside .git.");
             }
             const children = await NodeFSP.readdir(directory, { withFileTypes: true });
             return children.flatMap((child): ProjectEntry[] => {
-              if (child.name === ".git" || (!child.isDirectory() && !child.isFile())) return [];
+              if (
+                child.name.toLowerCase() === ".git" ||
+                (!child.isDirectory() && !child.isFile())
+              ) {
+                return [];
+              }
               return [
                 {
                   path: target.relativePath ? `${target.relativePath}/${child.name}` : child.name,

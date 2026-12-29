@@ -1,9 +1,18 @@
-import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { postProcessEnvironmentTranscript } from "@alstead/client-runtime/voice-input";
+import type { EnvironmentId, MessageId, ThreadId } from "@alstead/contracts";
+import { resolveSpeechPostProcessingAvailability } from "@alstead/shared/serverSettings";
 import Constants from "expo-constants";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/reactivity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
 
+import * as Runtime from "../../lib/runtime";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { useProjects, useThreadShells } from "../../state/entities";
+import { mobilePreferencesAtom } from "../../state/preferences";
+import { serverEnvironment } from "../../state/server";
+import { environmentSession } from "../../state/session";
 import { useThreadDetail, useThreadProjection } from "../../state/use-thread-detail";
 import { useRemoteConnectionStatus } from "../../state/use-remote-environment-registry";
 import {
@@ -58,7 +67,7 @@ function resolveAppScheme(): string {
   if (typeof scheme === "string" && scheme.length > 0) {
     return scheme;
   }
-  return "alstead-preview";
+  return "alstead";
 }
 
 /**
@@ -288,6 +297,43 @@ export function AmbientVoiceCoordinator() {
         rawJson,
         projects: payload.projects,
         environments: connectedEnvironments,
+        shapeTranscript: async (targetEnvironmentId, transcript) => {
+          const prefs = appAtomRegistry.get(mobilePreferencesAtom);
+          if (!AsyncResult.isSuccess(prefs) || prefs.value.dictationPromptMode !== true) {
+            return transcript;
+          }
+          const prepared = Option.getOrNull(
+            appAtomRegistry.get(
+              environmentSession.preparedConnectionValueAtom(targetEnvironmentId),
+            ),
+          );
+          const serverConfig = appAtomRegistry.get(
+            serverEnvironment.configValueAtom(targetEnvironmentId),
+          );
+          if (
+            !prepared ||
+            !serverConfig ||
+            serverConfig.environment.capabilities.voiceTranscription !== true ||
+            !resolveSpeechPostProcessingAvailability(serverConfig.settings, serverConfig.providers)
+              .ready
+          ) {
+            return transcript;
+          }
+          const result = await Runtime.runtime.runPromise(
+            postProcessEnvironmentTranscript(
+              prepared,
+              transcript,
+              { text: "", selection: { start: 0, end: 0 } },
+              {
+                speechCustomWords: [],
+                speechPostProcessingPrompt: { mode: "default", customInstructions: "" },
+                intent: "prompt",
+              },
+              () => true,
+            ),
+          );
+          return result.text;
+        },
         dispatchPrompt,
         sendAck: sendWatchPromptAck,
       });

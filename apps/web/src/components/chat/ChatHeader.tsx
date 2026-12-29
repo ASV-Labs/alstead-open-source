@@ -3,14 +3,14 @@ import {
   type CoworkGuestSession,
   type EnvironmentId,
   type ThreadId,
-} from "@t3tools/contracts";
-import { isGuestWorktreeBranch } from "@t3tools/shared/agentAttribution";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+} from "@alstead/contracts";
+import { isGuestWorktreeBranch } from "@alstead/shared/agentAttribution";
+import { scopeThreadRef } from "@alstead/client-runtime/environment";
+import type { EnvironmentProject } from "@alstead/client-runtime/state/shell";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronDownIcon } from "lucide-react";
 import {

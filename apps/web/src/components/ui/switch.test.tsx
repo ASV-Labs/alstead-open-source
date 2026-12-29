@@ -73,8 +73,9 @@ describe("Switch accessibility", () => {
     await clickSwitch();
 
     expect(switchRoot().getAttribute("aria-checked")).toBe(String(state.after));
-    expect(container.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(
-      state.after,
-    );
+    const hiddenInput = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(hiddenInput.checked).toBe(state.after);
+    expect(hiddenInput.getAttribute("aria-hidden")).toBe("true");
+    expect(hiddenInput.tabIndex).toBe(-1);
   });
 });

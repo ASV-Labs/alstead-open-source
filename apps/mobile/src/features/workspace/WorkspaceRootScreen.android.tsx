@@ -8,6 +8,11 @@ import { MaterialScreenContent } from "../../components/MaterialScreenContent";
 import { useAndroidControlSizing } from "../../components/useAndroidControlSizing";
 import { BoardScreen } from "../board/BoardScreen";
 import { BoardDetailPane } from "../board/BoardDetailPane";
+import {
+  useBoardSelectionControls,
+  useBoardState,
+  usePrimaryBoardEnvironmentId,
+} from "../board/useBoardState";
 import { HomeRouteScreen } from "../home/HomeRouteScreen";
 import { InboxScreen } from "../inbox/InboxScreen";
 import { MaterialInboxToolbar } from "../inbox/MaterialInboxToolbar.android";
@@ -23,6 +28,26 @@ export function WorkspaceRootScreen() {
   const workspace = useWorkspaceTabs()!;
   const insets = useSafeAreaInsets();
   const { fabClearance } = useAndroidControlSizing();
+  const boardEnvironmentId = usePrimaryBoardEnvironmentId();
+  const boardState = useBoardState(
+    layout.usesSplitView && workspace.state.selectedTab === "board" ? boardEnvironmentId : null,
+  );
+  const { inspection: boardInspection } = useBoardSelectionControls();
+  const boardDetailHeaderTitle = (() => {
+    if (boardInspection.kind === "bot") {
+      const bot = boardState.snapshot.agents.find((a) => a.id === boardInspection.agentId);
+      return bot ? bot.name : "Bot workspace";
+    }
+    if (boardInspection.kind === "card") {
+      const card = boardState.snapshot.cards.find((c) => c.id === boardInspection.cardId);
+      return card?.title ?? "Card details";
+    }
+    if (boardInspection.kind === "onlineCard") {
+      const card = boardState.syncStatus?.alsteadCards.find((c) => c.id === boardInspection.cardId);
+      return card?.title ?? "Alstead Online";
+    }
+    return "Team overview";
+  })();
   const context = useMemo(
     () => ({
       ...workspace,
@@ -38,7 +63,7 @@ export function WorkspaceRootScreen() {
     ) : workspace.state.selectedTab === "board" ? (
       <>
         <NativeStackScreenOptions options={{ headerShown: false }} />
-        <AndroidScreenHeader title={WORKSPACE_TAB_TITLES[workspace.state.selectedTab]} />
+        <AndroidScreenHeader title={boardDetailHeaderTitle} />
         <BoardDetailPane />
       </>
     ) : (

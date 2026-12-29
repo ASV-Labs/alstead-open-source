@@ -1,10 +1,12 @@
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
@@ -25,32 +27,37 @@ import type {
   ProviderOptionDescriptor,
   ServerProviderModel,
   ServerProviderSkill,
-} from "@t3tools/contracts";
-import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@t3tools/contracts";
+} from "@alstead/contracts";
+import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@alstead/contracts";
 
 import {
   codexModelFamily,
   createModelCapabilities,
   formatCodexModelName,
   readCustomModelEntries,
-} from "@t3tools/shared/model";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+} from "@alstead/shared/model";
+import { resolveSpawnCommand } from "@alstead/shared/shell";
 import { codexAppServerArgs, resolveCodexLaunchArgs } from "./codexLaunchArgs.ts";
 import {
   AUTH_PROBE_TIMEOUT_MS,
   buildServerProvider,
   COMPACT_SLASH_COMMAND,
   type ServerProviderDraft,
-} from "@t3tools/provider-core/server/snapshotProbe";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
+} from "@alstead/provider-core/server/snapshotProbe";
+import {
+  providerEnvAllowlistForDriver,
+  sanitizeProviderBaseEnvironment,
+} from "@alstead/provider-core/server/instanceEnvironment";
+import { expandHomePath } from "@alstead/provider-core/server/pathExpansion";
+import { terminateSpawnedProcessGroup } from "@alstead/provider-core/server/processGroup";
+import { makeUnavailableUsageLimits } from "@alstead/provider-core/server/usageLimits";
 import {
   codexRateLimitsFailureMessage,
   codexRateLimitsToLimits,
   type CodexRateLimitSnapshot,
   type CodexResetCreditsSummary,
 } from "./codexUsageLimits.ts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import packageJson from "../../package.json" with { type: "json" };
 const isCodexAppServerSpawnError = Schema.is(CodexErrors.CodexAppServerSpawnError);
 const RATE_LIMITS_PROBE_TIMEOUT_MS = 3_000;
@@ -458,22 +465,29 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
   const resolvedHomePath = input.homePath
     ? expandHomePath(input.homePath, yield* HostProcess.HomeDirectory)
     : undefined;
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostEnvironment = yield* HostProcess.Environment;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const baseEnv =
+    input.environment !== undefined
+      ? input.environment
+      : sanitizeProviderBaseEnvironment(hostEnvironment, providerEnvAllowlistForDriver("codex"));
   const environment = {
-    ...codexAppServerEnvironment(input.environment),
+    ...codexAppServerEnvironment(baseEnv),
     ...(resolvedHomePath ? { CODEX_HOME: resolvedHomePath } : {}),
   };
   const spawnCommand = yield* resolveSpawnCommand(
     input.binaryPath,
     codexAppServerArgs(input.launchArgs),
-    { env: environment, extendEnv: true },
+    { env: environment, extendEnv: false },
   );
   const child = yield* spawner
     .spawn(
       ChildProcess.make(spawnCommand.command, spawnCommand.args, {
         cwd: input.cwd,
         env: environment,
-        extendEnv: true,
+        extendEnv: false,
+        detached: hostPlatform !== "win32",
         forceKillAfter: CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER,
         shell: spawnCommand.shell,
       }),
@@ -487,6 +501,48 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
           }),
       ),
     );
+  const childPid = Number(child.pid);
+  if (Number.isSafeInteger(childPid) && childPid > 1) {
+    const exitedRef = yield* Ref.make(false);
+    const exitDeferred = yield* Deferred.make<void>();
+    yield* child.exitCode.pipe(
+      Effect.ensuring(
+        Ref.set(exitedRef, true).pipe(
+          Effect.andThen(Deferred.succeed(exitDeferred, undefined).pipe(Effect.ignore)),
+        ),
+      ),
+      Effect.ignore,
+      Effect.forkScoped,
+    );
+    yield* Effect.addFinalizer(() =>
+      terminateSpawnedProcessGroup({
+        pid: childPid,
+        platform: hostPlatform,
+        hasExited: () =>
+          Ref.get(exitedRef).pipe(
+            Effect.flatMap((alreadyExited) =>
+              alreadyExited
+                ? Effect.succeed(true)
+                : child.isRunning.pipe(
+                    Effect.map((running) => !running),
+                    Effect.orElseSucceed(() => true),
+                  ),
+            ),
+          ),
+        waitForExit: Deferred.await(exitDeferred),
+        reapOrphanedGroup: true,
+        grace: CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER,
+        fallbackKill: (signal) =>
+          child
+            .kill({
+              killSignal: signal ?? "SIGTERM",
+              forceKillAfter: CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER,
+            })
+            .pipe(Effect.ignore),
+        spawner,
+      }).pipe(Effect.ignore),
+    );
+  }
   const clientContext = yield* Layer.build(CodexClient.layerChildProcess(child));
   const client = yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
     Effect.provide(clientContext),
@@ -679,7 +735,9 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   ServerSettingsError,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 > {
-  const resolvedEnvironment = environment ?? process.env;
+  const resolvedEnvironment =
+    environment ??
+    sanitizeProviderBaseEnvironment(process.env, providerEnvAllowlistForDriver("codex"));
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const emptyModels = emptyCodexModelsFromSettings(codexSettings);
 

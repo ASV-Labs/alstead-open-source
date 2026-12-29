@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -65,10 +67,38 @@ export class ElectronProtocol extends Context.Service<
       input: DesktopProtocolRegistrationInput,
     ) => Effect.Effect<void, ElectronProtocolRegistrationError, Scope.Scope>;
   }
->()("@t3tools/desktop/electron/ElectronProtocol") {}
+>()("@alstead/desktop/electron/ElectronProtocol") {}
 
-export function makeDesktopContentSecurityPolicy(input: DesktopProtocolRegistrationInput): string {
-  const scriptSources = ["'self'", "'unsafe-inline'", "'wasm-unsafe-eval'"];
+const INLINE_SCRIPT_TAG_PATTERN = /<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi;
+
+/**
+ * Extracts exact CSP `'sha256-...'` hashes for static inline `<script>` blocks
+ * inside the packaged `index.html`, eliminating `'unsafe-inline'` from production
+ * `script-src` while still allowing the static theme-boot script to run.
+ */
+export function extractInlineScriptSha256Hashes(html: string): ReadonlyArray<string> {
+  const hashes = new Set<string>();
+  for (const match of html.matchAll(INLINE_SCRIPT_TAG_PATTERN)) {
+    const scriptBody = match[1];
+    if (scriptBody !== undefined && scriptBody.length > 0) {
+      const digest = NodeCrypto.createHash("sha256").update(scriptBody, "utf8").digest("base64");
+      hashes.add(`'sha256-${digest}'`);
+    }
+  }
+  return [...hashes];
+}
+
+export function makeDesktopContentSecurityPolicy(
+  input: DesktopProtocolRegistrationInput,
+  options?: { readonly inlineScriptHashes?: ReadonlyArray<string> },
+): string {
+  // Dev mode proxies to Vite HMR which requires `'unsafe-inline'`.
+  // Production serves packaged assets from disk and NEVER allows `'unsafe-inline'` scripts —
+  // only `'self'`, `'wasm-unsafe-eval'`, and exact SHA-256 hashes of static inline boot scripts.
+  const isDevServer = "targetOrigin" in input;
+  const scriptSources = isDevServer
+    ? ["'self'", "'unsafe-inline'", "'wasm-unsafe-eval'"]
+    : ["'self'", ...(options?.inlineScriptHashes ?? []), "'wasm-unsafe-eval'"];
 
   // The renderer connects directly to user-configured environments in addition to
   // the build-configured Alstead, relay, and OTLP endpoints. Those environment
@@ -89,6 +119,8 @@ export function makeDesktopContentSecurityPolicy(input: DesktopProtocolRegistrat
     // Document viewers use local Blob URLs and signed assets from runtime environments.
     // HTML viewers retain their own sandbox; the renderer's script policy stays unchanged.
     "frame-src 'self' blob: http: https:",
+    "object-src 'none'",
+    "base-uri 'self'",
     "form-action 'self'",
   ].join("; ");
 }
@@ -247,6 +279,8 @@ const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
 /** @public Service construction is part of the canonical Effect module API. */
 export const make = Effect.gen(function* () {
   const registered = yield* Ref.make(false);
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
   const runPromise = Effect.runPromiseWith(context);
 
@@ -254,7 +288,18 @@ export const make = Effect.gen(function* () {
     function* (input: DesktopProtocolRegistrationInput) {
       if (yield* Ref.get(registered)) return;
 
-      const contentSecurityPolicy = makeDesktopContentSecurityPolicy(input);
+      let inlineScriptHashes: ReadonlyArray<string> = [];
+      if ("assetDirectory" in input) {
+        const indexPath = path.join(path.resolve(input.assetDirectory), "index.html");
+        const indexHtml = yield* fileSystem
+          .readFileString(indexPath)
+          .pipe(Effect.orElseSucceed(() => ""));
+        inlineScriptHashes = extractInlineScriptSha256Hashes(indexHtml);
+      }
+
+      const contentSecurityPolicy = makeDesktopContentSecurityPolicy(input, {
+        inlineScriptHashes,
+      });
 
       yield* Effect.acquireRelease(
         Effect.try({

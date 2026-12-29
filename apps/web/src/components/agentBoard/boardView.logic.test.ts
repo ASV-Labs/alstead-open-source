@@ -7,7 +7,7 @@ import {
   type Agent,
   type AgentBoardSnapshot,
   type BoardCard,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import { agentStatus, boardColumns, cardStatusLine } from "./boardView.logic";
 

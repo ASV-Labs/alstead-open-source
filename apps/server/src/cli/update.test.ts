@@ -4,9 +4,9 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 
-import { repointLauncher, resolveLauncherPath } from "./update.ts";
+import { findWindowsShim, repointLauncher, resolveLauncherPath } from "./update.ts";
 
 it.layer(NodeServices.layer)("haven update launcher", (it) => {
   it.effect("repoints a symlink that lives in a runtime versions tree", () =>
@@ -100,5 +100,44 @@ it.layer(NodeServices.layer)("haven update launcher", (it) => {
       assert.equal(relative, launcher);
       assert.equal(absent, undefined);
     }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "linux")),
+  );
+
+  it.effect("finds and repoints alstead.cmd on Windows with legacy t3.cmd fallback", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "alstead-update-win-" });
+      const binDir = path.join(root, "bin");
+      const oldExe = path.join(root, "runtime/versions/1.0.0/alstead.exe");
+      const newExe = path.join(root, "runtime/versions/2.0.0/alstead.exe");
+      const alsteadShim = path.join(binDir, "alstead.cmd");
+      const legacyShim = path.join(binDir, "t3.cmd");
+      yield* fs.makeDirectory(binDir, { recursive: true });
+      yield* fs.writeFileString(alsteadShim, `@echo off\r\n"${oldExe}" %*`);
+
+      const env = { ALSTEAD_INSTALL_BIN_DIR: binDir, PATH: "" };
+      const found = yield* findWindowsShim(oldExe).pipe(
+        Effect.provideService(HostProcess.Environment, env),
+      );
+      assert.equal(found, alsteadShim);
+
+      const repointed = yield* repointLauncher({
+        launchedAs: oldExe,
+        versionsDir: path.join(root, "runtime/versions"),
+        targetEntryPath: newExe,
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(HostProcess.Environment, env),
+      );
+      assert.deepStrictEqual(Option.getOrUndefined(repointed), alsteadShim);
+      assert.include(yield* fs.readFileString(alsteadShim), `"${newExe}"`);
+
+      yield* fs.remove(alsteadShim);
+      yield* fs.writeFileString(legacyShim, `@echo off\r\n"${newExe}" %*`);
+      const legacyFound = yield* findWindowsShim(newExe).pipe(
+        Effect.provideService(HostProcess.Environment, env),
+      );
+      assert.equal(legacyFound, legacyShim);
+    }).pipe(Effect.scoped),
   );
 });

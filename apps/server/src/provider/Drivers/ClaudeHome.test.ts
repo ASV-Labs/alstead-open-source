@@ -2,6 +2,11 @@ import * as NodeOS from "node:os";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { ProviderDriverKind } from "@alstead/contracts";
+import {
+  mergeProviderInstanceEnvironment,
+  providerEnvAllowlistForDriver,
+} from "@alstead/provider-core/server/instanceEnvironment";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
@@ -83,6 +88,36 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         const second = yield* makeClaudeCapabilitiesCacheKey(config, "/repo-b");
         expect(first).not.toBe(second);
       }),
+    );
+
+    it.effect(
+      "claudeAgent driver allowlist preserves Anthropic credentials while stripping unrelated host secrets",
+      () =>
+        Effect.gen(function* () {
+          const hostEnv: NodeJS.ProcessEnv = {
+            PATH: "/usr/bin",
+            ANTHROPIC_API_KEY: "sk-ant-real",
+            ANTHROPIC_AUTH_TOKEN: "anth-auth-token",
+            CLAUDE_CODE_OAUTH_TOKEN: "claude-oauth",
+            ANTHROPIC_BASE_URL: "https://api.anthropic.com",
+            OPENAI_API_KEY: "sk-openai-should-strip",
+            GITHUB_TOKEN: "ghp_should_strip",
+            AWS_SECRET_ACCESS_KEY: "aws-secret-should-strip",
+            ALSTEAD_AUTH_TOKEN: "alstead-token-should-strip",
+          };
+          const merged = yield* mergeProviderInstanceEnvironment(undefined, hostEnv, {
+            allowlist: providerEnvAllowlistForDriver(ProviderDriverKind.make("claudeAgent")),
+          });
+          const claudeEnv = yield* makeClaudeEnvironment({ homePath: "" }, merged);
+
+          expect(claudeEnv).toEqual({
+            PATH: "/usr/bin",
+            ANTHROPIC_API_KEY: "sk-ant-real",
+            ANTHROPIC_AUTH_TOKEN: "anth-auth-token",
+            CLAUDE_CODE_OAUTH_TOKEN: "claude-oauth",
+            ANTHROPIC_BASE_URL: "https://api.anthropic.com",
+          });
+        }),
     );
   });
 });

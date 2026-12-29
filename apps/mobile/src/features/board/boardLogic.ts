@@ -8,11 +8,11 @@ import type {
   EnvironmentId,
   ModelSelection,
   ProjectId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   AGENT_PERMISSION_MODE_DESCRIPTIONS,
   AGENT_PERMISSION_MODE_LABELS,
-} from "@t3tools/client-runtime/agent-templates";
+} from "@alstead/client-runtime/agent-templates";
 
 export type BoardStatusTab = "waiting" | "doing" | "today" | "done";
 export type BoardViewTab = "bots" | BoardStatusTab;
@@ -49,10 +49,10 @@ export interface StatusLightPresentation {
 }
 
 export const STATUS_LIGHT_COLORS: Readonly<Record<StatusLightTone, string>> = {
-  working: "#22C55E", // emerald green
-  waiting: "#F59E0B", // amber — needs you
+  working: "#3B82F6", // blue — working (matches Workshop threadLightOf("working"))
+  waiting: "#F59E0B", // amber — needs you / approval
   failed: "#EF4444", // red — failed / blocked
-  done: "#3B82F6", // blue — completed
+  done: "#10B981", // emerald green — done (matches Workshop threadLightOf("done"))
   idle: "#8E8E93", // true neutral gray — idle / asleep / queued
 };
 

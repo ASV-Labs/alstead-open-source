@@ -5,7 +5,7 @@
  *
  * @module inferenceImageSupport
  */
-import type { InferenceModelImageSupport, InferenceServerSnapshot } from "@t3tools/contracts";
+import type { InferenceModelImageSupport, InferenceServerSnapshot } from "@alstead/contracts";
 
 // A server can swap the weights behind a model id, so a day-old check is offered again.
 const IMAGE_CHECK_STALE_MS = 24 * 60 * 60_000;

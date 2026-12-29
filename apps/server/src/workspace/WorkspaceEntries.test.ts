@@ -11,7 +11,7 @@ import * as PlatformError from "effect/PlatformError";
 import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
@@ -142,14 +142,21 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           const outside = yield* makeTempDir();
           const fileSystem = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
+          yield* writeTextFile(cwd, "README.md", "# visible");
           yield* writeTextFile(cwd, ".git/HEAD");
+          yield* writeTextFile(cwd, ".GIT/hooks/pre-commit");
           const platform = yield* HostProcess.Platform;
           if (platform !== "win32") yield* fileSystem.symlink(outside, path.join(cwd, "external"));
           const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const rootListing = yield* workspaceEntries.list({ cwd, directoryPath: "" });
+          expect(rootListing.entries.some((e) => e.path === "README.md")).toBe(true);
+          expect(rootListing.entries.some((e) => e.path.toLowerCase() === ".git")).toBe(false);
           for (const directoryPath of [
             "../",
             outside,
             ".git",
+            ".GIT",
+            ".Git/hooks",
             "missing",
             ...(platform !== "win32" ? ["external"] : []),
           ]) {
@@ -866,6 +873,39 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         });
         expect(result).toEqual({ parentPath: cwd, entries: [] });
       }),
+    );
+
+    it.effect(
+      "blocks browsing sensitive credential directories and hides them from home listings (BLOCKER-3)",
+      () =>
+        Effect.gen(function* () {
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const fakeHome = yield* makeTempDir({ prefix: "t3code-workspace-browse-sensitive-" });
+
+          yield* fileSystem.makeDirectory(path.join(fakeHome, ".ssh"), { recursive: true });
+          yield* fileSystem.makeDirectory(path.join(fakeHome, ".aws"), { recursive: true });
+          yield* fileSystem.makeDirectory(path.join(fakeHome, "projects"), { recursive: true });
+
+          for (const sensitivePath of [
+            `${path.join(fakeHome, ".ssh")}${path.sep}`,
+            `${path.join(fakeHome, ".aws")}${path.sep}`,
+          ]) {
+            const err = yield* workspaceEntries
+              .browse({ partialPath: sensitivePath })
+              .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome), Effect.flip);
+            expect(err._tag).toBe("WorkspaceEntriesReadDirectoryError");
+          }
+
+          const homeListing = yield* workspaceEntries
+            .browse({ partialPath: yield* appendSeparator(fakeHome) })
+            .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+          const names = homeListing.entries.map((entry) => entry.name);
+          expect(names).toContain("projects");
+          expect(names).not.toContain(".ssh");
+          expect(names).not.toContain(".aws");
+        }),
     );
   });
 });

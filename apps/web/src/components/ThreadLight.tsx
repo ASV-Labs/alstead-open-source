@@ -1,4 +1,4 @@
-import type { ThreadLight, ThreadLightTone } from "@t3tools/client-runtime/state/thread-light";
+import type { ThreadLight, ThreadLightTone } from "@alstead/client-runtime/state/thread-light";
 import {
   CircleAlertIcon,
   CircleCheckIcon,

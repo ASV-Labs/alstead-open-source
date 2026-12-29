@@ -4,8 +4,8 @@
  *
  * @module provider-grok/client
  */
-import { ProviderDriverKind } from "@t3tools/contracts";
-import { defineProviderClient } from "@t3tools/provider-core/client";
+import { ProviderDriverKind } from "@alstead/contracts";
+import { defineProviderClient } from "@alstead/provider-core/client";
 
 import { GrokSettings } from "./settings.ts";
 

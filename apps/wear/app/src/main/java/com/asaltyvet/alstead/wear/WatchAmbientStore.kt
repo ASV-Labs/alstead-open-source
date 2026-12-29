@@ -137,6 +137,7 @@ object WatchAmbientStore {
   private var activeStore: WatchPrefsStore? = null
 
   private val repliedClientMessageIds = LinkedHashSet<String>()
+  private var activePromptClientMessageId: String? = null
 
   private fun storeFor(context: Context): WatchPrefsStore {
     val appCtx = context.applicationContext ?: context
@@ -256,7 +257,9 @@ object WatchAmbientStore {
   }
 
   fun setTransientMood(mood: AgentMood?) {
-    _state.update { current -> current.copy(transientMood = mood) }
+    synchronized(stateLock) {
+      _state.update { current -> current.copy(transientMood = mood) }
+    }
   }
 
   fun markRepliesRead() {
@@ -267,7 +270,78 @@ object WatchAmbientStore {
   }
 
   fun updateStatusLine(status: String?) {
-    _state.update { current -> current.copy(lastStatusLine = status) }
+    synchronized(stateLock) {
+      _state.update { current -> current.copy(lastStatusLine = status) }
+    }
+  }
+
+  fun beginPromptDispatch(clientMessageId: String, statusLine: String = "Thinking…") {
+    synchronized(stateLock) {
+      activePromptClientMessageId = clientMessageId
+      _state.update { current ->
+        current.copy(
+          transientMood = AgentMood.THINKING,
+          lastStatusLine = statusLine
+        )
+      }
+    }
+  }
+
+  fun updateStatusLineIfCurrentPrompt(
+    clientMessageId: String,
+    statusLine: String?
+  ): Boolean {
+    synchronized(stateLock) {
+      if (activePromptClientMessageId != clientMessageId) return false
+      if (repliedClientMessageIds.contains(clientMessageId)) return false
+      _state.update { current -> current.copy(lastStatusLine = statusLine) }
+      return true
+    }
+  }
+
+  /**
+   * Atomically transitions transient mood/status only if the current mood matches
+   * `expectedMood` (and, when supplied, `clientMessageId` is still the active
+   * unreplied prompt). Prevents delayed UI timers from clobbering acks/replies
+   * or newer dispatches arriving on binder threads.
+   */
+  fun transitionIfCurrentMood(
+    expectedMood: AgentMood,
+    nextMood: AgentMood,
+    nextStatusLine: String?,
+    clientMessageId: String? = null
+  ): Boolean {
+    synchronized(stateLock) {
+      if (clientMessageId != null) {
+        if (activePromptClientMessageId != clientMessageId) return false
+        if (repliedClientMessageIds.contains(clientMessageId)) return false
+      }
+      val current = _state.value
+      if (current.transientMood != expectedMood) return false
+      _state.value = current.copy(
+        transientMood = nextMood,
+        lastStatusLine = nextStatusLine
+      )
+      return true
+    }
+  }
+
+  fun failPromptIfCurrent(
+    clientMessageId: String,
+    statusLine: String? = null
+  ): Boolean {
+    synchronized(stateLock) {
+      if (activePromptClientMessageId != clientMessageId) return false
+      if (repliedClientMessageIds.contains(clientMessageId)) return false
+      activePromptClientMessageId = null
+      _state.update { current ->
+        current.copy(
+          transientMood = AgentMood.FAILED,
+          lastStatusLine = statusLine
+        )
+      }
+      return true
+    }
   }
 
   /**
@@ -282,6 +356,14 @@ object WatchAmbientStore {
     synchronized(stateLock) {
       if (!clientMessageId.isNullOrBlank() && repliedClientMessageIds.contains(clientMessageId)) {
         return false
+      }
+      if (
+        !clientMessageId.isNullOrBlank() &&
+        activePromptClientMessageId == clientMessageId &&
+        mood != AgentMood.WORKING &&
+        mood != AgentMood.THINKING
+      ) {
+        activePromptClientMessageId = null
       }
       _state.update { current ->
         current.copy(
@@ -301,6 +383,9 @@ object WatchAmbientStore {
 
   private fun recordRepliedClientMessageIdLocked(clientMessageId: String?) {
     if (clientMessageId.isNullOrBlank()) return
+    if (activePromptClientMessageId == clientMessageId) {
+      activePromptClientMessageId = null
+    }
     repliedClientMessageIds.remove(clientMessageId)
     repliedClientMessageIds.add(clientMessageId)
     while (repliedClientMessageIds.size > MAX_REPLIED_IDS) {
@@ -408,6 +493,7 @@ object WatchAmbientStore {
     synchronized(stateLock) {
       hydrated = false
       activeStore = null
+      activePromptClientMessageId = null
       repliedClientMessageIds.clear()
       _state.value = WatchUiSnapshot()
     }
@@ -522,7 +608,7 @@ object WatchAmbientStore {
   fun resolveProject(projects: List<WatchProject>, pinnedKey: String?): WatchProject? {
     if (projects.isEmpty()) return null
     if (!pinnedKey.isNullOrBlank()) {
-      projects.firstOrNull { it.key == pinnedKey }?.let { return it }
+      return projects.firstOrNull { it.key == pinnedKey }
     }
     return projects.first()
   }

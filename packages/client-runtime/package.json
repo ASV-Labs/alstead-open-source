@@ -1,5 +1,5 @@
 {
-  "name": "@t3tools/client-runtime",
+  "name": "@alstead/client-runtime",
   "private": true,
   "type": "module",
   "exports": {
@@ -461,16 +461,16 @@
     "test": "vp test run"
   },
   "dependencies": {
+    "@alstead/contracts": "workspace:*",
+    "@alstead/shared": "workspace:*",
+    "@alstead/source-control-azure-devops": "workspace:*",
+    "@alstead/source-control-bitbucket": "workspace:*",
+    "@alstead/source-control-core": "workspace:*",
+    "@alstead/source-control-forgejo": "workspace:*",
+    "@alstead/source-control-gitcafe": "workspace:*",
+    "@alstead/source-control-github": "workspace:*",
+    "@alstead/source-control-gitlab": "workspace:*",
     "@pierre/diffs": "catalog:",
-    "@t3tools/contracts": "workspace:*",
-    "@t3tools/shared": "workspace:*",
-    "@t3tools/source-control-azure-devops": "workspace:*",
-    "@t3tools/source-control-bitbucket": "workspace:*",
-    "@t3tools/source-control-core": "workspace:*",
-    "@t3tools/source-control-forgejo": "workspace:*",
-    "@t3tools/source-control-gitcafe": "workspace:*",
-    "@t3tools/source-control-github": "workspace:*",
-    "@t3tools/source-control-gitlab": "workspace:*",
     "effect": "catalog:",
     "three": "0.180.0"
   },

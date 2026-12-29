@@ -3,7 +3,7 @@ import {
   type InferenceServerId,
   ProviderInstanceId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -17,8 +17,8 @@ import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
-import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import type { McpToolProfile } from "@t3tools/provider-core/server/mcpToolProfile";
+import * as McpProviderSession from "@alstead/provider-core/server/mcpSession";
+import type { McpToolProfile } from "@alstead/provider-core/server/mcpToolProfile";
 
 export interface McpCredentialRequest {
   readonly threadId: ThreadId;
@@ -114,7 +114,7 @@ export interface McpSessionRegistryShape {
 export class McpSessionRegistry extends Context.Service<
   McpSessionRegistry,
   McpSessionRegistryShape
->()("t3/mcp/McpSessionRegistry") {}
+>()("@alstead/server/mcp/McpSessionRegistry") {}
 
 /**
  * MCP credentials always belong to a provider session, so their scope has a thread. Inference
@@ -162,7 +162,7 @@ export interface McpSessionRegistryOptions {
  *
  * The bound matters because `/mcp` is mounted outside the environment auth
  * stack and is reachable on whatever host the server binds to, so this token is
- * the only thing guarding the `t3-code` toolkits on a remote-reachable server.
+ * the only thing guarding the `alstead` toolkits on a remote-reachable server.
  */
 const DEFAULT_LIVENESS_WINDOW_MS = 24 * 60 * 60 * 1_000;
 

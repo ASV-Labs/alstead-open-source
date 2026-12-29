@@ -1,4 +1,4 @@
-import { PRIMARY_LOCAL_ENVIRONMENT_ID, type DesktopEnvironmentBootstrap } from "@t3tools/contracts";
+import { PRIMARY_LOCAL_ENVIRONMENT_ID, type DesktopEnvironmentBootstrap } from "@alstead/contracts";
 import * as Schema from "effect/Schema";
 
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
@@ -84,7 +84,68 @@ export interface PrimaryEnvironmentTarget {
   };
 }
 
-const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
+const LOOPBACK_HOSTNAMES = new Set(["0.0.0.0", "::", "::1", "localhost", "localhost."]);
+const IPV4_LOOPBACK_PATTERN = /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){1,3}$/;
+const LOCALHOST_SUBDOMAIN_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+localhost\.?$/;
+const IPV6_HEXTET_PATTERN = /^[0-9a-f]{1,4}$/;
+
+function expandIpv6Hextets(address: string): number[] | null {
+  if (!address.includes(":")) return null;
+  let working = address;
+  const lastColon = working.lastIndexOf(":");
+  let trailingIpv4: [number, number] | null = null;
+  if (lastColon !== -1 && working.slice(lastColon + 1).includes(".")) {
+    const ipv4 = working.slice(lastColon + 1);
+    const octets = ipv4.split(".");
+    if (octets.length !== 4) return null;
+    const nums: number[] = [];
+    for (const part of octets) {
+      if (!/^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(part)) return null;
+      nums.push(Number(part));
+    }
+    trailingIpv4 = [(nums[0]! << 8) | nums[1]!, (nums[2]! << 8) | nums[3]!];
+    working = `${working.slice(0, lastColon)}:0:0`;
+  }
+  const halves = working.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const expected = 8;
+  const missing = expected - left.length - right.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 0) return null;
+  const parts =
+    halves.length === 2 ? [...left, ...Array<string>(missing).fill("0"), ...right] : left;
+  if (parts.length !== expected) return null;
+  const hextets: number[] = [];
+  for (const part of parts) {
+    if (!IPV6_HEXTET_PATTERN.test(part)) return null;
+    hextets.push(Number.parseInt(part, 16));
+  }
+  if (trailingIpv4) {
+    hextets[6] = trailingIpv4[0];
+    hextets[7] = trailingIpv4[1];
+  }
+  return hextets;
+}
+
+function isIpv6Loopback(normalized: string): boolean {
+  const hextets = expandIpv6Hextets(normalized);
+  if (!hextets) return false;
+  const allPrefixZero =
+    hextets[0] === 0 &&
+    hextets[1] === 0 &&
+    hextets[2] === 0 &&
+    hextets[3] === 0 &&
+    hextets[4] === 0;
+  if (allPrefixZero && hextets[5] === 0 && hextets[6] === 0) {
+    return hextets[7] === 0 || hextets[7] === 1;
+  }
+  // IPv4-mapped IPv6 loopback (::ffff:127.0.0.0/8 or ::ffff:7f00:0..7fff:ffff)
+  if (allPrefixZero && hextets[5] === 0xffff) {
+    return (hextets[6]! & 0xff00) === 0x7f00;
+  }
+  return false;
+}
 
 function getDesktopLocalEnvironmentBootstrap(): DesktopEnvironmentBootstrap | null {
   // The primary (Windows-native) backend keeps the "primary" id. The
@@ -149,7 +210,13 @@ function normalizeHostname(hostname: string): string {
 }
 
 export function isLoopbackHostname(hostname: string): boolean {
-  return LOOPBACK_HOSTNAMES.has(normalizeHostname(hostname));
+  const normalized = normalizeHostname(hostname);
+  return (
+    LOOPBACK_HOSTNAMES.has(normalized) ||
+    IPV4_LOOPBACK_PATTERN.test(normalized) ||
+    LOCALHOST_SUBDOMAIN_PATTERN.test(normalized) ||
+    isIpv6Loopback(normalized)
+  );
 }
 
 function resolveHttpRequestBaseUrl(primaryTarget: PrimaryEnvironmentTarget): string {

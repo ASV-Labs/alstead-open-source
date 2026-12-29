@@ -5,7 +5,7 @@ import {
   BUILT_IN_THEMES,
   builtInCollisionThemeId,
   builtInCollisionThemeLabel,
-} from "@t3tools/shared/themePalettes";
+} from "@alstead/shared/themePalettes";
 
 import {
   ALSTEAD_THEME,
@@ -1261,29 +1261,15 @@ describe("stored theme preferences", () => {
     }
   });
 
-  it("resolves the legacy t3-chat-dark preference to dark Orchid", () => {
-    expect(getThemeDefinition("t3-chat-dark")).toBe(T3_CHAT_THEME);
-    expect(getThemePreferenceMode("t3-chat-dark")).toBe("dark");
-    expect(resolveThemeAppearance("t3-chat-dark", true, false)).toBe("dark");
-    expect(resolveDesktopTheme("t3-chat-dark", false)).toBe("dark");
-    expect(isKnownThemePreference("t3-chat-dark")).toBe(true);
-  });
-
-  it("resolves legacy t3-prefixed ids onto the renamed themes", () => {
-    for (const [legacy, theme] of [
-      ["t3-grove", GROVE_THEME],
-      ["t3-ocean", OCEAN_THEME],
-      ["t3-ember", EMBER_THEME],
-      ["t3-iris", IRIS_THEME],
-    ] as const) {
-      expect(getThemeDefinition(legacy)).toBe(theme);
-      expect(isKnownThemePreference(legacy)).toBe(true);
-      expect(canonicalThemePreference(legacy)).toBe(theme.id);
+  it("resolves canonical orchid, grove, ocean, ember, and iris theme ids", () => {
+    for (const theme of [T3_CHAT_THEME, GROVE_THEME, OCEAN_THEME, EMBER_THEME, IRIS_THEME]) {
+      expect(getThemeDefinition(theme.id)).toBe(theme);
+      expect(isKnownThemePreference(theme.id)).toBe(true);
+      expect(canonicalThemePreference(theme.id)).toBe(theme.id);
     }
-    // The dark-variant alias keeps its raw form: it still carries a mode hint.
-    expect(canonicalThemePreference("t3-chat-dark")).toBe("t3-chat-dark");
-    // A stored mix that predates the rename resolves to the new ids.
-    expect(parseThemeHalves(JSON.stringify({ light: "t3-ocean", dark: "t3-grove" }))).toEqual({
+    expect(
+      parseThemeHalves(JSON.stringify({ light: OCEAN_THEME.id, dark: GROVE_THEME.id })),
+    ).toEqual({
       light: OCEAN_THEME.id,
       dark: GROVE_THEME.id,
     });

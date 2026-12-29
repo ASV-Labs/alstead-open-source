@@ -7,8 +7,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient } from "effect/http";
 import { assert, expect, it } from "@effect/vitest";
-import { ComposerContextId, EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+import { ComposerContextId, EnvironmentId, ThreadId } from "@alstead/contracts";
+import { projectComposerContextForProvider } from "@alstead/shared/composerContextReferences";
 
 import {
   answerToolCall,
@@ -405,7 +405,7 @@ it("sends a thread chip as Workshop projects it for the provider", () => {
   const testCase: McpToolUseCase = {
     ...childCase,
     setup: { role: "top" },
-    prompt: "Continue [Deploy](t3-context://v1/thread/thread_deploy)",
+    prompt: "Continue [Deploy](alstead-context://v1/thread/thread_deploy)",
     promptContext: {
       records: [
         {

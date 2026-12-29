@@ -1,6 +1,8 @@
-import { DesktopWslStateSchema } from "@t3tools/contracts";
+import { DesktopWslStateSchema } from "@alstead/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
@@ -316,6 +318,51 @@ describe("WSL IPC", () => {
       assert.equal(state.wslOnly, false);
       assert.equal(reconcileCount, 1);
       assert.deepEqual(relaunchReasons, []);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("rejects malicious WSL distro names at the IPC boundary", () => {
+    const layer = Layer.mergeAll(
+      DesktopAppSettings.layerTest({
+        ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+        wslBackendEnabled: false,
+        wslOnly: false,
+      }),
+      DesktopWslEnvironment.layerTest({ isAvailable: true }),
+      layerWslBackend(),
+      layerLifecycle([]),
+      layerUnusedLifecycleRuntime,
+    );
+
+    const badDistros = [
+      "-u",
+      "--exec",
+      "-d",
+      "Ubuntu 24",
+      "Ubuntu\n--exec",
+      "Ubuntu\0evil",
+      "../Ubuntu",
+      "Ubuntu/sub",
+      "Ubuntu\\sub",
+      "Ubuntu;id",
+      "$(whoami)",
+      "",
+      "   ",
+    ];
+
+    return Effect.gen(function* () {
+      for (const badDistro of badDistros) {
+        const exit = yield* Effect.exit(setWslDistro.handler(badDistro));
+        assert.isTrue(Exit.isFailure(exit));
+        if (Exit.isFailure(exit)) {
+          assert.isTrue(Schema.isSchemaError(Cause.squash(exit.cause)));
+        }
+      }
+      // Valid distro names and null (reset to default) succeed.
+      const accepted = yield* invokeSetWslDistro("Ubuntu-24.04");
+      assert.equal(accepted.distro, "Ubuntu-24.04");
+      const cleared = yield* invokeSetWslDistro(null);
+      assert.isNull(cleared.distro);
     }).pipe(Effect.provide(layer));
   });
 });

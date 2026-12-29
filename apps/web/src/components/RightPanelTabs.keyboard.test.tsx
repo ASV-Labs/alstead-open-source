@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import {
   compileResolvedKeybindingsConfig,
   DEFAULT_RESOLVED_KEYBINDINGS,
-} from "@t3tools/shared/keybindings";
+} from "@alstead/shared/keybindings";
 
 import { RightPanelTabs } from "./RightPanelTabs";
 
@@ -217,5 +217,42 @@ describe("right panel new-tab shortcut", () => {
     expect(document.querySelector('[role="menu"]:not([data-closed])')).toBeNull();
     await renderPanel(panel);
     expect(document.querySelector('[role="menu"]:not([data-closed])')).toBeNull();
+  });
+
+  it("shows the draft disabled reason tooltip for Diff when provided", async () => {
+    await renderPanel({
+      diffAvailable: false,
+      diffDisabledReason: "Send a message first to open inline diffs",
+    });
+    const disabledDiff = container.querySelector<HTMLElement>(
+      '[aria-label="Open a surface"] [aria-disabled="true"]',
+    );
+    expect(disabledDiff).not.toBeNull();
+    // Open the menu and hover/focus the disabled Diff row.
+    await press("t", { metaKey: true });
+    const menuDiff = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) =>
+      item.textContent?.includes("Diff"),
+    );
+    expect(menuDiff).toBeDefined();
+    expect(menuDiff?.getAttribute("aria-disabled")).toBe("true");
+    const tooltipTrigger = menuDiff?.closest<HTMLElement>('[data-slot="tooltip-trigger"]');
+    expect(tooltipTrigger).not.toBeNull();
+    // Base UI opens tooltips on mouse pointerenter / pointermove or focus on the trigger.
+    await act(() => {
+      tooltipTrigger?.dispatchEvent(
+        Object.assign(new MouseEvent("pointerenter", { bubbles: false }), {
+          pointerType: "mouse",
+        }),
+      );
+      tooltipTrigger?.dispatchEvent(
+        Object.assign(new MouseEvent("pointermove", { bubbles: true }), {
+          pointerType: "mouse",
+        }),
+      );
+      tooltipTrigger?.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    await act(() => vi.advanceTimersToNextFrame());
+    expect(document.body.textContent).toContain("Send a message first to open inline diffs");
   });
 });

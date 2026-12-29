@@ -1,4 +1,4 @@
-import { resolveDefaultWorkshopHome } from "@t3tools/shared/havenHome";
+import { resolveDefaultWorkshopHome } from "@alstead/shared/havenHome";
 import * as Option from "effect/Option";
 
 export type JoinPath = (first: string, ...segments: string[]) => string;

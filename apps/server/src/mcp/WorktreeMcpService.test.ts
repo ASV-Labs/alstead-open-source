@@ -1,3 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { describe, expect, it, vi } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -9,7 +14,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   WorktreeMcpHandoffInput,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -21,6 +26,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import {
   OrchestratorDispatchError,
   OrchestratorProjectionError,
@@ -92,6 +98,7 @@ interface HarnessOptions {
   readonly currentBranch?: string | null;
   readonly notARepo?: boolean;
   readonly newWorktreesStartFromOrigin?: boolean;
+  readonly worktreesDirectory?: string;
   readonly setupScript?: "started" | "no-script" | "fails" | "dies";
   readonly dispatchFails?: boolean;
   readonly dispatchDies?: boolean;
@@ -289,19 +296,19 @@ const makeHarness = (options: HarnessOptions = {}) => {
 
   // Optional deterministic Path semantics: providing this BEFORE the general
   // mocks means the service resolves Path here rather than from NodeServices,
-  // so absolute-path validation is testable independently of the host OS. The
-  // service only calls isAbsolute; the minimal per-platform semantics are
-  // inlined so the test does not depend on the host's path module.
-  const win32IsAbsolute = (value: string) => /^(?:[a-zA-Z]:[\\/]|[\\/])/.test(value);
-  const posixIsAbsolute = (value: string) => value.startsWith("/");
+  // so absolute-path & worktree confinement validation is testable independently
+  // of the host OS.
   const layerService =
     options.pathSemantics === undefined
       ? WorktreeMcpService.layer
       : WorktreeMcpService.layer.pipe(
           Layer.provide(
-            Layer.succeed(Path.Path, {
-              isAbsolute: options.pathSemantics === "win32" ? win32IsAbsolute : posixIsAbsolute,
-            } as unknown as Path.Path),
+            Layer.succeed(
+              Path.Path,
+              (options.pathSemantics === "win32"
+                ? NodePath.win32
+                : NodePath.posix) as unknown as Path.Path,
+            ),
           ),
         );
   const layer = layerService.pipe(
@@ -317,6 +324,9 @@ const makeHarness = (options: HarnessOptions = {}) => {
         } satisfies Partial<ProjectService.ProjectService["Service"]>),
         ServerSettings.layerTest({
           newWorktreesStartFromOrigin: options.newWorktreesStartFromOrigin ?? false,
+          ...(options.worktreesDirectory !== undefined
+            ? { worktreesDirectory: options.worktreesDirectory }
+            : {}),
         }),
         Layer.mock(GitWorkflowService.GitWorkflowService)({
           listRefs,
@@ -388,7 +398,7 @@ const runStatus = (harness: ReturnType<typeof makeHarness>) =>
     return yield* service.status(harness.scope);
   }).pipe(Effect.provide(harness.layer));
 
-describe("t3_worktree_handoff", () => {
+describe("alstead_worktree_handoff", () => {
   it.effect("creates a worktree from the current branch and re-points the thread", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
@@ -504,8 +514,8 @@ describe("t3_worktree_handoff", () => {
     });
   });
 
-  it.effect("starts from origin and honors explicit baseRef and path", () => {
-    const harness = makeHarness();
+  it.effect("starts from origin and honors explicit baseRef and confined path", () => {
+    const harness = makeHarness({ worktreesDirectory: "/custom/worktree" });
     return Effect.gen(function* () {
       const result = yield* runHandoff(harness, {
         branch: "feature/from-origin",
@@ -841,19 +851,69 @@ describe("t3_worktree_handoff", () => {
     });
   });
 
-  it.effect("accepts a Windows drive path under win32 path semantics", () => {
-    const harness = makeHarness({ pathSemantics: "win32" });
-    return Effect.gen(function* () {
-      const result = yield* runHandoff(harness, {
-        branch: "feature/windows-path",
-        path: "C:\\worktrees\\custom",
+  it.effect(
+    "accepts a Windows drive path confined inside worktreesDirectory under win32 path semantics",
+    () => {
+      const harness = makeHarness({
+        pathSemantics: "win32",
+        worktreesDirectory: "C:\\worktrees",
       });
-      expect(result.worktreePath).toBe("C:\\worktrees\\custom");
-      expect(harness.createWorktree).toHaveBeenCalledWith(
-        expect.objectContaining({ path: "C:\\worktrees\\custom" }),
-      );
-    });
-  });
+      return Effect.gen(function* () {
+        const result = yield* runHandoff(harness, {
+          branch: "feature/windows-path",
+          path: "C:\\worktrees\\custom",
+        });
+        expect(result.worktreePath).toBe("C:\\worktrees\\custom");
+        expect(harness.createWorktree).toHaveBeenCalledWith(
+          expect.objectContaining({ path: "C:\\worktrees\\custom" }),
+        );
+      });
+    },
+  );
+
+  it.effect(
+    "rejects explicit handoff paths escaping the configured worktrees directory (including traversal, NUL, and symlinks)",
+    () =>
+      Effect.gen(function* () {
+        const tempRoot = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "alstead-wt-confine-")),
+        );
+        try {
+          const worktreesDir = NodePath.join(tempRoot, "worktrees");
+          const outsideDir = NodePath.join(tempRoot, "outside");
+          yield* Effect.promise(async () => {
+            await NodeFSP.mkdir(worktreesDir, { recursive: true });
+            await NodeFSP.mkdir(outsideDir, { recursive: true });
+            await NodeFSP.symlink(outsideDir, NodePath.join(worktreesDir, "linked-escape"));
+          });
+
+          const harness = makeHarness({ worktreesDirectory: worktreesDir });
+
+          for (const badPath of [
+            "/etc/pwned-worktree",
+            outsideDir,
+            NodePath.join(outsideDir, "wt-1"),
+            worktreesDir,
+            NodePath.join(worktreesDir, "..", "outside", "wt-2"),
+            NodePath.join(worktreesDir, "linked-escape", "wt-3"),
+            `${NodePath.join(worktreesDir, "wt-nul")}\0evil`,
+          ]) {
+            const exit = yield* Effect.exit(
+              runHandoff(harness, { branch: "feature/escape", path: badPath }),
+            );
+            expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "invalid_request" });
+          }
+          expect(harness.createWorktree).not.toHaveBeenCalled();
+
+          // A path strictly inside the real worktreesDir succeeds.
+          const validPath = NodePath.join(worktreesDir, "safe-wt");
+          const ok = yield* runHandoff(harness, { branch: "feature/safe", path: validPath });
+          expect(ok.worktreePath).toBe(validPath);
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(tempRoot, { recursive: true, force: true }));
+        }
+      }),
+  );
 
   it.effect("rejects a Windows drive path under posix path semantics", () => {
     const harness = makeHarness({ pathSemantics: "posix" });
@@ -974,7 +1034,7 @@ describe("t3_worktree_handoff", () => {
   });
 });
 
-describe("t3_worktree_status", () => {
+describe("alstead_worktree_status", () => {
   it.effect("reports an unattached thread", () => {
     const harness = makeHarness({ newWorktreesStartFromOrigin: true });
     return Effect.gen(function* () {
@@ -1065,5 +1125,89 @@ describe("WorktreeMcpHandoffInput schema", () => {
       const exit = yield* Effect.exit(decode({ branch: "feature/x", continuationPrompt: " " }));
       expect(Exit.isFailure(exit)).toBe(true);
     }),
+  );
+});
+
+describe("WorktreeMcpService default worktrees directory fallback", () => {
+  it.effect(
+    "resolves legacy ~/.haven/worktrees via resolveDefaultBaseDirFor when ServerConfig is absent",
+    () =>
+      Effect.gen(function* () {
+        const fakeHome = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "alstead-qa-worktree-home-")),
+        );
+        try {
+          const legacyWorktreesDir = NodePath.join(fakeHome, ".haven", "worktrees");
+          yield* Effect.promise(() => NodeFSP.mkdir(legacyWorktreesDir, { recursive: true }));
+          const targetPath = NodePath.join(legacyWorktreesDir, "feat-legacy");
+          const nonLegacyPath = NodePath.join(
+            fakeHome,
+            ".alstead",
+            "workshop",
+            "worktrees",
+            "feat-other",
+          );
+
+          const layer = WorktreeMcpService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.HomeDirectory, fakeHome),
+                Layer.mock(ThreadManagementService.ThreadManagementService)({
+                  dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+                  getThreadRecords: () => Effect.succeed(makeProjection()),
+                  sendToThread: () => Effect.die("sendToThread not used"),
+                }),
+                Layer.mock(ProjectService.ProjectService)({
+                  getById: () => Effect.succeed(Option.some(project)),
+                }),
+                ServerSettings.layerTest({ newWorktreesStartFromOrigin: false }),
+                Layer.mock(GitWorkflowService.GitWorkflowService)({
+                  localStatus: () =>
+                    Effect.succeed({
+                      isRepo: false,
+                      hasPrimaryRemote: false,
+                      isDefaultRef: false,
+                      refName: null,
+                      hasWorkingTreeChanges: false,
+                      workingTree: { files: [], insertions: 0, deletions: 0 },
+                    }),
+                }),
+                Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({}),
+                Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
+                NodeServices.layer,
+              ),
+            ),
+          );
+
+          const service = yield* WorktreeMcpService.WorktreeMcpService.pipe(Effect.provide(layer));
+          // Legacy ~/.haven/worktrees passes path confinement (fails later at git repo check).
+          const legacyExit = yield* service
+            .handoff(makeScope(new Set(["worktree"])), {
+              branch: "feat/legacy",
+              path: targetPath,
+            })
+            .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome), Effect.exit);
+          expectTypedFailure(legacyExit, {
+            _tag: "WorktreeMcpFailure",
+            code: "invalid_request",
+            message: expect.stringContaining("not a git repository"),
+          });
+
+          // Hardcoded ~/.alstead/workshop/worktrees is rejected when ~/.haven exists.
+          const nonLegacyExit = yield* service
+            .handoff(makeScope(new Set(["worktree"])), {
+              branch: "feat/other",
+              path: nonLegacyPath,
+            })
+            .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome), Effect.exit);
+          expectTypedFailure(nonLegacyExit, {
+            _tag: "WorktreeMcpFailure",
+            code: "invalid_request",
+            message: expect.stringContaining(legacyWorktreesDir),
+          });
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(fakeHome, { recursive: true, force: true }));
+        }
+      }),
   );
 });

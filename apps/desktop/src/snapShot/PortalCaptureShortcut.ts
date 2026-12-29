@@ -12,7 +12,7 @@ import {
   type MessageLike,
 } from "dbus-next";
 import * as Schema from "effect/Schema";
-import type { SnapShotKeyChord } from "@t3tools/contracts";
+import type { SnapShotKeyChord } from "@alstead/contracts";
 import { HYPRLAND_CAPTURE_ACTION, portalShortcutTrigger } from "./linuxCaptureSession.ts";
 export { portalShortcutTrigger } from "./linuxCaptureSession.ts";
 
@@ -355,14 +355,12 @@ export class PortalCaptureShortcut {
         signature: "sa{sv}",
         body: [appId, {}],
       }).catch((error: unknown) => {
-        if (
-          !(
-            error instanceof DBusError &&
-            ["UnknownMethod", "UnknownInterface"].some(
-              (name) => error.type === `${DBUS}.Error.${name}`,
-            )
+        if (!(
+          error instanceof DBusError &&
+          ["UnknownMethod", "UnknownInterface"].some(
+            (name) => error.type === `${DBUS}.Error.${name}`,
           )
-        )
+        ))
           throw error;
       });
     }
@@ -400,7 +398,7 @@ export class PortalCaptureShortcut {
     const created = await this.request("CreateSession", "", [], {
       session_handle_token: new Variant(
         "s",
-        `t3_capture_${NodeCrypto.randomUUID().replaceAll("-", "")}`,
+        `alstead_capture_${NodeCrypto.randomUUID().replaceAll("-", "")}`,
       ),
     });
     const session = decodeSession(created).session_handle.value;

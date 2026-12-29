@@ -2,6 +2,7 @@ import * as Result from "effect/Result";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildReviewThreads,
   decodeCommentsJson,
   decodeCommitsJson,
   decodeConflictsJson,
@@ -347,6 +348,14 @@ describe("decodeDiffstatJson", () => {
 
     expect(decoded).toEqual({ additions: 41, deletions: 16, changedFiles: 2, next: null });
   });
+
+  it("clamps negative diffstat counts to zero", () => {
+    const decoded = expectSuccess(
+      decodeDiffstatJson(page([{ lines_added: -5, lines_removed: -3 }])),
+    );
+
+    expect(decoded).toEqual({ additions: 0, deletions: 0, changedFiles: 1, next: null });
+  });
 });
 
 describe("decodeConflictsJson", () => {
@@ -373,5 +382,41 @@ describe("repository permission decoding", () => {
     // An empty page is Bitbucket declining to say, which is an unknown standing rather than a
     // refusal — and an unknown one is granted.
     expect(expectSuccess(decodeRepositoryPermissionJson(page([])))).toBe(true);
+  });
+});
+
+describe("cyclic review comment threads", () => {
+  it("preserves cyclic parent comments on odd total counts using the lowest id as root", () => {
+    const decoded = expectSuccess(
+      decodeCommentsJson(
+        page([
+          {
+            id: 1,
+            parent: { id: 2 },
+            inline: { path: "src/app.ts", to: 10 },
+            content: { raw: "one" },
+            created_on: "2026-07-02T00:00:00Z",
+          },
+          {
+            id: 2,
+            parent: { id: 1 },
+            inline: { path: "src/app.ts", to: 10 },
+            content: { raw: "two" },
+            created_on: "2026-07-02T00:01:00Z",
+          },
+          {
+            id: 3,
+            parent: null,
+            content: { raw: "general" },
+            created_on: "2026-07-02T00:02:00Z",
+          },
+        ]),
+      ),
+    );
+
+    const threads = buildReviewThreads(decoded.entries);
+    expect(threads).toHaveLength(1);
+    expect(threads[0]?.id).toBe("1");
+    expect(threads[0]?.comments.map((comment) => comment.id)).toEqual(["1", "2"]);
   });
 });

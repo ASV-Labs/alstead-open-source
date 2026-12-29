@@ -9,7 +9,7 @@ import {
   type ClientSurface,
   RuntimeMode,
   type ServerAuthSessionMethod,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -34,6 +34,7 @@ import {
 import {
   base64UrlDecodeUtf8,
   base64UrlEncode,
+  isCanonicalBase64Url,
   resolveLegacySessionCookieName,
   resolveSessionCookieName,
   signPayload,
@@ -426,7 +427,7 @@ export class SessionStore extends Context.Service<
       },
     ) => Effect.Effect<void, never>;
   }
->()("t3/auth/SessionStore") {}
+>()("@alstead/server/auth/SessionStore") {}
 
 const SIGNING_SECRET_NAME = "server-signing-key";
 const DEFAULT_SESSION_TTL = Duration.days(30);
@@ -801,8 +802,12 @@ export const make = Effect.gen(function* () {
           scopes: row.value.scopes,
         } satisfies VerifiedSession;
       }
-      const [encodedPayload, signature] = token.split(".");
-      if (!encodedPayload || !signature) {
+      const parts = token.split(".");
+      if (parts.length !== 2) {
+        return yield* new MalformedSessionTokenError({});
+      }
+      const [encodedPayload, signature] = parts;
+      if (!encodedPayload || !signature || !isCanonicalBase64Url(encodedPayload)) {
         return yield* new MalformedSessionTokenError({});
       }
 
@@ -901,8 +906,12 @@ export const make = Effect.gen(function* () {
   const verifyWebSocketToken: SessionStore["Service"]["verifyWebSocketToken"] = Effect.fn(
     "SessionStore.verifyWebSocketToken",
   )(function* (token) {
-    const [encodedPayload, signature] = token.split(".");
-    if (!encodedPayload || !signature) {
+    const parts = token.split(".");
+    if (parts.length !== 2) {
+      return yield* new MalformedWebSocketTokenError({});
+    }
+    const [encodedPayload, signature] = parts;
+    if (!encodedPayload || !signature || !isCanonicalBase64Url(encodedPayload)) {
       return yield* new MalformedWebSocketTokenError({});
     }
 

@@ -9,7 +9,7 @@ import {
   CONNECT_MANAGE_SCOPE,
   CONNECT_TOKEN_ALG,
   ENVIRONMENT_ID_PATTERN,
-} from "@t3tools/contracts/alsteadContract";
+} from "@alstead/contracts/alsteadContract";
 
 export const ALSTEAD_CONNECT_AUDIENCE = CONNECT_AUDIENCE;
 /** Native, CLI and Alstead server-side tokens: manage links and open any linked environment. */
@@ -21,6 +21,8 @@ export type AlsteadConnectScope =
   | typeof ALSTEAD_CONNECT_FRAME_SCOPE;
 export const ALSTEAD_BROWSER_TTL_SECONDS = 300;
 export const ALSTEAD_MOBILE_TTL_SECONDS = 900;
+/** Bounded forward clock-skew tolerance on `iat` when issuer clocks lead the relay slightly. */
+export const ALSTEAD_CONNECT_CLOCK_SKEW_SECONDS = 5;
 
 export type AlsteadConnectClientClass = "browser" | "mobile" | "shared";
 
@@ -197,7 +199,10 @@ export async function verifyAlsteadConnectJwt(input: {
   const exp = requiredInt(payload, "exp");
   if (!sub || !wid || !sid || !jti || iat === null || exp === null)
     return { ok: false, reason: "claim" };
-  if (exp <= input.nowEpochSeconds || iat > input.nowEpochSeconds)
+  if (
+    exp <= input.nowEpochSeconds ||
+    iat > input.nowEpochSeconds + ALSTEAD_CONNECT_CLOCK_SKEW_SECONDS
+  )
     return { ok: false, reason: "expired" };
   // Frame tokens are browser tokens wherever they are presented.
   const maxLifetime =

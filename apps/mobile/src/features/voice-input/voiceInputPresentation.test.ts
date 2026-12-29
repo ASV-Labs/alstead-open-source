@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { voiceInputFreezesEditor } from "@t3tools/client-runtime/voice-input";
+import { voiceInputFreezesEditor } from "@alstead/client-runtime/voice-input";
 
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
@@ -40,6 +40,26 @@ describe("resolveVoiceComposerPresentation", () => {
       ),
     ).toMatchObject({
       statusLabel: "Transcribing",
+      confirmationEnabled: false,
+    });
+    expect(
+      resolveVoiceComposerPresentation(
+        { phase: "post-processing", error: null, errorAction: null },
+        0,
+        false,
+      ),
+    ).toMatchObject({
+      statusLabel: "Cleaning up…",
+      confirmationEnabled: false,
+    });
+    expect(
+      resolveVoiceComposerPresentation(
+        { phase: "post-processing", error: null, errorAction: null },
+        0,
+        true,
+      ),
+    ).toMatchObject({
+      statusLabel: "Shaping prompt…",
       confirmationEnabled: false,
     });
     expect(

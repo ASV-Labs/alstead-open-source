@@ -1,5 +1,5 @@
-import type { InferenceModelImageSupport } from "@t3tools/contracts";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import type { InferenceModelImageSupport } from "@alstead/contracts";
+import { writeFileStringAtomically } from "@alstead/shared/atomicWrite";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -33,7 +33,7 @@ export class InferenceImageVerdicts extends Context.Service<
     ) => Effect.Effect<(model: string) => InferenceModelImageSupport | undefined>;
     readonly record: (address: string, model: string, supported: boolean) => Effect.Effect<void>;
   }
->()("t3/inference/InferenceImageVerdicts") {}
+>()("@alstead/server/inference/InferenceImageVerdicts") {}
 
 const keyOf = (address: string, model: string) => JSON.stringify([address, model]);
 

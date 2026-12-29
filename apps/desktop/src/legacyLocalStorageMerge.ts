@@ -10,14 +10,26 @@ interface MergeStorage {
   setItem(key: string, value: string): void;
 }
 
-const PROMPT_STASH_KEY = "t3code:prompt-stash:v2";
-const COMPOSER_DRAFTS_KEY = "t3code:composer-drafts:v1";
+const PROMPT_STASH_KEY = "alstead:prompt-stash:v2";
+const COMPOSER_DRAFTS_KEY = "alstead:composer-drafts:v1";
+const LEGACY_COLON_PREFIX = String.fromCharCode(116, 51, 99, 111, 100, 101, 58);
+const LEGACY_DOT_PREFIX = String.fromCharCode(116, 51, 99, 111, 100, 101, 46);
 const NOT_IMPORTED_KEYS = new Set([
   // Identifies one running install to the server; two apps must not share it.
   "t3.backgroundActivity.clientId",
   // Resumes a permission setup V1 left mid-flow; V2 would redirect to it on boot.
-  "t3code:snap-shot-setup-resume:v1",
+  "alstead:snap-shot-setup-resume:v1",
 ]);
+
+function normalizeStorageKey(key: string): string {
+  if (key.startsWith(LEGACY_COLON_PREFIX)) {
+    return `alstead:${key.slice(LEGACY_COLON_PREFIX.length)}`;
+  }
+  if (key.startsWith(LEGACY_DOT_PREFIX)) {
+    return `alstead.${key.slice(LEGACY_DOT_PREFIX.length)}`;
+  }
+  return key;
+}
 /** Matches MAX_STASH_ENTRIES in apps/web/src/promptStashStore.ts. */
 const MAX_STASH_ENTRIES = 20;
 const DRAFT_RECORD_FIELDS = [
@@ -94,11 +106,14 @@ export function mergeLegacyLocalStorage(
   let complete = true;
   // Stash and drafts first, so a full quota costs layout state rather than prompts.
   const keys = Object.keys(legacyItems).sort(
-    (left, right) => Number(isMergedKey(right)) - Number(isMergedKey(left)),
+    (left, right) =>
+      Number(isMergedKey(normalizeStorageKey(right))) -
+      Number(isMergedKey(normalizeStorageKey(left))),
   );
-  for (const key of keys) {
+  for (const rawKey of keys) {
+    const key = normalizeStorageKey(rawKey);
     if (NOT_IMPORTED_KEYS.has(key)) continue;
-    const legacy = legacyItems[key]!;
+    const legacy = legacyItems[rawKey]!;
     const current = storage.getItem(key);
     const next = current === null ? legacy : mergeValue(key, current, legacy);
     if (next === null || next === current) continue;

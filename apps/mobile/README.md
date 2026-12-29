@@ -71,8 +71,8 @@ reduced-capability local build. Personal Team builds omit the widget and share e
 entitlement, and native Sign in with Apple entitlement; builds without this opt-in are unchanged.
 
 ```bash
-T3CODE_IOS_PERSONAL_TEAM=1 \
-T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID=com.example.alstead.dev \
+ALSTEAD_IOS_PERSONAL_TEAM=1 \
+ALSTEAD_IOS_PERSONAL_TEAM_BUNDLE_ID=com.example.alstead.dev \
 vp run ios:dev
 ```
 
@@ -85,8 +85,8 @@ vp run ios:release
 The Personal Team equivalent also needs a unique bundle identifier:
 
 ```bash
-T3CODE_IOS_PERSONAL_TEAM=1 \
-T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID=com.example.alstead \
+ALSTEAD_IOS_PERSONAL_TEAM=1 \
+ALSTEAD_IOS_PERSONAL_TEAM_BUNDLE_ID=com.example.alstead \
 vp run ios:release
 ```
 
@@ -125,10 +125,10 @@ Preview and production variants use Expo fingerprinting so OTA updates (when you
 
 The development variant uses `appVersion` to avoid recalculating the native fingerprint for each Metro launch manifest. `MOBILE_VERSION_POLICY` can override either default. If you distribute a custom Release build with the development identity and publish OTA updates to it, set `MOBILE_VERSION_POLICY=fingerprint` for both its build and updates. Changing the runtime policy requires a native rebuild for OTA matching; an existing dev client can still load local Metro bundles.
 
-To offer Sign in with Alstead in a preview or production EAS build, set `T3CODE_ALSTEAD_AUTH_URL`
-and `T3CODE_ALSTEAD_MOBILE_CLIENT_ID` as EAS environment variables; add `T3CODE_RELAY_URL` to
+To offer Sign in with Alstead in a preview or production EAS build, set `ALSTEAD_AUTH_URL`
+and `ALSTEAD_MOBILE_CLIENT_ID` as EAS environment variables; add `ALSTEAD_RELAY_URL` to
 list and reach the account's computers from anywhere. Expo config bakes them into the build. Without
-the first two the app is a pairing-only client. `T3CODE_ALSTEAD_MOBILE_REDIRECT_URL` (optional)
+the first two the app is a pairing-only client. `ALSTEAD_MOBILE_REDIRECT_URL` (optional)
 switches sign-in to a verified https redirect. The Alstead client registration each variant needs
 is in [connect setup](../../docs/operations/connect-setup.md#mobile-app).
 

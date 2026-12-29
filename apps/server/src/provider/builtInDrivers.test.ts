@@ -21,7 +21,7 @@ describe("builtInDrivers Antigravity availability", () => {
     expect(EXCLUDED_ACP_REGISTRY_AGENT_IDS).not.toContain("antigravity-acp");
   });
 
-  it("includes Antigravity by default in packaged server and web Vite configs unless T3CODE_BUILD_ANTIGRAVITY=0", () => {
+  it("includes Antigravity by default in packaged server and web Vite configs unless ALSTEAD_BUILD_ANTIGRAVITY=0", () => {
     const serverViteConfig = NodeFS.readFileSync(
       NodePath.join(REPO_ROOT, "apps/server/vite.config.ts"),
       "utf8",
@@ -32,8 +32,8 @@ describe("builtInDrivers Antigravity availability", () => {
     );
 
     expect(serverViteConfig).toContain(
-      '__T3CODE_BUILD_ANTIGRAVITY__: JSON.stringify(repoEnv.T3CODE_BUILD_ANTIGRAVITY !== "0")',
+      '__ALSTEAD_BUILD_ANTIGRAVITY__: JSON.stringify(repoEnv.ALSTEAD_BUILD_ANTIGRAVITY !== "0")',
     );
-    expect(webViteConfig).toContain('repoEnv.T3CODE_BUILD_ANTIGRAVITY !== "0"');
+    expect(webViteConfig).toContain('repoEnv.ALSTEAD_BUILD_ANTIGRAVITY !== "0"');
   });
 });

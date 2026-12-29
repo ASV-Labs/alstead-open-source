@@ -11,12 +11,12 @@ const echo = {
 };
 const t3Tools = {
   type: "namespace",
-  name: "mcp__t3_code",
-  description: "Tools in the mcp__t3_code namespace.",
+  name: "mcp__alstead",
+  description: "Tools in the mcp__alstead namespace.",
   tools: [echo],
 };
 const exec = { type: "function", name: "exec_command", parameters: {} };
-const names = new Map([["mcp__t3_code__echo_x", { namespace: "mcp__t3_code", name: "echo_x" }]]);
+const names = new Map([["mcp__alstead__echo_x", { namespace: "mcp__alstead", name: "echo_x" }]]);
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -35,7 +35,7 @@ describe("flattenNamespaceTools", () => {
         { type: "message", role: "user", content: "hi" },
         {
           type: "function_call",
-          namespace: "mcp__t3_code",
+          namespace: "mcp__alstead",
           name: "echo_x",
           call_id: "c1",
           arguments: "{}",
@@ -46,10 +46,10 @@ describe("flattenNamespaceTools", () => {
     const flat = flattenNamespaceTools(body);
     expect(flat?.body).toEqual({
       model: "m",
-      tools: [exec, { ...echo, name: "mcp__t3_code__echo_x" }],
+      tools: [exec, { ...echo, name: "mcp__alstead__echo_x" }],
       input: [
         body.input[0],
-        { type: "function_call", name: "mcp__t3_code__echo_x", call_id: "c1", arguments: "{}" },
+        { type: "function_call", name: "mcp__alstead__echo_x", call_id: "c1", arguments: "{}" },
         body.input[2],
       ],
     });
@@ -66,13 +66,13 @@ describe("flattenNamespaceTools", () => {
     expect(first?.length).toBe(64);
     expect([...(flattenNamespaceTools(body)?.names.keys() ?? [])]).toEqual([first]);
     expect(flattenNamespaceTools(body)?.names.get(first ?? "")).toEqual({
-      namespace: "mcp__t3_code",
+      namespace: "mcp__alstead",
       name: long.name,
     });
   });
 
   it("keeps a name of exactly 64 characters and hashes one of 65", () => {
-    const namespace = "mcp__t3_code";
+    const namespace = "mcp__alstead";
     const fits = "x".repeat(64 - namespace.length - 2);
     const over = `${fits}y`;
     const names = flattenNamespaceTools({
@@ -99,19 +99,19 @@ describe("flattenNamespaceTools", () => {
     })?.names;
     const [flat] = [...(names?.keys() ?? [])];
     expect(flat).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
-    expect(names?.get(flat!)).toEqual({ namespace: "mcp__t3_code", name: "café.lookup" });
+    expect(names?.get(flat!)).toEqual({ namespace: "mcp__alstead", name: "café.lookup" });
   });
 
   it("leaves requests without namespaces or with a colliding flat name untouched", () => {
     expect(flattenNamespaceTools({ tools: [exec], input: [] })).toBeUndefined();
     expect(
-      flattenNamespaceTools({ tools: [{ ...exec, name: "mcp__t3_code__echo_x" }, t3Tools] }),
+      flattenNamespaceTools({ tools: [{ ...exec, name: "mcp__alstead__echo_x" }, t3Tools] }),
     ).toBeUndefined();
     expect(
       flattenNamespaceTools({
         tools: [
           t3Tools,
-          { type: "namespace", name: "mcp", tools: [{ ...echo, name: "t3_code__echo_x" }] },
+          { type: "namespace", name: "mcp", tools: [{ ...echo, name: "alstead__echo_x" }] },
         ],
       }),
     ).toBeUndefined();
@@ -123,10 +123,10 @@ describe("makeResponseRestorer", () => {
     type: "function_call",
     id: "fc_1",
     call_id: "c1",
-    name: "mcp__t3_code__echo_x",
+    name: "mcp__alstead__echo_x",
     arguments: '{"x":"hi"}',
   };
-  const restoredCall = { ...flatCall, namespace: "mcp__t3_code", name: "echo_x" };
+  const restoredCall = { ...flatCall, namespace: "mcp__alstead", name: "echo_x" };
 
   it("restores the namespace on a non-streaming response's output", () => {
     const body = JSON.stringify({ id: "resp_1", output: [flatCall], usage: { input_tokens: 3 } });
@@ -176,12 +176,12 @@ describe("makeResponseRestorer", () => {
       `data: ${JSON.stringify({ type: "response.output_item.added", item: flatCall })}\n\n` +
       `data: ${JSON.stringify({ type: "response.output_item.done", item: flatCall })}\n\n`;
     const whole = run(true, [stream]);
-    expect(whole).toContain('"namespace":"mcp__t3_code"');
+    expect(whole).toContain('"namespace":"mcp__alstead"');
     expect(run(true, [...stream])).toBe(whole);
   });
 
   it("leaves a reply that only mentions a flat name in its text as it reads", () => {
-    const text = { type: "response.output_text.delta", delta: "I called mcp__t3_code__echo_x." };
+    const text = { type: "response.output_text.delta", delta: "I called mcp__alstead__echo_x." };
     const item = {
       type: "response.output_item.done",
       item: { type: "message", content: [{ type: "output_text", text: text.delta }] },

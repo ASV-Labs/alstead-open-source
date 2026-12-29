@@ -1,11 +1,11 @@
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { resolveProjectSettings } from "@alstead/shared/projectSettings";
 import {
   CommandId,
   type ChatAttachment,
   type MessageId,
   type ServerSettingsError,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -14,13 +14,14 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 
 import * as ServerSettings from "../serverSettings.ts";
+import * as PersistentModeStore from "../persistence/PersistentModeStore.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import type { OrchestratorV2Error } from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
-import { formatThreadTitleContext } from "@t3tools/provider-core/server/threadTitleContext";
-export { formatThreadTitleContext } from "@t3tools/provider-core/server/threadTitleContext";
+import { formatThreadTitleContext } from "@alstead/provider-core/server/threadTitleContext";
+export { formatThreadTitleContext } from "@alstead/provider-core/server/threadTitleContext";
 
 export class ThreadTitleRegenerationService extends Context.Service<
   ThreadTitleRegenerationService,
@@ -41,13 +42,16 @@ export class ThreadTitleRegenerationService extends Context.Service<
       | ThreadManagementService.ThreadManagementProviderInstanceDisabledError
     >;
   }
->()("t3/orchestration-v2/ThreadTitleRegenerationService") {}
+>()("@alstead/server/orchestration-v2/ThreadTitleRegenerationService") {}
 
 const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
+  const persistentStoreOption = yield* Effect.serviceOption(
+    PersistentModeStore.PersistentModeStore,
+  );
 
   const complete = (input: {
     readonly threadId: ThreadId;
@@ -106,6 +110,17 @@ const make = Effect.gen(function* () {
       }
       if (context.message.length === 0 && context.attachments.length === 0) {
         return { type: "complete" as const };
+      }
+
+      // Enforce local-only execution policy: never leak thread text to background cloud
+      // title generation when an active local-only Persistent Mode session owns this thread.
+      if (Option.isSome(persistentStoreOption)) {
+        const localOnlyActive = yield* persistentStoreOption.value
+          .hasActiveLocalOnlySessionForThread(input.threadId)
+          .pipe(Effect.orElseSucceed(() => false));
+        if (localOnlyActive) {
+          return { type: "complete" as const };
+        }
       }
 
       const settings = resolveProjectSettings(

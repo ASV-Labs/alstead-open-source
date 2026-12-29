@@ -8,6 +8,7 @@ import {
   ComposerDictationStartAction,
   ComposerDictationStatus,
   ComposerDictationToolbar,
+  ComposerPromptModeToggle,
 } from "../../voice-input/ComposerDictationControl";
 import type { useVoiceInputController } from "../../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../../voice-input/voiceInputPresentation";
@@ -21,7 +22,11 @@ export function ScheduledTaskPromptField(props: {
   readonly voiceInput: ReturnType<typeof useVoiceInputController>;
 }) {
   const voice = props.voiceInput;
-  const presentation = resolveVoiceComposerPresentation(voice.state, voice.elapsedSeconds);
+  const presentation = resolveVoiceComposerPresentation(
+    voice.state,
+    voice.elapsedSeconds,
+    voice.promptMode,
+  );
   const showsDictation = presentation.statusLabel !== null;
   const showsIdleTrigger = voice.isAvailable && !showsDictation;
 
@@ -44,7 +49,14 @@ export function ScheduledTaskPromptField(props: {
           className="max-h-40 min-h-24 font-sans text-base text-foreground"
         />
         {showsIdleTrigger ? (
-          <View className="absolute right-0 bottom-0 rounded-full bg-card">
+          <View className="absolute right-0 bottom-0 flex-row items-center rounded-full bg-card">
+            <ComposerPromptModeToggle
+              isAvailable={voice.isAvailable}
+              active={voice.promptMode}
+              ready={voice.promptModeReady}
+              disabled={props.disabled}
+              onToggle={voice.togglePromptMode}
+            />
             <ComposerDictationStartAction
               state={voice.state}
               isAvailable={voice.isAvailable}
@@ -65,6 +77,13 @@ export function ScheduledTaskPromptField(props: {
               phase={voice.state.phase}
               presentation={presentation}
               onDismissError={voice.cancel}
+            />
+            <ComposerPromptModeToggle
+              isAvailable={voice.isAvailable}
+              active={voice.promptMode}
+              ready={voice.promptModeReady}
+              disabled={props.disabled}
+              onToggle={voice.togglePromptMode}
             />
             <ComposerDictationPrimaryAction
               state={voice.state}

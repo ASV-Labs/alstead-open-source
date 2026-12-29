@@ -15,7 +15,7 @@ import {
   CONNECT_RELAY_KID_HEADER,
   CONNECT_RELAY_SIGNATURE_HEADER,
   connectAllowanceSigningInput,
-} from "@t3tools/contracts/alsteadContract";
+} from "@alstead/contracts/alsteadContract";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";

@@ -413,6 +413,18 @@ import {
   WsMorningBriefUpdatePolicyRpc,
 } from "./morningBrief.ts";
 import {
+  WsPersistentCancelSessionRpc,
+  WsPersistentCreateSessionRpc,
+  WsPersistentExtendDeadlineRpc,
+  WsPersistentGetCapabilitiesRpc,
+  WsPersistentGetSessionRpc,
+  WsPersistentListSessionsRpc,
+  WsPersistentPauseSessionRpc,
+  WsPersistentReadArtifactRpc,
+  WsPersistentResumeSessionRpc,
+  WsPersistentSteerSessionRpc,
+} from "./persistentMode.ts";
+import {
   WsSecurityScanAllowlistFindingRpc,
   WsSecurityScanRunRpc,
   WsSecurityScanUnstageAndIgnoreRpc,
@@ -428,6 +440,26 @@ import {
   WsCoworkRevokeGuestSessionRpc,
   WsCoworkUpsertPolicyRpc,
 } from "./cowork.ts";
+import {
+  WsHaloCheckPermissionsRpc,
+  WsHaloClearAnnotationsRpc,
+  WsHaloDeleteWorkflowRpc,
+  WsHaloGetStateRpc,
+  WsHaloKillRpc,
+  WsHaloLiveContextRpc,
+  WsHaloRequestPermissionRpc,
+  WsHaloResolveApprovalRpc,
+  WsHaloRestartHelpersRpc,
+  WsHaloRevokeGrantRpc,
+  WsHaloRunLocalProcedureRpc,
+  WsHaloSaveWorkflowRpc,
+  WsHaloSetArmedRpc,
+  WsHaloSubscribeOverlayRpc,
+  WsHaloSubscribeStateRpc,
+  WsHaloTestLocateRpc,
+  WsHaloTestScreenshotRpc,
+  WsHaloUpdateSettingsRpc,
+} from "./halo.ts";
 
 export const WS_METHODS = {
   // Project registry methods
@@ -2085,7 +2117,7 @@ const WsSubscribeResourceTelemetryRpc = Rpc.make(WS_METHODS.subscribeResourceTel
  * be added without authorization.
  */
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
-  "t3/contracts/RpcScopeAuthorization",
+  "@alstead/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
 ) {}
 
@@ -2319,6 +2351,16 @@ export const WsWorkshopRpcGroup = RpcGroup.make(
   WsMorningBriefGenerateNowRpc,
   WsMorningBriefUpdatePolicyRpc,
   WsMorningBriefDismissRpc,
+  WsPersistentListSessionsRpc,
+  WsPersistentGetSessionRpc,
+  WsPersistentReadArtifactRpc,
+  WsPersistentCreateSessionRpc,
+  WsPersistentPauseSessionRpc,
+  WsPersistentResumeSessionRpc,
+  WsPersistentCancelSessionRpc,
+  WsPersistentSteerSessionRpc,
+  WsPersistentExtendDeadlineRpc,
+  WsPersistentGetCapabilitiesRpc,
   WsSecurityScanRunRpc,
   WsSecurityScanUnstageAndIgnoreRpc,
   WsSecurityScanAllowlistFindingRpc,
@@ -2331,6 +2373,24 @@ export const WsWorkshopRpcGroup = RpcGroup.make(
   WsCoworkQueryRpc,
   WsCoworkListEscalationsRpc,
   WsCoworkResolveEscalationRpc,
+  WsHaloGetStateRpc,
+  WsHaloSetArmedRpc,
+  WsHaloKillRpc,
+  WsHaloUpdateSettingsRpc,
+  WsHaloCheckPermissionsRpc,
+  WsHaloRequestPermissionRpc,
+  WsHaloRestartHelpersRpc,
+  WsHaloResolveApprovalRpc,
+  WsHaloRevokeGrantRpc,
+  WsHaloClearAnnotationsRpc,
+  WsHaloTestScreenshotRpc,
+  WsHaloTestLocateRpc,
+  WsHaloLiveContextRpc,
+  WsHaloRunLocalProcedureRpc,
+  WsHaloSaveWorkflowRpc,
+  WsHaloDeleteWorkflowRpc,
+  WsHaloSubscribeStateRpc,
+  WsHaloSubscribeOverlayRpc,
   WsLocalComputeBenchmarkModelsRpc,
 ).middleware(RpcScopeAuthorization);
 

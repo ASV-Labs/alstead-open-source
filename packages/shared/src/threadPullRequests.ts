@@ -4,9 +4,9 @@ import type {
   ThreadLinkedPullRequest,
   ThreadPullRequestKey,
   ThreadPullRequestLink,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
-import { pullRequestHostOf } from "@t3tools/contracts";
+import { pullRequestHostOf } from "@alstead/contracts";
 import { parseChangeRequestUrl } from "./changeRequestUrl.ts";
 import { canonicalRepositoryKey, sourceControlRepositorySelector } from "./sourceControl.ts";
 

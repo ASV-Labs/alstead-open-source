@@ -1,7 +1,7 @@
 # Alstead Workshop Relay (`infra/relay`)
 
 > [!NOTE]
-> Alstead Workshop is Apache-2.0 open-source and never requires a hosted relay. Deploy this Worker
+> Alstead Workshop is MIT open-source and never requires a hosted relay. Deploy this Worker
 > yourself on your own Cloudflare account, then connect from **Settings → Connections** (see
 > [Connect setup](../../docs/operations/connect-setup.md)).
 

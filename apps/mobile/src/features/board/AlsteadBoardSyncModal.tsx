@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@alstead/contracts";
 import * as Haptics from "expo-haptics";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
@@ -57,6 +57,7 @@ export function AlsteadBoardSyncModal(props: {
   return (
     <AppSheet title="Alstead Board sync" onClose={props.onClose}>
       <ScrollView
+        nestedScrollEnabled
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{

@@ -1,5 +1,5 @@
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
-import { usesChatGptSharing } from "@t3tools/shared/usageLimits";
+import { usesChatGptSharing } from "@alstead/shared/usageLimits";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -7,18 +7,18 @@ import {
   USAGE_CONTRACT_VERSION,
   type EnvironmentId,
   type UsageProviderKind,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { CircleAlertIcon, ChevronDownIcon, InfoIcon, SlidersHorizontalIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   cursorKeychainAccessEnvironments,
   refreshUsageLimits,
-} from "@t3tools/client-runtime/state/usage";
+} from "@alstead/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
   usageEnvironmentProgress,
   usageLoadingState,
-} from "@t3tools/client-runtime/state/usage-progress";
+} from "@alstead/client-runtime/state/usage-progress";
 
 import {
   isCompatibleUsageContractVersion,
@@ -26,7 +26,7 @@ import {
   type DailyTotals,
   type HourlyTotals,
   type MergedUsage,
-} from "@t3tools/shared/usageMerge";
+} from "@alstead/shared/usageMerge";
 
 import { isElectron } from "../../env";
 import { cn } from "../../lib/utils";
@@ -38,7 +38,7 @@ import { shortcutLabelForCommand } from "../../keybindings";
 import {
   ESTIMATED_API_SPEND_LABEL,
   localUsageModelCost,
-} from "@t3tools/client-runtime/state/usage";
+} from "@alstead/client-runtime/state/usage";
 import { localUsageModelsAtom, useUsage, type EnvironmentUsageStatus } from "../../state/usage";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -53,7 +53,7 @@ import {
   formatUsageContractMismatch,
   formatUsd,
   makeWindow,
-} from "@t3tools/shared/usageFormat";
+} from "@alstead/shared/usageFormat";
 import { Button, InlineButton } from "../ui/button";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import {
@@ -440,9 +440,10 @@ export function UsagePage() {
           }}
         >
           {METRIC_OPTIONS.map((option) => (
-            <Toggle key={option.value} value={option.value} title={shortcutTitle(option)}>
-              {option.label}
-            </Toggle>
+            <Tooltip key={option.value}>
+              <TooltipTrigger render={<Toggle value={option.value}>{option.label}</Toggle>} />
+              <TooltipPopup side="bottom">{shortcutTitle(option)}</TooltipPopup>
+            </Tooltip>
           ))}
         </ToggleGroup>
         {/* The period does not apply to Limits, so it stays in place but
@@ -458,9 +459,12 @@ export function UsagePage() {
           }}
         >
           {WINDOW_OPTIONS.map((option) => (
-            <Toggle key={option.days} value={String(option.days)} title={shortcutTitle(option)}>
-              {option.label}
-            </Toggle>
+            <Tooltip key={option.days}>
+              <TooltipTrigger
+                render={<Toggle value={String(option.days)}>{option.label}</Toggle>}
+              />
+              <TooltipPopup side="bottom">{shortcutTitle(option)}</TooltipPopup>
+            </Tooltip>
           ))}
         </ToggleGroup>
         <Button
@@ -493,9 +497,12 @@ export function UsagePage() {
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
             {METRIC_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value} title={shortcutTitle(option)}>
-                {option.label}
-              </SelectItem>
+              <Tooltip key={option.value}>
+                <TooltipTrigger
+                  render={<SelectItem value={option.value}>{option.label}</SelectItem>}
+                />
+                <TooltipPopup side="left">{shortcutTitle(option)}</TooltipPopup>
+              </Tooltip>
             ))}
           </SelectPopup>
         </Select>
@@ -516,13 +523,12 @@ export function UsagePage() {
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
             {WINDOW_OPTIONS.map((option) => (
-              <SelectItem
-                key={option.days}
-                value={String(option.days)}
-                title={shortcutTitle(option)}
-              >
-                {option.label}
-              </SelectItem>
+              <Tooltip key={option.days}>
+                <TooltipTrigger
+                  render={<SelectItem value={String(option.days)}>{option.label}</SelectItem>}
+                />
+                <TooltipPopup side="left">{shortcutTitle(option)}</TooltipPopup>
+              </Tooltip>
             ))}
           </SelectPopup>
         </Select>

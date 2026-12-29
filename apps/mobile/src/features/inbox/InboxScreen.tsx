@@ -1,5 +1,5 @@
 import { LegendList } from "@legendapp/list/react-native";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@alstead/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { memo, use, useCallback, useMemo } from "react";
 import {

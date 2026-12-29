@@ -2,20 +2,19 @@ import {
   RelayEnvironmentLinkProofPayload,
   RelayEnvironmentLinkProofInvalidReason,
   type RelayEnvironmentLinkRequest,
-} from "@t3tools/contracts/relay";
+} from "@alstead/contracts/relay";
 import {
   decodeRelayJwt,
   normalizeRelayIssuer,
   RELAY_LINK_PROOF_TYP,
   verifyRelayJwt,
-} from "@t3tools/shared/relayJwt";
+} from "@alstead/shared/relayJwt";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlError } from "effect/sql/SqlError";
 
 import * as AlsteadConnectAdmission from "../auth/AlsteadConnectAdmission.ts";
 import * as DpopProofs from "../auth/DpopProofs.ts";
@@ -182,10 +181,19 @@ const make = Effect.gen(function* () {
         "relay.link.managed_tunnels_enabled": input.request.managedTunnelsEnabled,
       });
       if (candidate.exp <= nowSeconds) {
+        const candidateExpiresAt = DateTime.make(candidate.exp * 1_000);
+        if (candidateExpiresAt._tag === "None") {
+          return yield* new EnvironmentLinkProofInvalid({
+            userId: input.userId,
+            environmentId: candidate.environmentId,
+            reason: "invalid_signature_or_scope",
+            stage: "validate_expiration",
+          });
+        }
         return yield* new EnvironmentLinkProofExpired({
           userId: input.userId,
           environmentId: candidate.environmentId,
-          expiresAt: DateTime.formatIso(DateTime.makeUnsafe(candidate.exp * 1_000)),
+          expiresAt: DateTime.formatIso(candidateExpiresAt.value),
         });
       }
       const issuer = `t3-env:${candidate.environmentId}`;
@@ -256,6 +264,18 @@ const make = Effect.gen(function* () {
           stage: "validate_expiration",
         });
       }
+      // Keep the challenge replay row at least as long as the challenge JWT can
+      // still be accepted (challenge.exp plus verifyRelayJwt's 60s clock tolerance),
+      // regardless of how short the environment proof's exp is.
+      const challengeExpiresAt = DateTime.make((challenge.exp + 60) * 1_000);
+      if (challengeExpiresAt._tag === "None") {
+        return yield* new EnvironmentLinkProofInvalid({
+          userId: input.userId,
+          environmentId: verified.environmentId,
+          reason: "challenge_invalid",
+          stage: "verify_challenge",
+        });
+      }
       const consumedNonce = yield* proofReplay.consume({
         thumbprint: verified.environmentPublicKey,
         jti: verified.jti,
@@ -274,7 +294,7 @@ const make = Effect.gen(function* () {
         thumbprint: "relay-environment-link-challenge",
         jti: challenge.jti,
         iat: challenge.iat,
-        expiresAt: expiresAt.value,
+        expiresAt: challengeExpiresAt.value,
       });
       if (!consumedChallenge) {
         return yield* new EnvironmentLinkProofInvalid({
@@ -291,6 +311,31 @@ const make = Effect.gen(function* () {
           reason: "origin_not_allowed",
           stage: "validate_origin",
         });
+      }
+      const admission = yield* Effect.serviceOption(
+        AlsteadConnectAdmission.AlsteadConnectAdmission,
+      );
+      const mapAdmissionDenied = (error: AlsteadConnectAdmission.AlsteadConnectDenied) =>
+        error.reason === "allowance_unavailable" || error.reason === "query_failed"
+          ? Effect.fail(error)
+          : Effect.fail(
+              new ManagedTunnelLimits.ManagedTunnelLimitExceeded({
+                userId: error.ownerId,
+                environmentId: verified.environmentId,
+                maxTunnels: 0,
+                activeTunnels: 1,
+              }),
+            );
+      // Pre-check Alstead admission before provisioning external Cloudflare resources
+      // so denied or 503 requests never leak a tunnel or DNS record.
+      if (
+        input.request.managedTunnelsEnabled &&
+        Option.isSome(admission) &&
+        admission.value.checkLinkAdmission !== undefined
+      ) {
+        yield* admission.value
+          .checkLinkAdmission(input.userId, verified.environmentId)
+          .pipe(Effect.catchTags({ AlsteadConnectDenied: mapAdmissionDenied }));
       }
       // Downgrading a managed link to publish-only must release the tunnel and
       // DNS that were provisioned for it — nothing else cleans them up until a
@@ -333,26 +378,13 @@ const make = Effect.gen(function* () {
           stage: "validate_endpoint",
         });
       }
-      const admission = yield* Effect.serviceOption(
-        AlsteadConnectAdmission.AlsteadConnectAdmission,
-      );
       const upsert = links.upsert({ ...input, proof: verified, endpoint });
       yield* Option.isSome(admission)
         ? admission.value.withLinkAdmission(input.userId, verified.environmentId, upsert).pipe(
             Effect.catchTags({
               // No answer from Alstead, or a failed relay query, is transient, so it is not
               // reported as a limit.
-              AlsteadConnectDenied: (error) =>
-                error.reason === "allowance_unavailable" || error.reason === "query_failed"
-                  ? Effect.fail(error)
-                  : Effect.fail(
-                      new ManagedTunnelLimits.ManagedTunnelLimitExceeded({
-                        userId: error.ownerId,
-                        environmentId: verified.environmentId,
-                        maxTunnels: 0,
-                        activeTunnels: 1,
-                      }),
-                    ),
+              AlsteadConnectDenied: mapAdmissionDenied,
               SqlError: (cause) =>
                 new EnvironmentLinks.EnvironmentLinkUpsertPersistenceError({
                   userId: input.userId,
@@ -360,6 +392,27 @@ const make = Effect.gen(function* () {
                   cause,
                 }),
             }),
+            Effect.tapError((error) =>
+              provisioned !== null && error._tag === "ManagedTunnelLimitExceeded"
+                ? managedEndpointProvider
+                    .deprovision({
+                      userId: input.userId,
+                      environmentId: verified.environmentId,
+                    })
+                    .pipe(
+                      Effect.tapError((cleanupError) =>
+                        Effect.logWarning(
+                          "managed endpoint rollback deprovision after admission denial failed",
+                          {
+                            environmentId: verified.environmentId,
+                            errorTag: cleanupError._tag,
+                          },
+                        ),
+                      ),
+                      Effect.ignore,
+                    )
+                : Effect.void,
+            ),
           )
         : upsert;
       const environmentCredential = yield* credentials.create({

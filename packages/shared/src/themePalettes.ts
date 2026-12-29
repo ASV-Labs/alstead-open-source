@@ -1,11 +1,4 @@
-export const BUILT_IN_THEME_IDS = [
-  "alstead",
-  "t3-chat",
-  "grove",
-  "ocean",
-  "ember",
-  "iris",
-] as const;
+export const BUILT_IN_THEME_IDS = ["alstead", "orchid", "grove", "ocean", "ember", "iris"] as const;
 
 /**
  * The theme every client wears until its user picks one: web and desktop read a missing or unknown
@@ -14,8 +7,8 @@ export const BUILT_IN_THEME_IDS = [
  */
 export const DEFAULT_THEME_ID = "alstead" satisfies BuiltInThemeId;
 
-/** The standard Haven palette, kept separate from the optional built-in theme library. */
-export const MOBILE_DEFAULT_THEME_ID = "t3-code";
+/** The standard Workshop palette, kept separate from the optional built-in theme library. */
+export const MOBILE_DEFAULT_THEME_ID = "workshop-classic";
 
 /**
  * Every palette the mobile app can render. Declared here so host-side tooling
@@ -35,11 +28,6 @@ export const RESERVED_THEME_IDS: ReadonlySet<string> = new Set([
   "light",
   "dark",
   ...BUILT_IN_THEME_IDS,
-  "t3-chat-dark",
-  "t3-grove",
-  "t3-ocean",
-  "t3-ember",
-  "t3-iris",
 ]);
 
 /**
@@ -309,7 +297,7 @@ export const T3_CODE_DARK_THEME_COLORS: ThemeColors = {
 };
 
 export const T3_CHAT_THEME: ThemeDefinition = {
-  id: "t3-chat",
+  id: "orchid",
   label: "Orchid",
   appearance: "light",
   colors: {

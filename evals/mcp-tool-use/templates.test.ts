@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeZlib from "node:zlib";
 
 import { assert, it } from "@effect/vitest";
-import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@alstead/provider-core/server/orchestrationInstructions";
 import * as Effect from "effect/Effect";
 import { FetchHttpClient } from "effect/http";
 
@@ -142,7 +142,7 @@ it.effect("counts a call to a Workshop tool Pi has not loaded as an unknown tool
       answerToolCall(sample, config, {
         type: "tool_use",
         id,
-        name: "mcp__t3-code__t3_thread_send",
+        name: "mcp__t3-code__alstead_thread_send",
         input: { threadId: "thread-1", message: "Start the review." },
       });
     const rejected = yield* send("a");

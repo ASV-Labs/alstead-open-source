@@ -8,12 +8,13 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -21,7 +22,7 @@ import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as EffectAcpErrors from "effect-acp/errors";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -32,6 +33,7 @@ import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 const threadId = ThreadId.make("thread:effect-worker-restart");
@@ -299,7 +301,7 @@ it.effect("requeues a claim when a pre-execution worker check fails", () =>
     const retry = (yield* Ref.get(retries))[0];
     assert.isDefined(retry);
     assert.equal(retry.effectId, effectId);
-    assert.equal(retry.workerId, workerId);
+    assert.isTrue(retry.workerId.startsWith(`${workerId}:`));
     assert.equal(retry.delayMs, 0);
     assert.include(retry.error, "simulated cancellation-state read failure");
   }),
@@ -1032,4 +1034,319 @@ it.effect("still retries genuine transient provider-turn.start failures up to ma
     assert.equal(yield* Ref.get(retries), 1);
     assert.equal(yield* Ref.get(succeeded), 1);
   }),
+);
+
+it("computes full-jitter exponential backoff capped at 30s across realistic retry windows", () => {
+  assert.equal(EffectWorker.computeEffectRetryDelayMs({ attemptCount: 1, random: () => 1 }), 500);
+  assert.equal(EffectWorker.computeEffectRetryDelayMs({ attemptCount: 2, random: () => 1 }), 1_000);
+  assert.equal(EffectWorker.computeEffectRetryDelayMs({ attemptCount: 3, random: () => 1 }), 2_000);
+  assert.equal(EffectWorker.computeEffectRetryDelayMs({ attemptCount: 4, random: () => 1 }), 4_000);
+  assert.equal(
+    EffectWorker.computeEffectRetryDelayMs({ attemptCount: 10, random: () => 1 }),
+    30_000,
+  );
+  // Full jitter spreads between 0 and the attempt ceiling.
+  assert.equal(
+    EffectWorker.computeEffectRetryDelayMs({ attemptCount: 3, random: () => 0.5 }),
+    1_000,
+  );
+  assert.equal(EffectWorker.computeEffectRetryDelayMs({ attemptCount: 3, random: () => 0 }), 0);
+});
+
+it.effect("periodically renews the effect lease while a long-running effect executes", () =>
+  Effect.gen(function* () {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const effectId = "effect:worker-heartbeat";
+    const workerId = "worker-heartbeat";
+    const renewals = yield* Ref.make(0);
+    const release = yield* Deferred.make<void>();
+    const started = yield* Deferred.make<void>();
+    const succeeded = yield* Ref.make(0);
+
+    const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      claimNext: () =>
+        Effect.succeed(
+          Option.some({
+            id: effectId,
+            commandId: CommandId.make("command:worker-heartbeat"),
+            threadId,
+            request: { type: "terminal.cleanup" },
+            status: "running",
+            attemptCount: 1,
+            availableAt: now,
+            leaseOwner: workerId,
+            leaseExpiresAt: now,
+            createdAt: now,
+            updatedAt: now,
+            completedAt: null,
+            lastError: null,
+          } satisfies EffectOutbox.OrchestrationEffectV2),
+        ),
+      get: () => Effect.succeed(Option.none()),
+      awaitCancellation: () => Effect.never,
+      clearCancellation: () => Effect.void,
+      renewLease: () => Ref.update(renewals, (count) => count + 1).pipe(Effect.as(true)),
+      succeed: () => Ref.update(succeeded, (count) => count + 1).pipe(Effect.as(true)),
+    });
+
+    const layerExecutor = Layer.succeed(
+      EffectWorker.OrchestrationEffectExecutorV2,
+      EffectWorker.OrchestrationEffectExecutorV2.of({
+        execute: () =>
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      }),
+    );
+
+    const layerWorker = EffectWorker.layerWithOptions({
+      workerId,
+      leaseDurationMs: 3_000,
+      leaseHeartbeatIntervalMs: 1_000,
+      effectTimeoutMs: 60_000,
+    }).pipe(Layer.provide(Layer.merge(layerOutbox, layerExecutor)));
+
+    const fiber = yield* EffectWorker.OrchestrationEffectWorkerV2.pipe(
+      Effect.flatMap((worker) => worker.runOnce),
+      Effect.provide(layerWorker),
+      Effect.forkChild,
+    );
+
+    yield* Deferred.await(started);
+    assert.equal(yield* Ref.get(renewals), 0);
+
+    yield* TestClock.adjust("1 second");
+    assert.equal(yield* Ref.get(renewals), 1);
+
+    yield* TestClock.adjust("2 seconds");
+    assert.equal(yield* Ref.get(renewals), 3);
+
+    yield* Deferred.succeed(release, undefined);
+    const worked = yield* Fiber.join(fiber);
+    assert.isTrue(worked);
+    assert.equal(yield* Ref.get(succeeded), 1);
+
+    // Heartbeat stops cleanly after completion.
+    yield* TestClock.adjust("5 seconds");
+    assert.equal(yield* Ref.get(renewals), 3);
+  }),
+);
+
+it.effect(
+  "enforces per-effect timeout on a hung executor and reschedules with jittered backoff",
+  () =>
+    Effect.gen(function* () {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const effectId = "effect:worker-timeout";
+      const workerId = "worker-timeout";
+      const started = yield* Deferred.make<void>();
+      const retries = yield* Ref.make<
+        ReadonlyArray<{ readonly error: string; readonly delayMs: number }>
+      >([]);
+
+      const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+        claimNext: () =>
+          Effect.succeed(
+            Option.some({
+              id: effectId,
+              commandId: CommandId.make("command:worker-timeout"),
+              threadId,
+              request: { type: "terminal.cleanup" },
+              status: "running",
+              attemptCount: 2,
+              availableAt: now,
+              leaseOwner: workerId,
+              leaseExpiresAt: now,
+              createdAt: now,
+              updatedAt: now,
+              completedAt: null,
+              lastError: null,
+            } satisfies EffectOutbox.OrchestrationEffectV2),
+          ),
+        get: () => Effect.succeed(Option.none()),
+        awaitCancellation: () => Effect.never,
+        clearCancellation: () => Effect.void,
+        renewLease: () => Effect.succeed(true),
+        retry: (input) =>
+          Ref.update(retries, (all) => [
+            ...all,
+            { error: input.error, delayMs: input.delayMs },
+          ]).pipe(Effect.as(true)),
+      });
+
+      const layerExecutor = Layer.succeed(
+        EffectWorker.OrchestrationEffectExecutorV2,
+        EffectWorker.OrchestrationEffectExecutorV2.of({
+          execute: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+        }),
+      );
+
+      const layerWorker = EffectWorker.layerWithOptions({
+        workerId,
+        leaseDurationMs: 30_000,
+        effectTimeoutMs: 5_000,
+        retryBaseDelayMs: 500,
+        retryMaxDelayMs: 30_000,
+        jitterRandom: () => 0.75,
+      }).pipe(Layer.provide(Layer.merge(layerOutbox, layerExecutor)));
+
+      const fiber = yield* EffectWorker.OrchestrationEffectWorkerV2.pipe(
+        Effect.flatMap((worker) => worker.runOnce),
+        Effect.provide(layerWorker),
+        Effect.forkChild,
+      );
+
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("5 seconds");
+      const worked = yield* Fiber.join(fiber);
+      assert.isTrue(worked);
+
+      const recorded = yield* Ref.get(retries);
+      assert.equal(recorded.length, 1);
+      assert.include(recorded[0]?.error ?? "", "timed out after 5000ms");
+      // attemptCount=2 => ceiling 1000ms * 0.75 = 750ms.
+      assert.equal(recorded[0]?.delayMs, 750);
+    }),
+);
+
+it.effect("aborts execution immediately when heartbeat lease renewal returns false", () =>
+  Effect.gen(function* () {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const effectId = "effect:worker-heartbeat-lost";
+    const workerId = "worker-heartbeat-lost";
+    const started = yield* Deferred.make<void>();
+    const interrupted = yield* Ref.make(false);
+
+    const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      claimNext: () =>
+        Effect.succeed(
+          Option.some({
+            id: effectId,
+            commandId: CommandId.make("command:worker-heartbeat-lost"),
+            threadId,
+            request: { type: "terminal.cleanup" },
+            status: "running",
+            attemptCount: 1,
+            availableAt: now,
+            leaseOwner: `${workerId}:1`,
+            leaseExpiresAt: now,
+            createdAt: now,
+            updatedAt: now,
+            completedAt: null,
+            lastError: null,
+          } satisfies EffectOutbox.OrchestrationEffectV2),
+        ),
+      get: () => Effect.succeed(Option.none()),
+      awaitCancellation: () => Effect.never,
+      clearCancellation: () => Effect.void,
+      renewLease: () => Effect.succeed(false),
+    });
+
+    const layerExecutor = Layer.succeed(
+      EffectWorker.OrchestrationEffectExecutorV2,
+      EffectWorker.OrchestrationEffectExecutorV2.of({
+        execute: () =>
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => Ref.set(interrupted, true)),
+          ),
+      }),
+    );
+
+    const layerWorker = EffectWorker.layerWithOptions({
+      workerId,
+      leaseDurationMs: 3_000,
+      leaseHeartbeatIntervalMs: 1_000,
+      effectTimeoutMs: 60_000,
+    }).pipe(Layer.provide(Layer.merge(layerOutbox, layerExecutor)));
+
+    const fiber = yield* EffectWorker.OrchestrationEffectWorkerV2.pipe(
+      Effect.flatMap((worker) => worker.runOnce),
+      Effect.provide(layerWorker),
+      Effect.forkChild,
+    );
+
+    yield* Deferred.await(started);
+    yield* TestClock.adjust("1 second");
+    const exit = yield* Fiber.await(fiber);
+    assert.isTrue(Exit.isFailure(exit));
+    assert.isTrue(yield* Ref.get(interrupted));
+  }),
+);
+
+it.effect(
+  "real SQLite multi-fiber fencing: stale worker cannot overwrite reclaimed worker or delete its cancellation signal",
+  () =>
+    Effect.gen(function* () {
+      const outboxLayer = EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory));
+      const effectId = "effect:real-sqlite-fencing";
+      const fiberAStarted = yield* Deferred.make<void>();
+      const fiberBStarted = yield* Deferred.make<void>();
+      const releaseFiberB = yield* Deferred.make<void>();
+      const fiberBCancelled = yield* Ref.make(false);
+
+      const layerExecutor = Layer.succeed(
+        EffectWorker.OrchestrationEffectExecutorV2,
+        EffectWorker.OrchestrationEffectExecutorV2.of({
+          execute: (effect) => {
+            if (effect.attemptCount === 1) {
+              return Deferred.succeed(fiberAStarted, undefined).pipe(Effect.andThen(Effect.never));
+            }
+            return Deferred.succeed(fiberBStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseFiberB)),
+              Effect.onInterrupt(() => Ref.set(fiberBCancelled, true)),
+            );
+          },
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        yield* outbox.enqueue([
+          {
+            id: effectId,
+            commandId: CommandId.make("command:real-sqlite-fencing"),
+            threadId,
+            request: { type: "terminal.cleanup" },
+          },
+        ]);
+
+        // Fiber A claims with fencing token `shared-worker:1` (heartbeat > lease so lease expires in test).
+        const fiberA = yield* worker.runOnce.pipe(Effect.forkChild);
+        yield* Deferred.await(fiberAStarted);
+        const claimedA = Option.getOrThrow(yield* outbox.get(effectId));
+        assert.equal(claimedA.leaseOwner, "shared-worker:1");
+
+        // Lease expires -> Fiber B (same worker service!) reclaims with unique token `shared-worker:2`.
+        yield* TestClock.adjust("2 seconds");
+        const fiberB = yield* worker.runOnce.pipe(Effect.forkChild);
+        yield* Deferred.await(fiberBStarted);
+        const claimedB = Option.getOrThrow(yield* outbox.get(effectId));
+        assert.equal(claimedB.leaseOwner, "shared-worker:2");
+        assert.equal(claimedB.attemptCount, 2);
+
+        // Fiber A exits via reclamation signal and runs `clearCancellation(effectId, "shared-worker:1")`.
+        assert.isTrue(yield* Fiber.join(fiberA));
+
+        // Because clearCancellation was owner-fenced, Fiber B's live cancellation signal is STILL intact!
+        yield* outbox.cancelUnsettled({
+          threadId,
+          effectTypes: ["terminal.cleanup"],
+          reason: "cancel worker B",
+        });
+        yield* outbox.signalCancellations([effectId]);
+        assert.isTrue(yield* Fiber.join(fiberB));
+        assert.isTrue(yield* Ref.get(fiberBCancelled));
+      }).pipe(
+        Effect.provide(
+          Layer.provideMerge(
+            EffectWorker.layerWithOptions({
+              workerId: "shared-worker",
+              leaseDurationMs: 2_000,
+              leaseHeartbeatIntervalMs: 10_000,
+            }),
+            Layer.merge(outboxLayer, layerExecutor),
+          ),
+        ),
+      );
+    }),
 );

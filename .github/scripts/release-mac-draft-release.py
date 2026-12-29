@@ -4,7 +4,7 @@
 usage: release-mac-draft-release.py <release-dir> [<runtime-dir>]
 
 A production release also attaches the server runtime archives, their SHA256SUMS and its
-SHA256SUMS.sig (which must verify with T3CODE_RELEASE_SIGNING_PUBLIC_KEY) from
+SHA256SUMS.sig (which must verify with ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY) from
 <runtime-dir>, which is required for production and refused for staging: staging apps bake no
 runtime source, and their runtime files must never sit where the production ones are published.
 
@@ -231,7 +231,7 @@ def main():
     stray_runtime = [
         name
         for name in os.listdir(release_dir)
-        if name.startswith("t3-") or name in ("SHA256SUMS", "SHA256SUMS.sig")
+        if name.startswith("alstead-") or name in ("SHA256SUMS", "SHA256SUMS.sig")
     ]
     if stray_runtime:
         return fail("refusing to draft with runtime files in the app folder: %s" % ", ".join(sorted(stray_runtime)))
@@ -255,9 +255,9 @@ def main():
         version = os.environ.get("RELEASE_VERSION", "").strip()
         if not version or runtime_dir is None:
             return fail("a production draft needs RELEASE_VERSION and the runtime folder")
-        signing_key = os.environ.get("T3CODE_RELEASE_SIGNING_PUBLIC_KEY", "").strip()
+        signing_key = os.environ.get("ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY", "").strip()
         if not signing_key:
-            return fail("a production draft needs T3CODE_RELEASE_SIGNING_PUBLIC_KEY to check SHA256SUMS.sig")
+            return fail("a production draft needs ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY to check SHA256SUMS.sig")
         problems = release_mac_runtime.verify_sums(runtime_dir, version, signing_key)
         if problems:
             return fail("refusing to draft: " + "; ".join(problems))

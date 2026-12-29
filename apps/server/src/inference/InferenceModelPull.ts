@@ -16,7 +16,7 @@ import {
   InferenceModelPullError,
   type InferenceModelPullInput,
   type InferenceModelPullProgress,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -34,7 +34,7 @@ export class InferenceModelPull extends Context.Service<
       input: InferenceModelPullInput,
     ) => Stream.Stream<InferenceModelPullProgress, InferenceModelPullError>;
   }
->()("t3/inference/InferenceModelPull") {}
+>()("@alstead/server/inference/InferenceModelPull") {}
 
 const TAGS_TIMEOUT = Duration.seconds(3);
 /** Ollama reports progress several times a second while downloading; silence this long means it stalled. */

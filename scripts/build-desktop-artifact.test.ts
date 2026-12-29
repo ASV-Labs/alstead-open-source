@@ -30,7 +30,10 @@ import {
   LINUX_CAPTURE_EXTRA_RESOURCES,
   LINUX_BROWSER_SECRET_EXTRA_RESOURCES,
   LINUX_FILE_EXCLUSIONS,
+  MAC_APPLE_EVENTS_ENTITLEMENT,
   MAC_FILE_EXCLUSIONS,
+  MAC_HALO_HANDS_EXTRA_RESOURCES,
+  MAC_HALO_VOICE_EXTRA_RESOURCES,
   InvalidMockUpdateServerPortError,
   UnsupportedDesktopBuildArchitectureError,
   isMacPasskeySigningConfigurationError,
@@ -98,8 +101,8 @@ import {
   wslRuntimeArchiveStem,
 } from "./build-desktop-artifact.ts";
 import { BRAND_ASSET_PATHS } from "./lib/brand-assets.ts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { symlinksSupported } from "@alstead/shared/testing/symlinks";
 
 // Keeps pnpm from auto-installing TypeScript, a types-only peer, into the app.
 const stagePackageExtensions = {
@@ -121,7 +124,7 @@ const makeLinuxCliArchiveFixture = Effect.fn("test.makeLinuxCliArchiveFixture")(
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const contentRoot = path.join(input.root, "content");
   const members = [
-    `${input.stem}/t3`,
+    `${input.stem}/alstead`,
     `${input.stem}/client/index.html`,
     `${input.stem}/node_modules/node-pty/package.json`,
     `${input.stem}/node_modules/node-pty/build/Release/pty.node`,
@@ -219,7 +222,7 @@ const makeWindowsPayloadFixture = Effect.fn("test.makeWindowsPayloadFixture")(fu
     );
   }
   yield* fs.writeFileString(
-    path.join(resourcesDir, "resource-monitor/t3-resource-monitor.exe"),
+    path.join(resourcesDir, "resource-monitor/alstead-resource-monitor.exe"),
     "monitor",
   );
   const appExecutableName = "t3code.exe";
@@ -231,11 +234,11 @@ const makeWindowsPayloadFixture = Effect.fn("test.makeWindowsPayloadFixture")(fu
     const sourceArchivePath =
       input.wslRuntime === "loose-server-tree"
         ? // The old hand-rolled runtime: apps/server/dist + node_modules at the
-          // archive root, no single stem directory, no `t3` executable.
+          // archive root, no single stem directory, no `alstead` executable.
           yield* makeLinuxCliArchiveFixture({
             root: path.join(tempDir, "wsl-runtime"),
             stem: "apps",
-            omitMembers: ["apps/t3", "apps/client/index.html"],
+            omitMembers: ["apps/alstead", "apps/client/index.html"],
             extraMembers: ["apps/server/dist/bin.mjs", "node_modules/node-pty/package.json"],
           })
         : yield* makeLinuxCliArchiveFixture({
@@ -309,7 +312,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           ConfigProvider.layer(
             ConfigProvider.fromEnv({
               env: {
-                T3CODE_DESKTOP_UPDATE_REPOSITORY: "acme/haven",
+                ALSTEAD_DESKTOP_UPDATE_REPOSITORY: "acme/haven",
               },
             }),
           ),
@@ -320,7 +323,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           ConfigProvider.layer(
             ConfigProvider.fromEnv({
               env: {
-                T3CODE_DESKTOP_UPDATE_REPOSITORY: "acme/haven",
+                ALSTEAD_DESKTOP_UPDATE_REPOSITORY: "acme/haven",
               },
             }),
           ),
@@ -350,19 +353,19 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       const latest = yield* resolveDesktopPublishConfig("latest").pipe(
         Effect.provide(
           withUrl({
-            T3CODE_DESKTOP_UPDATE_URL: "https://example.com/workshop-updates",
-            T3CODE_DESKTOP_UPDATE_REPOSITORY: "acme/haven",
+            ALSTEAD_DESKTOP_UPDATE_URL: "https://example.com/workshop-updates",
+            ALSTEAD_DESKTOP_UPDATE_REPOSITORY: "acme/haven",
           }),
         ),
       );
       const nightly = yield* resolveDesktopPublishConfig("nightly").pipe(
-        Effect.provide(withUrl({ T3CODE_DESKTOP_UPDATE_URL: "https://example.com/u/" })),
+        Effect.provide(withUrl({ ALSTEAD_DESKTOP_UPDATE_URL: "https://example.com/u/" })),
       );
       const plainHttp = yield* resolveDesktopPublishConfig("latest").pipe(
-        Effect.provide(withUrl({ T3CODE_DESKTOP_UPDATE_URL: "http://example.com/u/" })),
+        Effect.provide(withUrl({ ALSTEAD_DESKTOP_UPDATE_URL: "http://example.com/u/" })),
       );
       const withQuery = yield* resolveDesktopPublishConfig("latest").pipe(
-        Effect.provide(withUrl({ T3CODE_DESKTOP_UPDATE_URL: "https://example.com/u/?token=1" })),
+        Effect.provide(withUrl({ ALSTEAD_DESKTOP_UPDATE_URL: "https://example.com/u/?token=1" })),
       );
 
       assert.deepStrictEqual(latest, {
@@ -423,7 +426,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
-          ConfigProvider.fromEnv({ env: { T3CODE_DESKTOP_UPDATE_REPOSITORY: "acme/haven" } }),
+          ConfigProvider.fromEnv({ env: { ALSTEAD_DESKTOP_UPDATE_REPOSITORY: "acme/haven" } }),
         ),
       ),
     ),
@@ -446,8 +449,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           "@crowecawcaw/xa11y": "0.13.0",
           "@effect/platform-node": "catalog:",
           "@napi-rs/keyring": "^1.3.0",
-          "@t3tools/contracts": "workspace:*",
-          "@t3tools/shared": "workspace:*",
+          "@alstead/contracts": "workspace:*",
+          "@alstead/shared": "workspace:*",
           "dbus-next": "0.10.2",
           effect: "catalog:",
           electron: "41.5.0",
@@ -633,6 +636,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     for (const resource of [
       ...WSL_RUNTIME_EXTRA_RESOURCES,
       ...LINUX_BROWSER_SECRET_EXTRA_RESOURCES,
+      ...MAC_HALO_HANDS_EXTRA_RESOURCES,
+      ...MAC_HALO_VOICE_EXTRA_RESOURCES,
     ]) {
       assert.include(
         DESKTOP_FILE_EXCLUSIONS,
@@ -652,6 +657,14 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       "!apps/desktop/resources/browser-secret/**/*",
       "!apps/desktop/prod-resources/browser-secret",
       "!apps/desktop/prod-resources/browser-secret/**/*",
+      "!apps/desktop/resources/halo-hands",
+      "!apps/desktop/resources/halo-hands/**/*",
+      "!apps/desktop/prod-resources/halo-hands",
+      "!apps/desktop/prod-resources/halo-hands/**/*",
+      "!apps/desktop/resources/halo-voice",
+      "!apps/desktop/resources/halo-voice/**/*",
+      "!apps/desktop/prod-resources/halo-voice",
+      "!apps/desktop/prod-resources/halo-voice/**/*",
       "!apps/desktop/prod-resources/windows-server",
       "!apps/desktop/prod-resources/windows-server/**/*",
       "!apps/desktop/prod-resources/wsl-runtime.tar.gz",
@@ -719,13 +732,18 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.notProperty(linux, "asar");
       assert.deepStrictEqual(mac.asarUnpack, [
         "**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}",
+        "**/node_modules/onnxruntime-node/bin/**/*.{node,dylib,so,so.*}",
       ]);
       assert.deepStrictEqual(linux.asarUnpack, mac.asarUnpack);
       assert.deepStrictEqual(win.asar, { smartUnpack: false });
       assert.deepStrictEqual(win.asarUnpack, [WINDOWS_NATIVE_ASAR_UNPACK_GLOB]);
       assert.deepStrictEqual(winWithoutWslRuntime.asar, win.asar);
       assert.deepStrictEqual(winWithoutWslRuntime.asarUnpack, win.asarUnpack);
-      assert.deepStrictEqual(mac.extraResources, DESKTOP_EXTRA_RESOURCES);
+      assert.deepStrictEqual(mac.extraResources, [
+        ...DESKTOP_EXTRA_RESOURCES,
+        ...MAC_HALO_HANDS_EXTRA_RESOURCES,
+        ...MAC_HALO_VOICE_EXTRA_RESOURCES,
+      ]);
       assert.deepStrictEqual(linux.extraResources, [
         ...DESKTOP_EXTRA_RESOURCES,
         ...LINUX_CAPTURE_EXTRA_RESOURCES,
@@ -806,14 +824,19 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
   );
 
-  it("excludes foreign node-pty prebuilds from macOS and Linux packages", () => {
+  it("excludes foreign node-pty and onnxruntime-node prebuilds from macOS and Linux packages", () => {
     assert.deepStrictEqual(MAC_FILE_EXCLUSIONS, [
       "!**/node_modules/node-pty/prebuilds/win32-*/**/*",
       "!**/node_modules/node-pty/third_party/conpty/**/*",
+      "!**/node_modules/onnxruntime-node/bin/napi-v3/win32/**/*",
+      "!**/node_modules/onnxruntime-node/bin/napi-v3/linux/**/*",
     ]);
     assert.deepStrictEqual(LINUX_FILE_EXCLUSIONS, [
-      ...MAC_FILE_EXCLUSIONS,
+      "!**/node_modules/node-pty/prebuilds/win32-*/**/*",
+      "!**/node_modules/node-pty/third_party/conpty/**/*",
       "!**/node_modules/node-pty/prebuilds/darwin-*/**/*",
+      "!**/node_modules/onnxruntime-node/bin/napi-v3/win32/**/*",
+      "!**/node_modules/onnxruntime-node/bin/napi-v3/darwin/**/*",
     ]);
   });
 
@@ -1029,11 +1052,11 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const repoRoot = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-resource-monitor-cache-test-",
+          prefix: "alstead-resource-monitor-cache-test-",
         });
         const binaryPath = path.join(
           repoRoot,
-          "native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor",
+          "native/resource-monitor/target/x86_64-unknown-linux-gnu/release/alstead-resource-monitor",
         );
         const stageResourcesDir = path.join(repoRoot, "stage");
         yield* fs.makeDirectory(path.dirname(binaryPath), { recursive: true });
@@ -1049,7 +1072,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           Effect.provide(
             ConfigProvider.layer(
               ConfigProvider.fromEnv({
-                env: { T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true" },
+                env: { ALSTEAD_DESKTOP_REUSE_RESOURCE_MONITOR: "true" },
               }),
             ),
           ),
@@ -1057,7 +1080,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
         assert.equal(
           yield* fs.readFileString(
-            path.join(stageResourcesDir, "resource-monitor/t3-resource-monitor"),
+            path.join(stageResourcesDir, "resource-monitor/alstead-resource-monitor"),
           ),
           "cached monitor",
         );
@@ -1211,7 +1234,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
                 ConfigProvider.fromEnv({
                   env: {
                     npm_config_python: pythonPath,
-                    T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true",
+                    ALSTEAD_DESKTOP_REUSE_RESOURCE_MONITOR: "true",
                   },
                 }),
               ),
@@ -1257,7 +1280,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
               spawner,
               ConfigProvider.layer(
                 ConfigProvider.fromEnv({
-                  env: { T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true" },
+                  env: { ALSTEAD_DESKTOP_REUSE_RESOURCE_MONITOR: "true" },
                 }),
               ),
             ),
@@ -1817,7 +1840,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         yield* fs.writeFileString(nativePath, "native-binary");
         const resourceMonitorPath = path.join(
           fixture.packagedAppDir,
-          "resources/resource-monitor/t3-resource-monitor.exe",
+          "resources/resource-monitor/alstead-resource-monitor.exe",
         );
         yield* fs.remove(resourceMonitorPath);
         yield* fs.makeDirectory(resourceMonitorPath);
@@ -1831,7 +1854,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         assert.instanceOf(resourceMonitorError, WindowsPackagedPayloadValidationError);
         assert.equal(resourceMonitorError.reason, "resource-monitor-missing");
         assert.deepStrictEqual(resourceMonitorError.missingFiles, [
-          "resource-monitor/t3-resource-monitor.exe",
+          "resource-monitor/alstead-resource-monitor.exe",
         ]);
       }),
     ),
@@ -1989,8 +2012,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
   it("resolves macOS passkey signing configuration and renders required entitlements", () => {
     const configuration = resolveMacPasskeySigningConfiguration({
-      T3CODE_APPLE_TEAM_ID: "abc1234567",
-      T3CODE_MACOS_PROVISIONING_PROFILE: "/tmp/t3code.provisionprofile",
+      ALSTEAD_APPLE_TEAM_ID: "abc1234567",
+      ALSTEAD_MACOS_PROVISIONING_PROFILE: "/tmp/t3code.provisionprofile",
     });
     const entitlements = renderMacPasskeyEntitlements(configuration, {
       touchIdKeychainAccessGroup: undefined,
@@ -2090,18 +2113,18 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       return assert.fail("Expected passkey signing configuration to fail.");
     };
 
-    const missingProfileError = captureError({ T3CODE_APPLE_TEAM_ID: "ABC1234567" });
+    const missingProfileError = captureError({ ALSTEAD_APPLE_TEAM_ID: "ABC1234567" });
     assert.instanceOf(missingProfileError, MissingMacPasskeyProvisioningProfileError);
     assert.equal(
       missingProfileError.message,
-      "T3CODE_MACOS_PROVISIONING_PROFILE must point to a provisioning profile.",
+      "ALSTEAD_MACOS_PROVISIONING_PROFILE must point to a provisioning profile.",
     );
   });
 
   it("signs with plain Developer ID when no provisioning profile is set", () => {
     // No Team ID needed: passkeys are simply off.
     assert.deepStrictEqual(resolveMacSigningMode({}), { kind: "developer-id" });
-    assert.deepStrictEqual(resolveMacSigningMode({ T3CODE_MACOS_PROVISIONING_PROFILE: "  " }), {
+    assert.deepStrictEqual(resolveMacSigningMode({ ALSTEAD_MACOS_PROVISIONING_PROFILE: "  " }), {
       kind: "developer-id",
     });
     const entitlements = renderMacDeveloperIdEntitlements();
@@ -2118,13 +2141,14 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
   it("keeps passkey signing, and its checks, when a provisioning profile is set", () => {
     const mode = resolveMacSigningMode({
-      T3CODE_APPLE_TEAM_ID: "ABC1234567",
-      T3CODE_MACOS_PROVISIONING_PROFILE: "/tmp/t3code.provisionprofile",
+      ALSTEAD_APPLE_TEAM_ID: "ABC1234567",
+      ALSTEAD_MACOS_PROVISIONING_PROFILE: "/tmp/t3code.provisionprofile",
     });
     assert.equal(mode.kind, "passkeys");
     assert.throws(
-      () => resolveMacSigningMode({ T3CODE_MACOS_PROVISIONING_PROFILE: "/tmp/p.provisionprofile" }),
-      /T3CODE_APPLE_TEAM_ID/u,
+      () =>
+        resolveMacSigningMode({ ALSTEAD_MACOS_PROVISIONING_PROFILE: "/tmp/p.provisionprofile" }),
+      /ALSTEAD_APPLE_TEAM_ID/u,
     );
   });
 
@@ -2213,20 +2237,23 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
   it("lets the app and its helper processes use the microphone for dictation", () => {
     const microphone = `<key>${MAC_MICROPHONE_ENTITLEMENT}</key>`;
-    assert.include(renderMacDeveloperIdEntitlements(), microphone);
-    assert.include(
-      renderMacPasskeyEntitlements(
-        {
-          appId: "com.example.app",
-          teamId: "TEAM123456",
-          provisioningProfilePath: "/tmp/p",
-        },
-        { touchIdKeychainAccessGroup: undefined, browserPasskeys: false },
-      ),
-      microphone,
+    const appleEvents = `<key>${MAC_APPLE_EVENTS_ENTITLEMENT}</key>`;
+    const devId = renderMacDeveloperIdEntitlements();
+    assert.include(devId, microphone);
+    assert.include(devId, appleEvents);
+    const passkey = renderMacPasskeyEntitlements(
+      {
+        appId: "com.example.app",
+        teamId: "TEAM123456",
+        provisioningProfilePath: "/tmp/p",
+      },
+      { touchIdKeychainAccessGroup: undefined, browserPasskeys: false },
     );
+    assert.include(passkey, microphone);
+    assert.include(passkey, appleEvents);
     const helpers = renderMacHelperEntitlements();
     assert.include(helpers, microphone);
+    assert.include(helpers, appleEvents);
     // Helpers keep electron-builder's default hardened-runtime exceptions and nothing app-specific.
     assert.include(helpers, "<key>com.apple.security.cs.allow-jit</key>");
     assert.include(helpers, "<key>com.apple.security.cs.disable-library-validation</key>");
@@ -2332,8 +2359,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     assert.deepStrictEqual(resolveResourceMonitorRustTargets("win", "arm64"), [
       "aarch64-pc-windows-msvc",
     ]);
-    assert.equal(resourceMonitorExecutableName("mac"), "t3-resource-monitor");
-    assert.equal(resourceMonitorExecutableName("win"), "t3-resource-monitor.exe");
+    assert.equal(resourceMonitorExecutableName("mac"), "alstead-resource-monitor");
+    assert.equal(resourceMonitorExecutableName("win"), "alstead-resource-monitor.exe");
   });
 
   it("ships the Linux CLI release archive as the WSL runtime", () => {
@@ -2349,18 +2376,20 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
     // Both the staging and the packaging config hang off this one decision:
     // Windows only, and only when CI handed the build a Linux CLI archive.
-    const runtimeArchivePath = "/tmp/t3-1.2.3-linux-x64.tar.gz";
+    const runtimeArchivePath = "/tmp/alstead-1.2.3-linux-x64.tar.gz";
     assert.isTrue(bundlesWslRuntime({ platform: "win", runtimeArchivePath }));
     assert.isFalse(bundlesWslRuntime({ platform: "win", runtimeArchivePath: undefined }));
     assert.isFalse(bundlesWslRuntime({ platform: "linux", runtimeArchivePath }));
     assert.isFalse(bundlesWslRuntime({ platform: "mac", runtimeArchivePath }));
-    assert.equal(wslRuntimeArchiveStem("1.2.3", "x64"), "t3-1.2.3-linux-x64");
+    assert.equal(wslRuntimeArchiveStem("1.2.3", "x64"), "alstead-1.2.3-linux-x64");
   });
 
   it("parses Windows bsdtar member listings with CRLF line endings", () => {
     assert.deepStrictEqual(
-      parseWslRuntimeArchiveMembers("./t3-1.2.3-linux-x64/t3\r\nt3-1.2.3-linux-x64/client/\r\n"),
-      ["t3-1.2.3-linux-x64/t3", "t3-1.2.3-linux-x64/client"],
+      parseWslRuntimeArchiveMembers(
+        "./alstead-1.2.3-linux-x64/alstead\r\nalstead-1.2.3-linux-x64/client/\r\n",
+      ),
+      ["alstead-1.2.3-linux-x64/alstead", "alstead-1.2.3-linux-x64/client"],
     );
   });
 
@@ -2369,10 +2398,10 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-wsl-runtime-stage-" });
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "alstead-wsl-runtime-stage-" });
         const sourceArchivePath = yield* makeLinuxCliArchiveFixture({
           root,
-          stem: "t3-1.2.3-linux-x64",
+          stem: "alstead-1.2.3-linux-x64",
         });
         const stageAppDir = path.join(root, "app");
         const archivePath = path.join(stageAppDir, WSL_RUNTIME_ARCHIVE_EXTRA_RESOURCE.from);
@@ -2398,9 +2427,9 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-wsl-runtime-missing-" });
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "alstead-wsl-runtime-missing-" });
         const error = yield* stageWslRuntimeArchive({
-          sourceArchivePath: path.join(root, "t3-1.2.3-linux-x64.tar.gz"),
+          sourceArchivePath: path.join(root, "alstead-1.2.3-linux-x64.tar.gz"),
           archivePath: path.join(root, WSL_RUNTIME_ARCHIVE_NAME),
           hashPath: path.join(root, WSL_RUNTIME_ARCHIVE_HASH_NAME),
         }).pipe(Effect.flip);
@@ -2566,11 +2595,11 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           ConfigProvider.layer(
             ConfigProvider.fromEnv({
               env: {
-                T3CODE_DESKTOP_SKIP_BUILD: "true",
-                T3CODE_DESKTOP_KEEP_STAGE: "true",
-                T3CODE_DESKTOP_SIGNED: "true",
-                T3CODE_DESKTOP_VERBOSE: "true",
-                T3CODE_DESKTOP_MOCK_UPDATES: "true",
+                ALSTEAD_DESKTOP_SKIP_BUILD: "true",
+                ALSTEAD_DESKTOP_KEEP_STAGE: "true",
+                ALSTEAD_DESKTOP_SIGNED: "true",
+                ALSTEAD_DESKTOP_VERBOSE: "true",
+                ALSTEAD_DESKTOP_MOCK_UPDATES: "true",
               },
             }),
           ),

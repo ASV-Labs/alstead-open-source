@@ -1,5 +1,5 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
-import type { VcsStatusRemoteResult, VcsStatusResult } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@alstead/contracts";
+import type { VcsStatusRemoteResult, VcsStatusResult } from "@alstead/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

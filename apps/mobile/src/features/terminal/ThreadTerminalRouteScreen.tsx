@@ -5,11 +5,14 @@ import {
   EnvironmentId,
   ThreadId,
   sessionGrantsScope,
-} from "@t3tools/contracts";
-import { type KnownTerminalSession } from "@t3tools/client-runtime/state/terminal";
+} from "@alstead/contracts";
+import { type KnownTerminalSession } from "@alstead/client-runtime/state/terminal";
 import { SymbolView } from "../../components/AppSymbol";
 import { ScreenHeader } from "../../components/ScreenHeader";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
+import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
+import { deriveTabletopSplit, type NativeLayoutMetrics } from "../../lib/reserved-regions";
+import { useTabletopSplit } from "../layout/TabletopSplitLayout";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Platform, Pressable, View } from "react-native";
@@ -1130,6 +1133,16 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
       void retryEnvironment(routeEnvironmentId);
     }
   }, [retryEnvironment, routeEnvironmentId]);
+  const [localTerminalMetrics, setLocalTerminalMetrics] = useState<NativeLayoutMetrics | null>(
+    null,
+  );
+  const fallbackTabletopSplit = useTabletopSplit(nativeColumnMetrics);
+  const tabletopSplit = deriveTabletopSplit(localTerminalMetrics) ?? fallbackTabletopSplit;
+  const tabletopTerminalDeckActive =
+    tabletopSplit !== null && !keyboardState.isVisible && canOperateTerminal;
+  const tabletopTerminalUpperHeight = tabletopSplit
+    ? Math.max(120, tabletopSplit.upperHeight)
+    : null;
 
   if (!selectedThread) {
     if (!connectionsReady) {
@@ -1259,12 +1272,20 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
           ) : !canOperateTerminal && terminal.error !== null ? (
             <EmptyState title="Terminal unavailable" detail={terminal.error} />
           ) : (
-            <>
+            <View className="flex-1">
+              <NativeLayoutObserver onChange={setLocalTerminalMetrics} />
               <View
-                style={{
-                  flex: 1,
-                  paddingBottom: terminalBottomInset,
-                }}
+                style={
+                  tabletopTerminalDeckActive && tabletopTerminalUpperHeight !== null
+                    ? {
+                        height: tabletopTerminalUpperHeight,
+                        overflow: "hidden",
+                      }
+                    : {
+                        flex: 1,
+                        paddingBottom: terminalBottomInset,
+                      }
+                }
               >
                 <View
                   pointerEvents="none"
@@ -1275,7 +1296,7 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
                   }}
                 />
                 <TerminalSurface
-                  autoFocus={canOperateTerminal && terminalAutoFocus}
+                  autoFocus={canOperateTerminal && terminalAutoFocus && !tabletopTerminalDeckActive}
                   readOnly={!canOperateTerminal}
                   buffer={terminal.version === 0 ? null : terminalSurfaceBuffer}
                   fontSize={fontSize}
@@ -1294,7 +1315,133 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
                 />
               </View>
 
-              {Platform.OS === "android" && !keyboardState.isVisible ? (
+              {tabletopTerminalDeckActive && tabletopSplit ? (
+                <>
+                  <View
+                    testID="terminal-tabletop-hinge"
+                    className="w-full bg-border"
+                    style={{ height: Math.max(tabletopSplit.hingeHeight, 2) }}
+                  />
+                  <View
+                    testID="terminal-tabletop-deck"
+                    className="flex-1 justify-between bg-card px-4 py-3"
+                    style={{ paddingBottom: Math.max(insets.bottom, 12) }}
+                  >
+                    <View className="gap-2.5">
+                      <View className="flex-row items-center justify-between">
+                        <Text className="text-3xs font-t3-bold uppercase tracking-widest text-foreground-muted">
+                          Flex Terminal Deck
+                        </Text>
+                        <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
+                          {headerSubtitle}
+                        </Text>
+                      </View>
+                      <View className="flex-row flex-wrap gap-2">
+                        {(
+                          [
+                            { key: "esc", label: "Esc", kind: "send", data: "\u001b" },
+                            { key: "tab", label: "Tab", kind: "send", data: "\t" },
+                            { key: "ctrl", label: "Ctrl", kind: "modifier", modifier: "ctrl" },
+                            { key: "meta", label: "Cmd", kind: "modifier", modifier: "meta" },
+                            { key: "ctrl-c", label: "^C", kind: "send", data: "\u0003" },
+                            { key: "ctrl-d", label: "^D", kind: "send", data: "\u0004" },
+                            { key: "ctrl-l", label: "^L", kind: "send", data: "\u000c" },
+                          ] as const
+                        ).map((action) => {
+                          const active =
+                            action.kind === "modifier" && pendingModifier === action.modifier;
+                          return (
+                            <Pressable
+                              key={action.key}
+                              accessibilityRole="button"
+                              accessibilityLabel={action.label}
+                              onPress={() => handleToolbarActionPress(action)}
+                              className={
+                                active
+                                  ? "min-h-[48px] min-w-[54px] flex-1 items-center justify-center rounded-xl border border-primary bg-primary px-3 active:opacity-80"
+                                  : "min-h-[48px] min-w-[54px] flex-1 items-center justify-center rounded-xl border border-border bg-subtle px-3 active:opacity-80"
+                              }
+                            >
+                              <Text
+                                className={
+                                  active
+                                    ? "font-mono text-xs font-t3-bold text-primary-foreground"
+                                    : "font-mono text-xs font-t3-bold text-foreground"
+                                }
+                              >
+                                {action.label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                      <View className="flex-row flex-wrap gap-2">
+                        {(
+                          [
+                            { key: "left", label: "←", kind: "send", data: "\u001b[D" },
+                            { key: "up", label: "↑", kind: "send", data: "\u001b[A" },
+                            { key: "down", label: "↓", kind: "send", data: "\u001b[B" },
+                            { key: "right", label: "→", kind: "send", data: "\u001b[C" },
+                            { key: "enter", label: "Return", kind: "send", data: "\r" },
+                            { key: "paste", label: "Paste", kind: "paste" },
+                            { key: "clear", label: "Clear", kind: "clear" },
+                          ] as const
+                        ).map((action) => (
+                          <Pressable
+                            key={action.key}
+                            accessibilityRole="button"
+                            accessibilityLabel={action.label}
+                            onPress={() => handleToolbarActionPress(action)}
+                            className="min-h-[48px] min-w-[64px] flex-1 items-center justify-center rounded-xl border border-border bg-subtle px-3 active:opacity-80"
+                          >
+                            <Text
+                              numberOfLines={1}
+                              className="font-mono text-xs font-t3-bold text-foreground"
+                            >
+                              {action.label}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </View>
+
+                    <View className="flex-row items-center justify-between gap-2 pt-2">
+                      {selectedThread && hasNativeTerminalSurface() ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => setCaptureRequest((value) => value + 1)}
+                          className="min-h-11 flex-row items-center gap-1.5 rounded-full border border-border bg-subtle px-4 active:opacity-80"
+                        >
+                          <SymbolView
+                            name="doc.text"
+                            size={14}
+                            tintColorClassName="accent-foreground"
+                          />
+                          <Text className="text-xs font-t3-bold text-foreground">
+                            Attach output
+                          </Text>
+                        </Pressable>
+                      ) : (
+                        <View />
+                      )}
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={handleShowKeyboard}
+                        className="min-h-11 flex-row items-center gap-1.5 rounded-full bg-primary px-4 active:opacity-80"
+                      >
+                        <SymbolView
+                          name="keyboard"
+                          size={14}
+                          tintColorClassName="accent-primary-foreground"
+                        />
+                        <Text className="text-xs font-t3-bold text-primary-foreground">
+                          Show keyboard
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                </>
+              ) : Platform.OS === "android" && !keyboardState.isVisible ? (
                 <View className="min-h-14 flex-row items-center gap-2 bg-card-alt px-2">
                   {selectedThread && hasNativeTerminalSurface() ? (
                     <MaterialButton
@@ -1319,6 +1466,11 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
                     setCaptureRequest((value) => value + 1);
                   }}
                   className="px-4 py-2"
+                  style={{
+                    paddingBottom:
+                      8 +
+                      (!keyboardState.isVisible ? (nativeColumnMetrics?.safeArea.bottom ?? 0) : 0),
+                  }}
                 >
                   <Text style={{ color: terminalTheme.foreground }}>Attach visible output</Text>
                 </Pressable>
@@ -1373,13 +1525,18 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
                     </ComposerToolbarRow>
                   </View>
                 </KeyboardStickyView>
-              ) : canOperateTerminal && !keyboardState.isVisible && Platform.OS !== "android" ? (
+              ) : canOperateTerminal &&
+                !keyboardState.isVisible &&
+                !tabletopTerminalDeckActive &&
+                Platform.OS !== "android" ? (
                 <Pressable
                   accessibilityLabel="Show keyboard"
                   accessibilityRole="button"
                   onPress={handleShowKeyboard}
                   style={({ pressed }) => ({
-                    bottom: 16,
+                    bottom:
+                      16 +
+                      (!keyboardState.isVisible ? (nativeColumnMetrics?.safeArea.bottom ?? 0) : 0),
                     borderRadius: 28,
                     opacity: pressed ? 0.72 : 1,
                     position: "absolute",
@@ -1409,7 +1566,7 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
                   </GlassSurface>
                 </Pressable>
               ) : null}
-            </>
+            </View>
           )}
         </View>
       </MaterialScreenContent>

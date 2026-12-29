@@ -4,7 +4,7 @@ import {
   type LocalComputeTelemetrySnapshot,
   type TaskLane,
   type TaskRoutingPolicyPatch,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   BrainIcon,
   CheckIcon,

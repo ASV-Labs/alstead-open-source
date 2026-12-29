@@ -19,6 +19,7 @@ import type {
   DesktopAppActivationRequest,
   DesktopAppActivationResponse,
 } from "./desktopAppActivation.ts";
+import type { HaloOverlayEvent } from "./halo.ts";
 
 export interface ContextMenuItem<T extends string = string> {
   id: T;
@@ -715,7 +716,7 @@ export interface DesktopPreviewRecordingInputEvent {
  * can attach.
  */
 export interface DesktopPreviewWebviewConfig {
-  /** `persist:t3code-preview` (or whatever the desktop chose). */
+  /** `persist:alstead-preview` (or whatever the desktop chose). */
   partition: string;
   /**
    * Canonical `<webview webpreferences="...">` string. Encodes the security
@@ -1328,6 +1329,67 @@ export interface DesktopBridge {
    * Electron desktop build; web builds have `preview === undefined`.
    */
   preview?: DesktopPreviewBridge;
+  /**
+   * Desktop-only HALO (High Altitude Low Opening) overlay, permissions, and emergency kill switch bridge.
+   */
+  halo?: DesktopHaloBridge;
+}
+
+export interface DesktopHaloApprovalDecisionEvent {
+  readonly id: string;
+  readonly decision: "allow" | "deny";
+  readonly grantForConversation?: boolean;
+}
+
+export interface DesktopHaloHudActionEvent {
+  readonly action: "toggle-mute" | "open-settings" | "disarm";
+}
+
+export const DesktopHaloVoiceStatusSchema = Schema.Struct({
+  available: Schema.Boolean,
+  bundled: Schema.Boolean,
+  modelId: Schema.String,
+  voices: Schema.Array(Schema.String),
+  reason: Schema.NullOr(Schema.String),
+});
+export type DesktopHaloVoiceStatus = typeof DesktopHaloVoiceStatusSchema.Type;
+
+export const DesktopHaloVoiceSynthesizeInputSchema = Schema.Struct({
+  text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
+  voiceId: Schema.optional(Schema.String),
+  speed: Schema.optional(Schema.Finite),
+  cancelPrior: Schema.optional(Schema.Boolean),
+});
+export type DesktopHaloVoiceSynthesizeInput = typeof DesktopHaloVoiceSynthesizeInputSchema.Type;
+
+export const DesktopHaloVoiceSynthesizeResultSchema = Schema.Struct({
+  pcm16Base64: Schema.String,
+  sampleRate: Schema.Finite,
+  voiceId: Schema.String,
+  durationMs: Schema.Finite,
+  synthesisMs: Schema.Finite,
+  cancelled: Schema.optional(Schema.Boolean),
+});
+export type DesktopHaloVoiceSynthesizeResult = typeof DesktopHaloVoiceSynthesizeResultSchema.Type;
+
+export interface DesktopHaloBridge {
+  setOverlayEnabled: (enabled: boolean) => Promise<void>;
+  setKillShortcutEnabled: (enabled: boolean) => Promise<void>;
+  pushOverlayEvent: (event: HaloOverlayEvent) => Promise<void>;
+  clearOverlay: () => Promise<void>;
+  openPermissionSettings: (
+    permission: "screen-recording" | "accessibility" | "input-monitoring" | "full-disk-access",
+  ) => Promise<void>;
+  getVoiceStatus: () => Promise<DesktopHaloVoiceStatus>;
+  warmupVoice: () => Promise<DesktopHaloVoiceStatus>;
+  synthesizeSpeech: (
+    input: DesktopHaloVoiceSynthesizeInput,
+  ) => Promise<DesktopHaloVoiceSynthesizeResult>;
+  onEmergencyKill: (listener: () => void) => () => void;
+  onOverlayApprovalDecision: (
+    listener: (event: DesktopHaloApprovalDecisionEvent) => void,
+  ) => () => void;
+  onHudAction: (listener: (event: DesktopHaloHudActionEvent) => void) => () => void;
 }
 
 /** Renderer callback invoked by Electron with a fresh user gesture before display-media capture. */

@@ -1,6 +1,6 @@
 import * as NodeURL from "node:url";
 
-import type { ChatAttachment, ProviderApprovalDecision, RuntimeMode } from "@t3tools/contracts";
+import type { ChatAttachment, ProviderApprovalDecision, RuntimeMode } from "@alstead/contracts";
 import {
   createOpencodeClient,
   type Agent,
@@ -31,15 +31,19 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
-import { isWindowsCommandNotFound } from "@t3tools/provider-core/server/snapshotProbe";
+import {
+  providerEnvAllowlistForDriver,
+  sanitizeProviderBaseEnvironment,
+} from "@alstead/provider-core/server/instanceEnvironment";
+import { terminateSpawnedProcessGroup } from "@alstead/provider-core/server/processGroup";
+import { isWindowsCommandNotFound } from "@alstead/provider-core/server/snapshotProbe";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
-import { collectStreamAsString } from "@t3tools/provider-core/server/snapshotProbe";
-import * as NetService from "@t3tools/shared/Net";
-import { AgentScope } from "@t3tools/shared/AgentScope";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { collectStreamAsString } from "@alstead/provider-core/server/snapshotProbe";
+import * as NetService from "@alstead/shared/Net";
+import { AgentScope } from "@alstead/shared/AgentScope";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { compareSemverVersions, parseSemver } from "@alstead/shared/semver";
+import { resolveSpawnCommand } from "@alstead/shared/shell";
 const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.fromJsonString(Schema.Unknown));
 const OPENCODE_EMPTY_CONFIG_CONTENT = "{}";
 
@@ -293,7 +297,7 @@ export class OpenCodeRuntime extends Context.Service<
       readonly environment?: NodeJS.ProcessEnv;
     }) => Effect.Effect<ReadonlyArray<OpenCodeSkill>, OpenCodeRuntimeError>;
   }
->()("@t3tools/provider-opencode/server/OpenCodeRuntime") {}
+>()("@alstead/provider-opencode/server/OpenCodeRuntime") {}
 
 function parseServerUrlFromOutput(output: string): string | null {
   for (const line of output.split("\n")) {
@@ -600,29 +604,45 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
   const serverLedger = yield* OpenCodeServerLedger.OpenCodeServerLedger;
   const agentScope = yield* AgentScope;
   const resolveCommand = (command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
-    resolveSpawnCommand(command, args, env ? { env } : {});
+    resolveSpawnCommand(command, args, env ? { env, extendEnv: false } : { extendEnv: false });
 
   const runOpenCodeCommand: OpenCodeRuntime["Service"]["runOpenCodeCommand"] = (input) =>
     Effect.gen(function* () {
-      const spawnCommand = yield* resolveCommand(input.binaryPath, input.args, input.environment);
+      const effectiveEnv =
+        input.environment ??
+        sanitizeProviderBaseEnvironment(
+          yield* HostProcess.Environment,
+          providerEnvAllowlistForDriver("opencode"),
+        );
+      const spawnCommand = yield* resolveCommand(input.binaryPath, input.args, effectiveEnv);
       const child = yield* spawner.spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
           detached: hostPlatform !== "win32",
           shell: spawnCommand.shell,
           ...(input.cwd ? { cwd: input.cwd } : {}),
-          ...(input.environment ? { env: input.environment } : { extendEnv: true }),
+          env: effectiveEnv,
+          extendEnv: false,
         }),
       );
-      const terminateCommandGroup =
-        hostPlatform === "win32"
-          ? child.kill({ killSignal: "SIGKILL" }).pipe(Effect.asVoid)
-          : Effect.sync(() => {
-              try {
-                signalProcessGroup(Number(child.pid), "SIGKILL");
-              } catch {
-                // The command and its process group may already have exited.
-              }
-            });
+      let commandExited = false;
+      const commandExitDeferred = yield* Deferred.make<void>();
+      const terminateCommandGroup = terminateSpawnedProcessGroup({
+        pid: Number(child.pid),
+        platform: hostPlatform,
+        hasExited: () =>
+          commandExited
+            ? Effect.succeed(true)
+            : child.isRunning.pipe(
+                Effect.map((running) => !running),
+                Effect.orElseSucceed(() => commandExited),
+              ),
+        waitForExit: Deferred.await(commandExitDeferred),
+        reapOrphanedGroup: true,
+        grace: "250 millis",
+        fallbackKill: (signal) =>
+          child.kill(signal ? { killSignal: signal } : undefined).pipe(Effect.ignore),
+        spawner,
+      });
       yield* Effect.addFinalizer(() => terminateCommandGroup.pipe(Effect.ignore));
       const collectOptions =
         input.maxOutputBytes === undefined ? undefined : { maxBytes: input.maxOutputBytes };
@@ -630,7 +650,17 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         [
           collectStreamAsString(child.stdout, collectOptions),
           collectStreamAsString(child.stderr, collectOptions),
-          child.exitCode,
+          child.exitCode.pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                commandExited = true;
+              }).pipe(
+                Effect.andThen(
+                  Deferred.succeed(commandExitDeferred, undefined).pipe(Effect.ignore),
+                ),
+              ),
+            ),
+          ),
         ],
         { concurrency: "unbounded" },
       );
@@ -695,18 +725,24 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         ));
       const timeoutMs = input.timeoutMs ?? DEFAULT_OPENCODE_SERVER_TIMEOUT_MS;
       const args = ["serve", `--hostname=${hostname}`, `--port=${port}`];
+      const baseServerEnv =
+        input.environment ??
+        sanitizeProviderBaseEnvironment(
+          yield* HostProcess.Environment,
+          providerEnvAllowlistForDriver("opencode"),
+        );
       // One server runs every session of the instance, so its scope has no thread.
       const launch = yield* agentScope.wrap({
         command: input.binaryPath,
         args,
         name: "opencode",
-        env: input.environment,
+        env: baseServerEnv,
       });
-      const spawnCommand = yield* resolveCommand(launch.command, launch.args, input.environment);
+      const spawnCommand = yield* resolveCommand(launch.command, launch.args, baseServerEnv);
       const serverPassword = resolveOpenCodeServerPassword({
         external: false,
         ...(input.serverPassword !== undefined ? { serverPassword: input.serverPassword } : {}),
-        ...(input.environment !== undefined ? { environment: input.environment } : {}),
+        environment: baseServerEnv,
       });
 
       // Scopes close in reverse order. Forking this before the group kill is
@@ -718,18 +754,15 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
             detached: hostPlatform !== "win32",
             shell: spawnCommand.shell,
             env: {
-              ...input.environment,
+              ...baseServerEnv,
               ...(serverPassword !== undefined ? { OPENCODE_SERVER_PASSWORD: serverPassword } : {}),
               // Respect an OPENCODE_CONFIG_CONTENT provided by the caller or
-              // the inherited process environment, only falling back to the
-              // empty config when neither is set. Setting it unconditionally
-              // previously clobbered the user's opencode config, hiding their
-              // providers/models. The value is set explicitly (rather than
-              // relying on inheritance) because `extendEnv` is false whenever
-              // `input.environment` is provided.
-              OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(input.environment),
+              // the sanitized host environment, only falling back to the empty
+              // config when neither is set. `extendEnv` is always false so
+              // scrubbed secrets from `process.env` are never resurrected.
+              OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(baseServerEnv),
             },
-            extendEnv: input.environment === undefined,
+            extendEnv: false,
           }),
         )
         .pipe(
@@ -744,23 +777,28 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
           ),
         );
 
-      const killOpenCodeProcessGroup = (signal: NodeJS.Signals) =>
-        hostPlatform === "win32"
-          ? child.kill({ killSignal: signal, forceKillAfter: "1 second" }).pipe(Effect.asVoid)
-          : Effect.sync(() => {
-              try {
-                signalProcessGroup(Number(child.pid), signal);
-              } catch {
-                // The direct child may already have exited after starting the
-                // server; the process group kill is best-effort cleanup for
-                // any serve process left in that group.
-              }
-            });
-      const terminateChild = killOpenCodeProcessGroup("SIGTERM").pipe(
-        Effect.andThen(Effect.sleep("1 second")),
-        Effect.andThen(killOpenCodeProcessGroup("SIGKILL")),
-        Effect.ignore,
-      );
+      let serverExited = false;
+      const serverExitDeferred = yield* Deferred.make<void>();
+      const hasExited = (): Effect.Effect<boolean> =>
+        serverExited
+          ? Effect.succeed(true)
+          : child.isRunning.pipe(
+              Effect.map((running) => !running),
+              Effect.orElseSucceed(() => serverExited),
+            );
+      const terminateChild = terminateSpawnedProcessGroup({
+        pid: Number(child.pid),
+        platform: hostPlatform,
+        hasExited,
+        waitForExit: Deferred.await(serverExitDeferred),
+        reapOrphanedGroup: true,
+        grace: "1 second",
+        fallbackKill: (signal) =>
+          child
+            .kill({ killSignal: signal ?? "SIGTERM", forceKillAfter: "1 second" })
+            .pipe(Effect.ignore),
+        spawner,
+      }).pipe(Effect.ignore);
       // Registered before recording, so an interrupt while the ledger writes
       // still stops the group.
       yield* Scope.addFinalizer(runtimeScope, terminateChild);
@@ -807,6 +845,13 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       );
 
       const exitFiber = yield* child.exitCode.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            serverExited = true;
+          }).pipe(
+            Effect.andThen(Deferred.succeed(serverExitDeferred, undefined).pipe(Effect.ignore)),
+          ),
+        ),
         Effect.flatMap((code) =>
           Effect.gen(function* () {
             const stdout = (yield* Ref.get(stdoutRef)) ?? "";
@@ -866,13 +911,13 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       const url = readyOption.value;
       const version = yield* (
         input.verify?.(url) ??
-          verifyOpenCodeServerVersion(
-            createOpenCodeSdkClient({
-              baseUrl: url,
-              directory: input.directory,
-              ...(serverPassword !== undefined ? { serverPassword } : {}),
-            }),
-          )
+        verifyOpenCodeServerVersion(
+          createOpenCodeSdkClient({
+            baseUrl: url,
+            directory: input.directory,
+            ...(serverPassword !== undefined ? { serverPassword } : {}),
+          }),
+        )
       );
 
       return {

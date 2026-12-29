@@ -20,13 +20,15 @@ import {
   ProjectMutationError,
   type ServerConfig,
   type ServerConfigStreamEvent,
+  type TerminalEvent,
+  type TerminalMetadataStreamEvent,
   WS_METHODS,
-} from "@t3tools/contracts";
-import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
-import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
-import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+} from "@alstead/contracts";
+import * as AcpRegistryRuntimeCoordinator from "@alstead/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
+import * as AcpRegistrySupport from "@alstead/provider-acp-registry/server/AcpRegistrySupport";
+import * as ProviderLatestVersions from "@alstead/provider-core/server/ProviderLatestVersions";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import * as NodeSqliteClient from "@alstead/shared/nodeSqliteClient";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -60,12 +62,14 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import * as TerminalManager from "./terminal/Manager.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import {
   hasCompatibleOrchestrationProtocol,
   layerWsRpc,
   layerWsWorkshopRpc,
+  makeBoundedTerminalStream,
   resolveAvailableEditorsForConfig,
   ServerWsWorkshopRpcGroup,
   ServerWsWorkspaceRpcGroup,
@@ -324,81 +328,81 @@ const isGitCommandError = Schema.is(GitCommandError);
 const isProjectMutationError = Schema.is(ProjectMutationError);
 
 const UNUSED_WS_RPC_SERVICE_KEYS: ReadonlyArray<string> = [
-  "@t3tools/shared/relayClient",
+  "@alstead/shared/relayClient",
   AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator.key,
   AcpRegistrySupport.AcpRegistryCatalog.key,
   Crypto.Crypto.key,
   ProviderLatestVersions.ProviderLatestVersions.key,
-  "t3/agentBoard/AgentBoardService",
-  "t3/alsteadBoardSync/AlsteadBoardSync",
-  "t3/auth/EnvironmentAuth",
-  "t3/auth/PairingGrantStore",
-  "t3/auth/SessionStore",
-  "t3/checkpointing/CheckpointDiffQuery",
-  "t3/cloud/selfUpdate/ServerSelfUpdate",
-  "t3/config/ServerConfig",
-  "t3/device/DeviceService",
-  "t3/diagnostics/ProcessDiagnostics",
-  "t3/diagnostics/ProcessResourceMonitor",
-  "t3/environment/DirectEndpoints",
-  "t3/environment/RemoteOpenTargets",
-  "t3/environment/ServerEnvironment",
-  "t3/environmentTheme/EnvironmentThemeService",
-  "t3/inference/InferenceDiscovery",
-  "t3/inference/InferenceImageChecks",
-  "t3/inference/InferenceModelPull",
-  "t3/inference/InferenceServerRegistry",
-  "t3/inference/InferenceStops",
-  "t3/inference/LocalComputeTelemetry",
-  "t3/keybindings",
-  "t3/localModels/LocalModels",
-  "t3/mcpApps/McpAppRequests",
-  "t3/morningBrief/MorningBriefService",
-  "t3/observability/OtlpEndpointCheck",
-  "t3/orchestration-v2/Orchestrator/OrchestratorV2",
-  "t3/orchestration-v2/ProjectStore/ProjectStoreV2",
-  "t3/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2",
-  "t3/orchestration-v2/PullRequestSyncReactor",
-  "t3/orchestration-v2/ThreadLaunchService",
-  "t3/orchestration-v2/ThreadManagementService",
-  "t3/orchestration-v2/ThreadSearch",
-  "t3/persistence/InferenceRequests/InferenceRequestLog",
-  "t3/persistence/OrchestrationEventStore",
-  "t3/preview/Manager/PreviewManager",
-  "t3/preview/PortScanner/PortDiscovery",
-  "t3/process/externalLauncher",
-  "t3/project/AgentSessionImporter",
-  "t3/project/AgentSessionScanner",
-  "t3/project/ManagedProjectFolders",
-  "t3/project/ProjectCloneTracker",
-  "t3/project/ProjectSetupScriptRunner",
-  "t3/project/RepositoryIdentityResolver",
-  "t3/project/WorktreeSetupTracker",
-  "t3/provider/AntigravityInstallation",
-  "t3/provider/CodexInstallation",
-  "t3/provider/ModelManifest",
-  "t3/provider/ProviderAuthService",
-  "t3/provider/ProviderInstanceRegistry",
-  "t3/provider/ProviderRegistry",
-  "t3/provider/providerMaintenanceRunner",
-  "t3/pullRequest/PullRequestReviewGuideService",
-  "t3/resourceTelemetry/ComputerHardware",
-  "t3/resourceTelemetry/HostResources",
-  "t3/resourceTelemetry/ResourceTelemetry",
-  "t3/review/ReviewService",
-  "t3/scheduledTasks/ScheduledTaskService",
-  "t3/secrets/SecretRequests",
-  "t3/security/SecurityScanService",
-  "t3/serverLifecycleEvents",
-  "t3/sourceControl/SourceControlDiscovery",
-  "t3/sourceControl/SourceControlRepositoryService",
-  "t3/storageCleanup",
-  "t3/terminal/Manager/TerminalManager",
-  "t3/usage/UsageLimitSources",
-  "t3/usage/UsageService",
-  "t3/vcs/VcsProvisioningService",
-  "t3/workspace/WorkspaceEntries",
-  "t3/workspace/WorkspaceFileSystem",
+  "@alstead/server/agentBoard/AgentBoardService",
+  "@alstead/server/alsteadBoardSync/AlsteadBoardSync",
+  "@alstead/server/auth/EnvironmentAuth",
+  "@alstead/server/auth/PairingGrantStore",
+  "@alstead/server/auth/SessionStore",
+  "@alstead/server/checkpointing/CheckpointDiffQuery",
+  "@alstead/server/cloud/selfUpdate/ServerSelfUpdate",
+  "@alstead/server/config/ServerConfig",
+  "@alstead/server/device/DeviceService",
+  "@alstead/server/diagnostics/ProcessDiagnostics",
+  "@alstead/server/diagnostics/ProcessResourceMonitor",
+  "@alstead/server/environment/DirectEndpoints",
+  "@alstead/server/environment/RemoteOpenTargets",
+  "@alstead/server/environment/ServerEnvironment",
+  "@alstead/server/environmentTheme/EnvironmentThemeService",
+  "@alstead/server/inference/InferenceDiscovery",
+  "@alstead/server/inference/InferenceImageChecks",
+  "@alstead/server/inference/InferenceModelPull",
+  "@alstead/server/inference/InferenceServerRegistry",
+  "@alstead/server/inference/InferenceStops",
+  "@alstead/server/inference/LocalComputeTelemetry",
+  "@alstead/server/keybindings",
+  "@alstead/server/localModels/LocalModels",
+  "@alstead/server/mcpApps/McpAppRequests",
+  "@alstead/server/morningBrief/MorningBriefService",
+  "@alstead/server/observability/OtlpEndpointCheck",
+  "@alstead/server/orchestration-v2/Orchestrator/OrchestratorV2",
+  "@alstead/server/orchestration-v2/ProjectStore/ProjectStoreV2",
+  "@alstead/server/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2",
+  "@alstead/server/orchestration-v2/PullRequestSyncReactor",
+  "@alstead/server/orchestration-v2/ThreadLaunchService",
+  "@alstead/server/orchestration-v2/ThreadManagementService",
+  "@alstead/server/orchestration-v2/ThreadSearch",
+  "@alstead/server/persistence/InferenceRequests/InferenceRequestLog",
+  "@alstead/server/persistence/OrchestrationEventStore",
+  "@alstead/server/preview/Manager/PreviewManager",
+  "@alstead/server/preview/PortScanner/PortDiscovery",
+  "@alstead/server/process/externalLauncher",
+  "@alstead/server/project/AgentSessionImporter",
+  "@alstead/server/project/AgentSessionScanner",
+  "@alstead/server/project/ManagedProjectFolders",
+  "@alstead/server/project/ProjectCloneTracker",
+  "@alstead/server/project/ProjectSetupScriptRunner",
+  "@alstead/server/project/RepositoryIdentityResolver",
+  "@alstead/server/project/WorktreeSetupTracker",
+  "@alstead/server/provider/AntigravityInstallation",
+  "@alstead/server/provider/CodexInstallation",
+  "@alstead/server/provider/ModelManifest",
+  "@alstead/server/provider/ProviderAuthService",
+  "@alstead/server/provider/ProviderInstanceRegistry",
+  "@alstead/server/provider/ProviderRegistry",
+  "@alstead/server/provider/providerMaintenanceRunner",
+  "@alstead/server/pullRequest/PullRequestReviewGuideService",
+  "@alstead/server/resourceTelemetry/ComputerHardware",
+  "@alstead/server/resourceTelemetry/HostResources",
+  "@alstead/server/resourceTelemetry/ResourceTelemetry",
+  "@alstead/server/review/ReviewService",
+  "@alstead/server/scheduledTasks/ScheduledTaskService",
+  "@alstead/server/secrets/SecretRequests",
+  "@alstead/server/security/SecurityScanService",
+  "@alstead/server/serverLifecycleEvents",
+  "@alstead/server/sourceControl/SourceControlDiscovery",
+  "@alstead/server/sourceControl/SourceControlRepositoryService",
+  "@alstead/server/storageCleanup",
+  "@alstead/server/terminal/Manager/TerminalManager",
+  "@alstead/server/usage/UsageLimitSources",
+  "@alstead/server/usage/UsageService",
+  "@alstead/server/vcs/VcsProvisioningService",
+  "@alstead/server/workspace/WorkspaceEntries",
+  "@alstead/server/workspace/WorkspaceFileSystem",
 ];
 
 function buildLayerWithFallbackContext<ROut, E, RIn>(
@@ -898,6 +902,172 @@ it.effect(
       Effect.provide(
         Layer.effectDiscard(runMigrations()).pipe(
           Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "bounds terminal attach/observe stream buffering so slow clients cannot grow unbounded",
+  () =>
+    Effect.gen(function* () {
+      const subscribed = yield* Deferred.make<(event: number) => Effect.Effect<void>>();
+      let unsubscribed = false;
+      const stream = makeBoundedTerminalStream<number, never>(
+        (listener) =>
+          Deferred.succeed(subscribed, listener).pipe(
+            Effect.as(() => {
+              unsubscribed = true;
+            }),
+          ),
+        4,
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const pull = yield* Stream.toPull(stream);
+          const emit = yield* Deferred.await(subscribed);
+
+          // Emit more events than the queue capacity without pulling.
+          // With a sliding bounded queue, offers never block and retain only the latest items.
+          for (let i = 1; i <= 10; i += 1) {
+            yield* emit(i);
+          }
+
+          const batch = yield* pull;
+          assert.deepEqual(batch, [7, 8, 9, 10]);
+        }),
+      );
+
+      assert.isTrue(unsubscribed);
+    }),
+);
+
+it.effect(
+  "bounds live subscribeTerminalEvents and subscribeTerminalMetadata RPC streams with sliding eviction",
+  () =>
+    Effect.gen(function* () {
+      let eventUnsubscribed = false;
+      let metadataUnsubscribed = false;
+      const sql = yield* SqlClient.SqlClient;
+      const pathService = yield* Path.Path;
+      const cowork = CoworkService.makeCoworkService(sql);
+      const serverSettings = yield* ServerSettings.ServerSettingsService.pipe(
+        Effect.provide(ServerSettings.ServerSettingsService.layerTest({})),
+      );
+      const baseContext = yield* Effect.context<never>();
+
+      const liveWsBuilt = yield* buildLayerWithFallbackContext(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("sess-terminal-stream-bounds"),
+            subject: "desktop-owner",
+            method: "bearer-access-token",
+            scopes: AuthAdministrativeScopes,
+          },
+          { surface: "desktop" },
+          {} as never,
+          {} as never,
+        ),
+        baseContext,
+        [
+          [SqlClient.SqlClient.key, sql],
+          [Path.Path.key, pathService],
+          [CoworkService.CoworkService.key, cowork],
+          [ServerSettings.ServerSettingsService.key, serverSettings],
+          [BackgroundPolicy.BackgroundPolicy.key, { removeRpcClient: () => Effect.void }],
+          [
+            PullRequestService.PullRequestService.key,
+            {
+              withRoutingCredential: <A, E, R>(_input: unknown, effect: Effect.Effect<A, E, R>) =>
+                effect,
+            },
+          ],
+          [VcsStatusBroadcaster.VcsStatusBroadcaster.key, { refreshStatus: () => Effect.void }],
+          [
+            ServerRuntimeStartup.ServerRuntimeStartup.key,
+            { enqueueCommand: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect },
+          ],
+          [ProjectService.ProjectService.key, {}],
+          [GitWorkflowService.GitWorkflowService.key, {}],
+          [
+            TerminalManager.TerminalManager.key,
+            {
+              subscribe: (listener: (event: TerminalEvent) => Effect.Effect<void>) =>
+                Effect.forEach(
+                  Array.from({ length: 300 }, (_, idx) => idx + 1),
+                  (i) =>
+                    listener({
+                      type: "cleared",
+                      threadId: "thr-bound",
+                      terminalId: `term-${i}`,
+                      sequence: i,
+                    }),
+                  { discard: true },
+                ).pipe(
+                  Effect.as(() => {
+                    eventUnsubscribed = true;
+                  }),
+                ),
+              subscribeMetadata: (
+                listener: (event: TerminalMetadataStreamEvent) => Effect.Effect<void>,
+              ) =>
+                Effect.forEach(
+                  Array.from({ length: 300 }, (_, idx) => idx + 1),
+                  (i) =>
+                    listener({
+                      type: "remove",
+                      threadId: "thr-bound",
+                      terminalId: `term-${i}`,
+                    }),
+                  { discard: true },
+                ).pipe(
+                  Effect.as(() => {
+                    metadataUnsubscribed = true;
+                  }),
+                ),
+            },
+          ],
+        ],
+      );
+
+      const client = yield* RpcTest.makeClient(ServerWsWorkspaceRpcGroup).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeedContext(liveWsBuilt),
+            RpcAuthorization.layer(AuthAdministrativeScopes),
+            rpcInstrumentationLayer,
+          ),
+        ),
+      );
+
+      const events = yield* client[WS_METHODS.subscribeTerminalEvents]({}).pipe(
+        Stream.take(256),
+        Stream.runCollect,
+      );
+      assert.strictEqual(events.length, 256);
+      assert.strictEqual(events[0]?.terminalId, "term-45");
+      assert.strictEqual(events.at(-1)?.terminalId, "term-300");
+      assert.isTrue(eventUnsubscribed);
+
+      const metadata = yield* client[WS_METHODS.subscribeTerminalMetadata]({}).pipe(
+        Stream.take(256),
+        Stream.runCollect,
+      );
+      assert.strictEqual(metadata.length, 256);
+      assert.strictEqual(metadata[0]?.type, "remove");
+      if (metadata[0]?.type === "remove") assert.strictEqual(metadata[0].terminalId, "term-45");
+      const last = metadata.at(-1);
+      assert.strictEqual(last?.type, "remove");
+      if (last?.type === "remove") assert.strictEqual(last.terminalId, "term-300");
+      assert.isTrue(metadataUnsubscribed);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Path.layer,
+          Layer.effectDiscard(runMigrations()).pipe(
+            Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+          ),
         ),
       ),
     ),

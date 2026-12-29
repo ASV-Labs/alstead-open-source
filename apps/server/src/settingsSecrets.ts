@@ -6,13 +6,13 @@ import {
   type ServerSettings,
   UsageLimitSourceConfig,
   secretSettingsFields,
-} from "@t3tools/contracts";
-import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
-import { cursorClient } from "@t3tools/provider-cursor/client";
-import { grokClient } from "@t3tools/provider-grok/client";
-import { museClient } from "@t3tools/provider-muse/client";
-import { openCodeClient } from "@t3tools/provider-opencode/client";
-import { piClient } from "@t3tools/provider-pi/client";
+} from "@alstead/contracts";
+import { acpRegistryClient } from "@alstead/provider-acp-registry/client";
+import { cursorClient } from "@alstead/provider-cursor/client";
+import { grokClient } from "@alstead/provider-grok/client";
+import { museClient } from "@alstead/provider-muse/client";
+import { openCodeClient } from "@alstead/provider-opencode/client";
+import { piClient } from "@alstead/provider-pi/client";
 import {
   readSecretFieldValues,
   SOURCE_CONTROL_HOST_SECRET_FIELDS,

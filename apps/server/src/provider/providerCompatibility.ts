@@ -4,8 +4,8 @@ import {
   type ProviderDriverKind,
   type ServerProvider,
   type ServerProviderCompatibilityAdvisory,
-} from "@t3tools/contracts";
-import { satisfiesSemverRange } from "@t3tools/shared/semver";
+} from "@alstead/contracts";
+import { satisfiesSemverRange } from "@alstead/shared/semver";
 import * as Schema from "effect/Schema";
 
 // Deliberately uses the shared CLI gate syntax: comparator groups joined by ||.

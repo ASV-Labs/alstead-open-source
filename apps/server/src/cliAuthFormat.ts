@@ -1,5 +1,5 @@
-import { PAIRING_PATH, PAIRING_TOKEN_PARAM } from "@t3tools/contracts/alsteadContract";
-import type { AuthClientMetadata, AuthClientSession, AuthPairingLink } from "@t3tools/contracts";
+import { PAIRING_PATH, PAIRING_TOKEN_PARAM } from "@alstead/contracts/alsteadContract";
+import type { AuthClientMetadata, AuthClientSession, AuthPairingLink } from "@alstead/contracts";
 import * as DateTime from "effect/DateTime";
 
 import type { IssuedBearerSession, IssuedPairingLink } from "./auth/EnvironmentAuth.ts";

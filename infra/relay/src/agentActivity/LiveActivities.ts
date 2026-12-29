@@ -2,11 +2,11 @@ import type {
   RelayAgentActivityAggregateState,
   RelayDeliveryKind,
   RelayLiveActivityRegistrationRequest,
-} from "@t3tools/contracts/relay";
+} from "@alstead/contracts/relay";
 import {
   RelayAgentActivityAggregateState as RelayAgentActivityAggregateStateSchema,
   RelayDeliveryKind as RelayDeliveryKindSchema,
-} from "@t3tools/contracts/relay";
+} from "@alstead/contracts/relay";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -117,6 +117,7 @@ export class LiveActivities extends Context.Service<
       readonly userId: string;
       readonly deviceId: string;
       readonly kind: RelayDeliveryKind;
+      readonly token: string;
       readonly invalidatedAt: string;
     }) => Effect.Effect<void, LiveActivityDeliveryMarkPersistenceError>;
   }
@@ -411,36 +412,28 @@ export const make = Effect.gen(function* () {
                 and(
                   eq(relayMobileDevices.userId, input.userId),
                   eq(relayMobileDevices.deviceId, input.deviceId),
+                  eq(relayMobileDevices.pushToken, input.token),
                 ),
               );
             return;
           }
 
           if (input.kind === "live_activity_start") {
-            yield* db
-              .update(relayMobileDevices)
-              .set({
-                pushToStartToken: null,
-                updatedAt: input.invalidatedAt,
-              })
-              .where(
-                and(
-                  eq(relayMobileDevices.userId, input.userId),
-                  eq(relayMobileDevices.deviceId, input.deviceId),
-                ),
-              );
-            yield* db
-              .update(relayLiveActivities)
-              .set({
-                remoteStartQueuedAt: null,
-                updatedAt: input.invalidatedAt,
-              })
-              .where(
-                and(
-                  eq(relayLiveActivities.userId, input.userId),
-                  eq(relayLiveActivities.deviceId, input.deviceId),
-                ),
-              );
+            yield* db.execute(sql`
+              WITH invalidated AS (
+                UPDATE ${relayMobileDevices}
+                SET push_to_start_token = NULL, updated_at = ${input.invalidatedAt}
+                WHERE ${relayMobileDevices.userId} = ${input.userId}
+                  AND ${relayMobileDevices.deviceId} = ${input.deviceId}
+                  AND ${relayMobileDevices.pushToStartToken} = ${input.token}
+                RETURNING user_id, device_id
+              )
+              UPDATE ${relayLiveActivities}
+              SET remote_start_queued_at = NULL, updated_at = ${input.invalidatedAt}
+              FROM invalidated
+              WHERE ${relayLiveActivities.userId} = invalidated.user_id
+                AND ${relayLiveActivities.deviceId} = invalidated.device_id
+            `);
             return;
           }
 
@@ -457,6 +450,7 @@ export const make = Effect.gen(function* () {
               and(
                 eq(relayLiveActivities.userId, input.userId),
                 eq(relayLiveActivities.deviceId, input.deviceId),
+                eq(relayLiveActivities.activityPushToken, input.token),
               ),
             );
         }).pipe(

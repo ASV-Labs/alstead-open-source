@@ -1,4 +1,4 @@
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateState } from "@alstead/contracts";
 import { isValidElement, type MouseEvent, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -72,6 +72,25 @@ function renderNotes(state: DesktopUpdateState, openExternal = vi.fn().mockResol
 describe("SidebarUpdateReleaseNotes", () => {
   beforeEach(() => {
     testState.addToast.mockReset();
+  });
+
+  it("renders summary release notes on the stable (latest) channel too", () => {
+    const rendered = renderNotes({
+      ...baseState,
+      channel: "latest",
+      availableVersion: "1.6.0",
+      releaseNotes: [
+        {
+          version: "1.6.0",
+          items: ["HALO privacy shields and local voice fast-path", "Auto-JEV router upgrades"],
+          totalItems: 2,
+        },
+      ],
+    });
+    const text = textContent(rendered);
+    expect(text).toContain("What's changed");
+    expect(text).toContain("HALO privacy shields and local voice fast-path");
+    expect(text).toContain("Auto-JEV router upgrades");
   });
 
   it("links each preview to its exact release and labels hidden changes", () => {

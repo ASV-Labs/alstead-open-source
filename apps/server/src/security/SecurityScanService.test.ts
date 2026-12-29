@@ -4,10 +4,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as HostProcess from "@alstead/shared/HostProcess";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { PatchlineClient } from "./PatchlineClient.ts";
+import { PatchlineClient, validatePatchlineBaseUrl } from "./PatchlineClient.ts";
 import { isCwdWithinAllowedRoots, makeSecurityScanService } from "./SecurityScanService.ts";
 
 const tempDirs: string[] = [];
@@ -99,6 +100,7 @@ describe("SecurityScanService", () => {
           patchlineClient: new PatchlineClient({
             baseUrl: "https://patchline.test/data",
             fetchImpl: mockFetch,
+            dnsLookupImpl: async () => [{ address: "93.184.216.34", family: 4 }],
           }),
         });
 
@@ -339,6 +341,7 @@ describe("SecurityScanService", () => {
           patchlineClient: new PatchlineClient({
             baseUrl: "https://patchline.test/data",
             fetchImpl: mockFetch,
+            dnsLookupImpl: async () => [{ address: "93.184.216.34", family: 4 }],
           }),
         });
 
@@ -356,4 +359,175 @@ describe("SecurityScanService", () => {
         expect(unstageErr.code).toBe("invalid_path");
       }),
   );
+
+  it.effect(
+    "refuses intra-repo symlinks on O_NOFOLLOW writes (.gitignore and .alstead-security-ignore) and rejects FIFOs on read without hanging",
+    () =>
+      Effect.gen(function* () {
+        const repo = yield* Effect.promise(() => makeTempGitRepo());
+        const service = makeSecurityScanService();
+        const victim = NodePath.join(repo, "important.txt");
+        yield* Effect.promise(async () => {
+          await NodeFSP.writeFile(victim, "do-not-overwrite\n", "utf8");
+          await NodeFSP.writeFile(NodePath.join(repo, "secret.env"), "SECRET=1\n", "utf8");
+          // Intra-repo symlinks targeting another file inside the SAME repo must still be refused!
+          await NodeFSP.symlink(victim, NodePath.join(repo, ".gitignore"));
+          await NodeFSP.symlink(victim, NodePath.join(repo, ".alstead-security-ignore"));
+        });
+
+        const unstageErr = yield* service
+          .unstageAndIgnore({ cwd: repo, filePath: "secret.env" })
+          .pipe(Effect.flip);
+        expect(unstageErr.code).toBe("invalid_path");
+
+        const allowlistErr = yield* service
+          .allowlistFinding({ cwd: repo, fingerprint: "abc123" })
+          .pipe(Effect.flip);
+        expect(allowlistErr.code).toBe("invalid_path");
+        expect(yield* Effect.promise(() => NodeFSP.readFile(victim, "utf8"))).toBe(
+          "do-not-overwrite\n",
+        );
+
+        // Create a FIFO inside repo on POSIX and verify run() completes without hanging
+        if ((yield* HostProcess.Platform) !== "win32") {
+          const fifoPath = NodePath.join(repo, "blocking-pipe.ts");
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) =>
+                NodeChildProcess.execFile("mkfifo", [fifoPath], (error) =>
+                  error ? reject(error) : resolve(),
+                ),
+              ),
+          );
+          const scan = yield* service.run({
+            cwd: repo,
+            scope: "project",
+            includePatchline: false,
+          });
+          expect(scan.cwd).toBe(NodePath.resolve(repo));
+        }
+      }),
+  );
+
+  it("PatchlineClient enforces https/loopback base URL validation and strict response body byte cap before JSON.parse", async () => {
+    expect(() => validatePatchlineBaseUrl("http://evil.example.com/data")).toThrow(/https:/);
+    expect(() => validatePatchlineBaseUrl("file:///etc/passwd")).toThrow(/https:/);
+    expect(() => validatePatchlineBaseUrl("https://user:pass@example.com/data")).toThrow(
+      /credentials/,
+    );
+    expect(
+      validatePatchlineBaseUrl("https://raw.githubusercontent.com/ASV-Labs/patchline-data/main/"),
+    ).toBe("https://raw.githubusercontent.com/ASV-Labs/patchline-data/main");
+    expect(validatePatchlineBaseUrl("http://127.0.0.1:8787/data/")).toBe(
+      "http://127.0.0.1:8787/data",
+    );
+
+    let fetchCalls = 0;
+    const blockedClient = new PatchlineClient({
+      baseUrl: "http://evil.example.com/patchline",
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+    });
+    const blockedFeed = await blockedClient.fetchFeed();
+    expect(blockedFeed.source).toBe("offline");
+    expect(blockedFeed.error).toContain("https:");
+    expect(fetchCalls).toBe(0);
+
+    // Oversized response body is rejected before JSON.parse
+    const oversizedPayload = JSON.stringify({
+      advisories: [{ id: "big", data: "x".repeat(4096) }],
+    });
+    const cappedClient = new PatchlineClient({
+      baseUrl: "http://127.0.0.1:9999/patchline",
+      maxResponseBytes: 512,
+      fetchImpl: (async () =>
+        new Response(oversizedPayload, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as typeof fetch,
+    });
+    const cappedFeed = await cappedClient.fetchFeed();
+    expect(cappedFeed.source).toBe("offline");
+    expect(cappedFeed.error).toContain("exceeded max size");
+  });
+
+  it("isCwdWithinAllowedRoots rejects .git and .git/hooks subdirectories (BLOCKER-1)", async () => {
+    const repo = await makeTempGitRepo();
+    await NodeFSP.mkdir(NodePath.join(repo, ".git", "hooks"), { recursive: true });
+    expect(await isCwdWithinAllowedRoots(repo, [repo])).toBe(true);
+    expect(await isCwdWithinAllowedRoots(NodePath.join(repo, ".git"), [repo])).toBe(false);
+    expect(await isCwdWithinAllowedRoots(NodePath.join(repo, ".git", "hooks"), [repo])).toBe(false);
+    expect(await isCwdWithinAllowedRoots(NodePath.join(repo, ".GIT", "hooks"), [repo])).toBe(false);
+  });
+
+  it("PatchlineClient blocks SSRF private/metadata targets and validates redirects BEFORE fetching (MAJOR-10)", async () => {
+    for (const ssrfUrl of [
+      "https://169.254.169.254/latest/meta-data/",
+      "https://10.0.0.1/data",
+      "https://172.16.0.5/data",
+      "https://192.168.1.10/data",
+      "https://0.0.0.0/data",
+      "https://[fe80::1]/data",
+      "https://[fc00::1]/data",
+      "https://[::ffff:169.254.169.254]/data",
+    ]) {
+      expect(() => validatePatchlineBaseUrl(ssrfUrl)).toThrow(/blocked|https:/);
+    }
+
+    const requestedUrls: string[] = [];
+    const seenRedirectOptions: Array<string | undefined> = [];
+    const redirectClient = new PatchlineClient({
+      baseUrl: "https://patchline.example.com/feed",
+      dnsLookupImpl: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: (async (input, init) => {
+        const target = String(input);
+        requestedUrls.push(target);
+        seenRedirectOptions.push(init?.redirect);
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://169.254.169.254/latest/meta-data/" },
+        });
+      }) as typeof fetch,
+    });
+    const feed = await redirectClient.fetchFeed();
+    expect(feed.source).toBe("offline");
+    expect(seenRedirectOptions.every((mode) => mode === "manual")).toBe(true);
+    // ZERO requests must ever be sent to the cloud metadata IP.
+    expect(requestedUrls.some((url) => url.includes("169.254.169.254"))).toBe(false);
+
+    // External HTTPS -> loopback HTTP redirect MUST be blocked with zero requests to 127.0.0.1 (MAJOR-1).
+    const loopbackRequests: string[] = [];
+    const loopbackRedirectClient = new PatchlineClient({
+      baseUrl: "https://patchline.example.com/feed",
+      dnsLookupImpl: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: (async (input) => {
+        const target = String(input);
+        loopbackRequests.push(target);
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://127.0.0.1:3773/secret" },
+        });
+      }) as typeof fetch,
+    });
+    const loopbackFeed = await loopbackRedirectClient.fetchFeed();
+    expect(loopbackFeed.source).toBe("offline");
+    expect(loopbackRequests.some((url) => url.includes("127.0.0.1"))).toBe(false);
+
+    // DNS rebinding / hostname resolving to metadata IP MUST be blocked BEFORE fetch (MAJOR-1).
+    let dnsBlockedFetches = 0;
+    const dnsRebindClient = new PatchlineClient({
+      baseUrl: "https://rebind.example.com/feed",
+      dnsLookupImpl: async () => [{ address: "169.254.169.254", family: 4 }],
+      fetchImpl: (async () => {
+        dnsBlockedFetches += 1;
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+    });
+    const dnsFeed = await dnsRebindClient.fetchFeed();
+    expect(dnsFeed.source).toBe("offline");
+    expect(dnsFeed.error).toContain("blocked address");
+    expect(dnsBlockedFetches).toBe(0);
+  });
 });

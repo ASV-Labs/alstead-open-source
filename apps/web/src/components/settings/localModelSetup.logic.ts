@@ -12,8 +12,8 @@ import {
   type ServerProvider,
   type ServerSettings,
   type ServerSettingsPatch,
-} from "@t3tools/contracts";
-import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+} from "@alstead/contracts";
+import type { EnvironmentConnectionPhase } from "@alstead/client-runtime/connection";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

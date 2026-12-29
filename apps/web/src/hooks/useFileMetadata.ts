@@ -1,6 +1,6 @@
-import { AuthFilesystemReadScope, type EnvironmentId } from "@t3tools/contracts";
-import { resolvePathLinkTarget, splitFilePathPosition } from "@t3tools/shared/fileLinks";
-import { normalizeProjectPathForComparison, isAbsolutePath } from "@t3tools/shared/path";
+import { AuthFilesystemReadScope, type EnvironmentId } from "@alstead/contracts";
+import { resolvePathLinkTarget, splitFilePathPosition } from "@alstead/shared/fileLinks";
+import { normalizeProjectPathForComparison, isAbsolutePath } from "@alstead/shared/path";
 import { useContext } from "react";
 
 import { useEnvironmentScope } from "../state/session";

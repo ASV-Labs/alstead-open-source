@@ -14,7 +14,7 @@ export const RECORDING_CONTROLLER_CHANNEL = "preview:recording-controller";
 export const PASSKEY_CREATE_CHANNEL = "preview:passkey-create";
 export const PASSKEY_GET_CHANNEL = "preview:passkey-get";
 /** Renderer argument that turns on the guest passkey bridge; see Passkeys.ts. */
-export const PASSKEY_BRIDGE_ARGUMENT = "--t3code-preview-passkey-bridge";
+export const PASSKEY_BRIDGE_ARGUMENT = "--alstead-preview-passkey-bridge";
 export const ANNOTATION_VOICE_EVENT_CHANNEL = "preview:annotation-voice-event";
 export const ANNOTATION_VOICE_STATE_CHANNEL = "preview:annotation-voice-state";
 export const PREVIEW_ERROR_CHANNEL = "preview:error-captured";

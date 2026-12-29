@@ -25,9 +25,10 @@ code; review an agent's source and license before adding it.
 
 ## Add a local command
 
-In **Settings → Providers → Add provider**, select **Local ACP command**. Enter the executable
+In **Settings → Providers → Add provider**, select **Local ACP** (`Local command`). Enter the executable
 name or path on the selected computer, add one literal argument per row, and choose a display
-name. For DeepSeek Harness, use `dsh` with arguments `--profile` and `acp`.
+name. For DeepSeek Harness, use `dsh` with arguments `--profile` and `acp`. For Hermes, enter
+`hermes-acp` (or its full path such as `~/.local/bin/hermes-acp`).
 
 Local commands require no registry entry or download. Environment overrides apply to the command;
 credentials and skills remain managed by the installed agent or its wrapper. Models and reasoning

@@ -1,10 +1,19 @@
-import type { AppearanceContrast } from "@t3tools/contracts/settings";
+import {
+  MAX_APPEARANCE_CONTRAST,
+  MIN_APPEARANCE_CONTRAST,
+  type AppearanceContrast,
+} from "@alstead/contracts/settings";
+
+const DEFAULT_APPEARANCE_CONTRAST = 100;
 
 export function applyAppearanceContrast(root: HTMLElement, contrast: AppearanceContrast): void {
-  root.style.setProperty("--appearance-contrast-base", `${Math.min(contrast, 100)}%`);
-  root.style.setProperty("--appearance-contrast-boost", `${Math.max(contrast - 100, 0)}%`);
+  const safeContrast = Number.isFinite(contrast)
+    ? Math.min(MAX_APPEARANCE_CONTRAST, Math.max(MIN_APPEARANCE_CONTRAST, contrast))
+    : DEFAULT_APPEARANCE_CONTRAST;
+  root.style.setProperty("--appearance-contrast-base", `${Math.min(safeContrast, 100)}%`);
+  root.style.setProperty("--appearance-contrast-boost", `${Math.max(safeContrast - 100, 0)}%`);
   root.style.setProperty(
     "--appearance-contrast-border-boost",
-    `${Math.max(contrast - 100, 0) / 4}%`,
+    `${Math.max(safeContrast - 100, 0) / 4}%`,
   );
 }

@@ -13,8 +13,8 @@ import {
   type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-} from "@t3tools/contracts";
-import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
+} from "@alstead/contracts";
+import { encodeOAuthScope } from "@alstead/shared/oauthScope";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -29,6 +29,11 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
+import {
+  type McpOAuthRequestUrlOptions,
+  type McpOAuthUrls,
+  validatedRequestOrigin,
+} from "./mcpOAuthOrigin.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import {
   base64UrlDecodeUtf8,
@@ -55,6 +60,8 @@ const SIGNING_SECRET_NAME = "mcp-oauth-signing-key";
 // Long enough to copy the callback URL from a phone's address bar back into an
 // agent signing in with --no-browser.
 const AUTHORIZATION_CODE_TTL_MS = 5 * 60_000;
+const MAX_PENDING_AUTH_CODES = 1_000;
+const MAX_OAUTH_RATE_BUCKETS = 1_024;
 const MAX_CLIENT_NAME_LENGTH = 100;
 const MAX_REDIRECT_URIS = 5;
 const MAX_REDIRECT_URI_LENGTH = 512;
@@ -63,23 +70,45 @@ const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const CODE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const CODE_VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/;
 
-const MCP_OAUTH_SCOPES = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
-
-export interface McpOAuthUrls {
-  readonly issuer: string;
-  readonly resource: string;
+export interface McpOAuthRateLimitsConfig {
+  readonly windowMs: number;
+  readonly maxRegistrationsPerWindow: number;
+  readonly maxApprovalsPerWindow: number;
+  readonly maxTokenExchangesPerWindow: number;
+  readonly maxGlobalRegistrationsPerWindow?: number;
+  readonly maxGlobalApprovalsPerWindow?: number;
+  readonly maxGlobalTokenExchangesPerWindow?: number;
 }
 
+export const DEFAULT_MCP_OAUTH_RATE_LIMITS: McpOAuthRateLimitsConfig = {
+  windowMs: 60_000,
+  maxRegistrationsPerWindow: 30,
+  maxApprovalsPerWindow: 30,
+  maxTokenExchangesPerWindow: 60,
+  maxGlobalRegistrationsPerWindow: 300,
+  maxGlobalApprovalsPerWindow: 300,
+  maxGlobalTokenExchangesPerWindow: 600,
+};
+
+export class McpOAuthRateLimits extends Context.Service<
+  McpOAuthRateLimits,
+  McpOAuthRateLimitsConfig
+>()("@alstead/server/auth/McpOAuth/McpOAuthRateLimits") {}
+
+export type { McpOAuthRequestUrlOptions, McpOAuthUrls };
+
+const MCP_OAUTH_SCOPES = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
+
 /**
- * Issuer and MCP resource for the origin this request reached: its Host, and
- * https when a proxy says so. A Host that is not a valid authority falls back
- * to localhost, which no client will have asked for.
+ * Issuer and MCP resource for the origin this request reached. Delegates to
+ * `validatedRequestOrigin` so only loopback or explicitly configured HTTPS
+ * origins are accepted; arbitrary `Host` spoofing falls back to `http://localhost`.
  */
-export const requestUrls = (request: HttpServerRequest.HttpServerRequest): McpOAuthUrls => {
-  const origin = Option.match(HttpServerRequest.toURL(request), {
-    onNone: () => "http://localhost",
-    onSome: (url) => url.origin,
-  });
+export const requestUrls = (
+  request: HttpServerRequest.HttpServerRequest,
+  options?: McpOAuthRequestUrlOptions,
+): McpOAuthUrls => {
+  const origin = validatedRequestOrigin(request, options);
   return { issuer: origin, resource: `${origin}/mcp` };
 };
 
@@ -210,6 +239,7 @@ export class McpOAuth extends Context.Service<
   {
     readonly register: (
       input: AuthMcpClientRegistration,
+      request?: HttpServerRequest.HttpServerRequest,
     ) => Effect.Effect<McpOAuthClient, AuthMcpRegistrationError>;
     /** Validates an authorize request. Page errors must never redirect. */
     readonly validateAuthorization: (input: {
@@ -241,7 +271,7 @@ export class McpOAuth extends Context.Service<
       readonly token: AuthMcpTokenRequest;
     }) => Effect.Effect<AuthMcpTokenResult, AuthMcpTokenError>;
   }
->()("t3/auth/McpOAuth") {}
+>()("@alstead/server/auth/McpOAuth") {}
 
 /** Appends OAuth response parameters, keeping any the client put in its redirect URI. */
 const redirectWith = (redirectUri: string, params: Record<string, string | undefined>) => {
@@ -264,10 +294,72 @@ const make = Effect.gen(function* () {
   const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const crypto = yield* Crypto.Crypto;
+  const rateLimitsOption = yield* Effect.serviceOption(McpOAuthRateLimits);
+  const rateLimits = Option.getOrElse(rateLimitsOption, () => DEFAULT_MCP_OAUTH_RATE_LIMITS);
   const signingKey = yield* secretStore
     .getOrCreateRandom(SIGNING_SECRET_NAME, 32)
     .pipe(Effect.orDie);
   const codes = yield* Ref.make<ReadonlyMap<string, PendingCode>>(new Map());
+  const rateBuckets = yield* Ref.make<ReadonlyMap<string, ReadonlyArray<number>>>(new Map());
+  // Separate map for global safety ceilings so flooding >1,024 distinct callers can NEVER evict
+  // global registration, approval, or token-exchange throttles.
+  const globalRateBuckets = yield* Ref.make<ReadonlyMap<string, ReadonlyArray<number>>>(new Map());
+
+  const extractCallerRateKey = (request?: HttpServerRequest.HttpServerRequest): string => {
+    if (!request) return "local";
+    const remote = Option.getOrUndefined(request.remoteAddress)?.trim();
+    if (remote && remote.length > 0) return remote.slice(0, 128);
+    const realIp = request.headers["x-real-ip"]?.trim();
+    if (realIp && realIp.length > 0) return realIp.slice(0, 128);
+    const forwardedFor = request.headers["x-forwarded-for"]?.split(",")[0]?.trim();
+    if (forwardedFor && forwardedFor.length > 0) return forwardedFor.slice(0, 128);
+    return "local";
+  };
+
+  const consumeRateLimit = (bucketKey: string, maxRequests: number) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const cutoff = now - rateLimits.windowMs;
+      return yield* Ref.modify(rateBuckets, (current) => {
+        const recent = (current.get(bucketKey) ?? []).filter((ts) => ts > cutoff);
+        const next = new Map(current);
+        next.delete(bucketKey);
+        if (recent.length >= maxRequests) {
+          next.set(bucketKey, recent);
+          return [false, next] as const;
+        }
+        next.set(bucketKey, [...recent, now]);
+        if (next.size > MAX_OAUTH_RATE_BUCKETS) {
+          for (const [key, timestamps] of next) {
+            if (timestamps.every((ts) => ts <= cutoff)) {
+              next.delete(key);
+            }
+          }
+          while (next.size > MAX_OAUTH_RATE_BUCKETS) {
+            const oldestKey = next.keys().next().value;
+            if (oldestKey === undefined) break;
+            next.delete(oldestKey);
+          }
+        }
+        return [true, next] as const;
+      });
+    });
+
+  const consumeGlobalRateLimit = (bucketKey: string, maxRequests: number) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const cutoff = now - rateLimits.windowMs;
+      return yield* Ref.modify(globalRateBuckets, (current) => {
+        const recent = (current.get(bucketKey) ?? []).filter((ts) => ts > cutoff);
+        const next = new Map(current);
+        if (recent.length >= maxRequests) {
+          next.set(bucketKey, recent);
+          return [false, next] as const;
+        }
+        next.set(bucketKey, [...recent, now]);
+        return [true, next] as const;
+      });
+    });
 
   const sign = (domain: string, payload: string) => signPayload(`${domain}.${payload}`, signingKey);
 
@@ -312,8 +404,24 @@ const make = Effect.gen(function* () {
       ]),
     );
 
-  const register: McpOAuth["Service"]["register"] = (metadata) =>
+  const register: McpOAuth["Service"]["register"] = (metadata, request) =>
     Effect.gen(function* () {
+      const callerKey = extractCallerRateKey(request);
+      const globalRegisterCap =
+        rateLimits.maxGlobalRegistrationsPerWindow ??
+        Math.max(rateLimits.maxRegistrationsPerWindow * 10, 300);
+      if (
+        !(yield* consumeRateLimit(
+          `register:caller:${callerKey}`,
+          rateLimits.maxRegistrationsPerWindow,
+        )) ||
+        !(yield* consumeGlobalRateLimit("register:global", globalRegisterCap))
+      ) {
+        return yield* new AuthMcpRegistrationError({
+          error: "invalid_client_metadata",
+          error_description: "Too many client registration requests. Try again shortly.",
+        });
+      }
       const rawName = metadata.client_name?.trim() ?? "";
       const name = (rawName.length > 0 ? rawName : DEFAULT_CLIENT_NAME).slice(
         0,
@@ -417,6 +525,11 @@ const make = Effect.gen(function* () {
         const next = new Map(
           Array.from(current).filter(([, pending]) => pending.expiresAtMs > now),
         );
+        while (next.size >= MAX_PENDING_AUTH_CODES) {
+          const oldestKey = next.keys().next().value;
+          if (oldestKey === undefined) break;
+          next.delete(oldestKey);
+        }
         next.set(code, {
           clientId: authorization.client.clientId,
           clientName: authorization.client.name,
@@ -433,6 +546,21 @@ const make = Effect.gen(function* () {
 
   const approve: McpOAuth["Service"]["approve"] = (input) =>
     Effect.gen(function* () {
+      const callerKey = extractCallerRateKey(input.request);
+      const globalApproveCap =
+        rateLimits.maxGlobalApprovalsPerWindow ??
+        Math.max(rateLimits.maxApprovalsPerWindow * 10, 300);
+      if (
+        !(yield* consumeRateLimit(
+          `approve:caller:${callerKey}`,
+          rateLimits.maxApprovalsPerWindow,
+        )) ||
+        !(yield* consumeGlobalRateLimit("approve:global", globalApproveCap))
+      ) {
+        return yield* new McpOAuthPageError({
+          description: "Too many approval attempts. Wait a moment and try again.",
+        });
+      }
       const { decision } = input;
       if (decision._tag === "pairing-code") {
         yield* environmentAuth.consumeMcpApprovalCode(decision.code, decision.access).pipe(
@@ -486,6 +614,19 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const fail = (error: AuthMcpTokenError["error"], description: string) =>
         new AuthMcpTokenError({ error, error_description: description });
+      const callerKey = extractCallerRateKey(request);
+      const globalTokenCap =
+        rateLimits.maxGlobalTokenExchangesPerWindow ??
+        Math.max(rateLimits.maxTokenExchangesPerWindow * 10, 600);
+      if (
+        !(yield* consumeRateLimit(
+          `token:caller:${callerKey}`,
+          rateLimits.maxTokenExchangesPerWindow,
+        )) ||
+        !(yield* consumeGlobalRateLimit("token:global", globalTokenCap))
+      ) {
+        return yield* fail("invalid_grant", "Too many token exchange attempts. Try again shortly.");
+      }
       if (token.grant_type !== "authorization_code") {
         return yield* fail("unsupported_grant_type", "Only authorization_code is supported.");
       }

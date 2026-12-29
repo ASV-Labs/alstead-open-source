@@ -1,4 +1,5 @@
-import { OrchestrationDispatchCommandError } from "@t3tools/contracts";
+import { OrchestrationDispatchCommandError } from "@alstead/contracts";
+import { redactEndpointUrlCredentials } from "@alstead/shared/observability";
 import * as Crypto from "effect/Crypto";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 
@@ -107,7 +108,12 @@ import {
   type PullRequestRef,
   COWORK_WS_METHODS,
   CoworkError,
+  HALO_WS_METHODS,
+  HaloError,
   MORNING_BRIEF_WS_METHODS,
+  MorningBriefError,
+  PERSISTENT_WS_METHODS,
+  PersistentModeError,
   SECURITY_SCAN_WS_METHODS,
   SecurityScanError,
   TASK_ROUTING_WS_METHODS,
@@ -116,8 +122,8 @@ import {
   WsTaskRoutingRpcGroup,
   WsWorkshopRpcGroup,
   WsWorkspaceRpcGroup,
-} from "@t3tools/contracts";
-import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
+} from "@alstead/contracts";
+import { resolveServerBackgroundActivitySettings } from "@alstead/shared/backgroundActivitySettings";
 import {
   FetchHttpClient,
   HttpRouter,
@@ -130,6 +136,7 @@ import { RpcSerialization, RpcServer } from "effect/rpc";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
+import { normalizeHandle } from "@alstead/shared/agentAttribution";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
@@ -137,7 +144,7 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as AgentBoard from "./agentBoard/AgentBoardService.ts";
 import * as AlsteadBoardSync from "./alsteadBoardSync/AlsteadBoardSync.ts";
@@ -183,10 +190,10 @@ import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
-import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
-import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
+import * as AcpRegistrySupport from "@alstead/provider-acp-registry/server/AcpRegistrySupport";
+import * as AcpRegistryRuntimeCoordinator from "@alstead/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as ModelManifest from "./provider/ModelManifest.ts";
-import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import * as ProviderLatestVersions from "@alstead/provider-core/server/ProviderLatestVersions";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import { makeProviderInstallation } from "./provider/providerInstallation.ts";
@@ -241,7 +248,9 @@ import * as ComputerHardware from "./resourceTelemetry/ComputerHardware.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as LocalModels from "./localModels/LocalModels.ts";
 import * as CoworkService from "./cowork/CoworkService.ts";
+import * as HaloService from "./halo/HaloService.ts";
 import * as MorningBriefService from "./morningBrief/MorningBriefService.ts";
+import * as PersistentModeService from "./persistent/PersistentModeService.ts";
 import * as SecurityScanService from "./security/SecurityScanService.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
@@ -262,12 +271,12 @@ import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
-import * as RelayClient from "@t3tools/shared/relayClient";
+import * as RelayClient from "@alstead/shared/relayClient";
 import {
   sameUsageLimitCommandCoverage,
   withUsageLimitsCommands,
-} from "@t3tools/shared/usageLimits";
-import { collectLocalUsageModels } from "@t3tools/shared/usageMerge";
+} from "@alstead/shared/usageLimits";
+import { collectLocalUsageModels } from "@alstead/shared/usageMerge";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
@@ -746,6 +755,21 @@ function projectFileFailureContext(
       return unexpectedCompatibilityError(error);
   }
 }
+
+const TERMINAL_ATTACH_STREAM_BUFFER_SIZE = 256;
+
+export const makeBoundedTerminalStream = <A, E>(
+  subscribe: (listener: (event: A) => Effect.Effect<void>) => Effect.Effect<() => void, E>,
+  bufferSize: number = TERMINAL_ATTACH_STREAM_BUFFER_SIZE,
+): Stream.Stream<A, E> =>
+  Stream.callback<A, E>(
+    (queue) =>
+      Effect.acquireRelease(
+        subscribe((event) => Queue.offer(queue, event)),
+        (unsubscribe) => Effect.sync(unsubscribe),
+      ).pipe(Effect.catchCause((cause) => Queue.failCause(queue, cause))),
+    { bufferSize, strategy: "sliding" },
+  );
 
 const PROVIDER_STATUS_DEBOUNCE_MS = 200;
 
@@ -1447,6 +1471,70 @@ export const layerWsRpc = (
       const terminalTargetCwds = new Map<string, string>();
       const terminalMapKey = (threadId: string, terminalId?: string) =>
         `${threadId}:${terminalId ?? "default"}`;
+      const collectRegisteredWorkspaceRoots = Effect.gen(function* () {
+        const [projectShells, threadSnapshot] = yield* Effect.all([
+          projectStore.listShells().pipe(Effect.orElseSucceed(() => [])),
+          threadManagement.readShellSnapshot({ location: "active" }).pipe(
+            Effect.flatten,
+            Effect.orElseSucceed(() => null),
+          ),
+        ]);
+        const allowedRoots: string[] = [];
+        for (const project of projectShells) {
+          if (project.workspaceRoot) allowedRoots.push(project.workspaceRoot);
+        }
+        for (const thread of threadSnapshot?.threads ?? []) {
+          if (thread.worktreePath) allowedRoots.push(thread.worktreePath);
+        }
+        return allowedRoots;
+      });
+      const isWithinRegisteredWorkspace = (candidatePath: string) =>
+        collectRegisteredWorkspaceRoots.pipe(
+          Effect.flatMap((allowedRoots) =>
+            Effect.promise(() =>
+              SecurityScanService.isCwdWithinAllowedRoots(candidatePath, allowedRoots),
+            ),
+          ),
+        );
+      const assertRegisteredWorkspaceReadTarget = (cwd: string, relativePath: string) =>
+        Effect.gen(function* () {
+          const allowedRoots = yield* collectRegisteredWorkspaceRoots;
+          const cwdAllowed = yield* Effect.promise(() =>
+            SecurityScanService.isCwdWithinAllowedRoots(cwd, allowedRoots),
+          );
+          const trimmedRel = relativePath.trim();
+          const absoluteRelAllowed =
+            !pathService.isAbsolute(trimmedRel) ||
+            (yield* Effect.promise(() =>
+              SecurityScanService.isCwdWithinAllowedRoots(trimmedRel, allowedRoots),
+            ));
+          if (!cwdAllowed || !absoluteRelAllowed) {
+            return yield* new ProjectReadFileError({
+              cwd,
+              relativePath,
+              failure: "workspace_path_outside_root",
+              operation: "read",
+              cause: new Error(
+                "Workspace read target must be inside a registered project or active worktree.",
+              ),
+            });
+          }
+        });
+      const assertRegisteredWorkspaceWriteCwd = (cwd: string, relativePath: string) =>
+        Effect.gen(function* () {
+          const allowed = yield* isWithinRegisteredWorkspace(cwd);
+          if (!allowed) {
+            return yield* new ProjectWriteFileError({
+              cwd,
+              relativePath,
+              failure: "workspace_path_outside_root",
+              operation: "write-file",
+              cause: new Error(
+                "Workspace write target must be inside a registered project or active worktree.",
+              ),
+            });
+          }
+        });
       const assertGuestAccess = (input: {
         readonly cwd?: string | undefined;
         readonly branchName?: string | undefined;
@@ -1933,14 +2021,16 @@ export const layerWsRpc = (
               logsDirectoryPath: config.logsDir,
               localTracingEnabled: true,
               ...(config.otlpTracesUrl !== undefined
-                ? { otlpTracesUrl: config.otlpTracesUrl }
+                ? { otlpTracesUrl: redactEndpointUrlCredentials(config.otlpTracesUrl) }
                 : {}),
               otlpTracesEnabled: config.otlpTracesUrl !== undefined,
               ...(config.otlpMetricsUrl !== undefined
-                ? { otlpMetricsUrl: config.otlpMetricsUrl }
+                ? { otlpMetricsUrl: redactEndpointUrlCredentials(config.otlpMetricsUrl) }
                 : {}),
               otlpMetricsEnabled: config.otlpMetricsUrl !== undefined,
-              ...(config.otlpLogsUrl !== undefined ? { otlpLogsUrl: config.otlpLogsUrl } : {}),
+              ...(config.otlpLogsUrl !== undefined
+                ? { otlpLogsUrl: redactEndpointUrlCredentials(config.otlpLogsUrl) }
+                : {}),
               otlpLogsEnabled: config.otlpLogsUrl !== undefined,
             },
             settings,
@@ -2624,7 +2714,8 @@ export const layerWsRpc = (
                 Effect.catchTags({
                   ServerSelfUpdateError: (error) => Queue.fail(queue, error),
                 }),
-                Effect.andThen(Queue.end(queue)),
+                Effect.catchCause((cause) => Queue.failCause(queue, cause)),
+                Effect.ensuring(Queue.end(queue)),
                 Effect.forkScoped,
               ),
           ),
@@ -2875,62 +2966,118 @@ export const layerWsRpc = (
             Effect.tap(() => refreshGitStatus(input.cwd)),
           ),
         [WS_METHODS.projectsSearchEntries]: (input) =>
-          workspaceEntries.search(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectSearchEntriesError({
-                  cwd: input.cwd,
-                  queryLength: input.query.length,
-                  limit: input.limit,
-                  ...projectEntriesFailureContext(cause),
-                  cause,
-                }),
+          isWithinRegisteredWorkspace(input.cwd).pipe(
+            Effect.flatMap((allowed) =>
+              allowed
+                ? workspaceEntries.search(input).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectSearchEntriesError({
+                          cwd: input.cwd,
+                          queryLength: input.query.length,
+                          limit: input.limit,
+                          ...projectEntriesFailureContext(cause),
+                          cause,
+                        }),
+                    ),
+                  )
+                : Effect.fail(
+                    new ProjectSearchEntriesError({
+                      cwd: input.cwd,
+                      queryLength: input.query.length,
+                      limit: input.limit,
+                      failure: "directory_list_failed",
+                      detail:
+                        "Workspace search target must be inside a registered project or active worktree.",
+                      cause: new Error(
+                        "Workspace search target must be inside a registered project or active worktree.",
+                      ),
+                    }),
+                  ),
             ),
           ),
         [WS_METHODS.projectsSearchContents]: (input) =>
-          workspaceEntries.searchContents(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectSearchContentsError({
-                  cwd: input.cwd,
-                  queryLength: input.query.length,
-                  limit: input.limit,
-                  ...projectEntriesFailureContext(cause),
-                  cause,
-                }),
+          isWithinRegisteredWorkspace(input.cwd).pipe(
+            Effect.flatMap((allowed) =>
+              allowed
+                ? workspaceEntries.searchContents(input).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectSearchContentsError({
+                          cwd: input.cwd,
+                          queryLength: input.query.length,
+                          limit: input.limit,
+                          ...projectEntriesFailureContext(cause),
+                          cause,
+                        }),
+                    ),
+                  )
+                : Effect.fail(
+                    new ProjectSearchContentsError({
+                      cwd: input.cwd,
+                      queryLength: input.query.length,
+                      limit: input.limit,
+                      failure: "directory_list_failed",
+                      detail:
+                        "Workspace content search target must be inside a registered project or active worktree.",
+                      cause: new Error(
+                        "Workspace content search target must be inside a registered project or active worktree.",
+                      ),
+                    }),
+                  ),
             ),
           ),
         [WS_METHODS.projectsListEntries]: (input) =>
-          workspaceEntries.list(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectListEntriesError({
-                  ...input,
-                  ...projectEntriesFailureContext(cause),
-                  cause,
-                }),
+          isWithinRegisteredWorkspace(input.cwd).pipe(
+            Effect.flatMap((allowed) =>
+              allowed
+                ? workspaceEntries.list(input).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectListEntriesError({
+                          ...input,
+                          ...projectEntriesFailureContext(cause),
+                          cause,
+                        }),
+                    ),
+                  )
+                : Effect.fail(
+                    new ProjectListEntriesError({
+                      ...input,
+                      failure: "directory_list_failed",
+                      detail:
+                        "Workspace list target must be inside a registered project or active worktree.",
+                      cause: new Error(
+                        "Workspace list target must be inside a registered project or active worktree.",
+                      ),
+                    }),
+                  ),
             ),
           ),
         [WS_METHODS.projectsReadFile]: (input) =>
-          assertGuestAccess({
-            cwd: input.cwd,
-            operation: "read",
-          }).pipe(
+          assertRegisteredWorkspaceReadTarget(input.cwd, input.relativePath).pipe(
             Effect.andThen(
               assertGuestAccess({
-                cwd: pathService.resolve(input.cwd, input.relativePath),
+                cwd: input.cwd,
                 operation: "read",
-              }),
-            ),
-            Effect.mapError(
-              (cause) =>
-                new ProjectReadFileError({
-                  cwd: input.cwd,
-                  relativePath: input.relativePath,
-                  failure: "operation_failed",
-                  operation: "read",
-                  cause,
-                }),
+              }).pipe(
+                Effect.andThen(
+                  assertGuestAccess({
+                    cwd: pathService.resolve(input.cwd, input.relativePath),
+                    operation: "read",
+                  }),
+                ),
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectReadFileError({
+                      cwd: input.cwd,
+                      relativePath: input.relativePath,
+                      failure: "operation_failed",
+                      operation: "read",
+                      cause,
+                    }),
+                ),
+              ),
             ),
             Effect.andThen(
               workspaceFileSystem.readFile(input).pipe(
@@ -2946,25 +3093,29 @@ export const layerWsRpc = (
             ),
           ),
         [WS_METHODS.projectsWriteFile]: (input) =>
-          assertGuestAccess({
-            cwd: input.cwd,
-            operation: "write",
-          }).pipe(
+          assertRegisteredWorkspaceWriteCwd(input.cwd, input.relativePath).pipe(
             Effect.andThen(
               assertGuestAccess({
-                cwd: pathService.resolve(input.cwd, input.relativePath),
+                cwd: input.cwd,
                 operation: "write",
-              }),
-            ),
-            Effect.mapError(
-              (cause) =>
-                new ProjectWriteFileError({
-                  cwd: input.cwd,
-                  relativePath: input.relativePath,
-                  failure: "operation_failed",
-                  operation: "write-file",
-                  cause,
-                }),
+              }).pipe(
+                Effect.andThen(
+                  assertGuestAccess({
+                    cwd: pathService.resolve(input.cwd, input.relativePath),
+                    operation: "write",
+                  }),
+                ),
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectWriteFileError({
+                      cwd: input.cwd,
+                      relativePath: input.relativePath,
+                      failure: "operation_failed",
+                      operation: "write-file",
+                      cause,
+                    }),
+                ),
+              ),
             ),
             Effect.andThen(
               workspaceFileSystem.writeFile(input).pipe(
@@ -3182,11 +3333,8 @@ export const layerWsRpc = (
           );
         },
         [WS_METHODS.terminalAttach]: (input) =>
-          Stream.callback<TerminalAttachStreamEvent, TerminalError>((queue) =>
-            Effect.acquireRelease(
-              terminalManager.attachStream(input, (event) => Queue.offer(queue, event)),
-              (unsubscribe) => Effect.sync(unsubscribe),
-            ).pipe(Effect.catchCause((cause) => Queue.failCause(queue, cause))),
+          makeBoundedTerminalStream<TerminalAttachStreamEvent, TerminalError>((listener) =>
+            terminalManager.attachStream(input, listener),
           ),
         [WS_METHODS.terminalWrite]: (input) => {
           const terminalId = input.terminalId ?? "default";
@@ -3237,25 +3385,16 @@ export const layerWsRpc = (
             ),
           ),
         [WS_METHODS.terminalObserve]: (input) =>
-          Stream.callback<TerminalAttachStreamEvent, TerminalError>((queue) =>
-            Effect.acquireRelease(
-              terminalManager.observeStream(input, (event) => Queue.offer(queue, event)),
-              (unsubscribe) => Effect.sync(unsubscribe),
-            ).pipe(Effect.catchCause((cause) => Queue.failCause(queue, cause))),
+          makeBoundedTerminalStream<TerminalAttachStreamEvent, TerminalError>((listener) =>
+            terminalManager.observeStream(input, listener),
           ),
         [WS_METHODS.subscribeTerminalEvents]: (_input) =>
-          Stream.callback<TerminalEvent>((queue) =>
-            Effect.acquireRelease(
-              terminalManager.subscribe((event) => Queue.offer(queue, event)),
-              (unsubscribe) => Effect.sync(unsubscribe),
-            ),
+          makeBoundedTerminalStream<TerminalEvent, never>((listener) =>
+            terminalManager.subscribe(listener),
           ),
         [WS_METHODS.subscribeTerminalMetadata]: (_input) =>
-          Stream.callback<TerminalMetadataStreamEvent>((queue) =>
-            Effect.acquireRelease(
-              terminalManager.subscribeMetadata((event) => Queue.offer(queue, event)),
-              (unsubscribe) => Effect.sync(unsubscribe),
-            ),
+          makeBoundedTerminalStream<TerminalMetadataStreamEvent, never>((listener) =>
+            terminalManager.subscribeMetadata(listener),
           ),
         [WS_METHODS.previewOpen]: (input) => previewManager.open(input),
         [WS_METHODS.previewNavigate]: (input) => previewManager.navigate(input),
@@ -3521,12 +3660,54 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
                 message: `Only the host owner can ${action}.`,
               }),
             );
+      const requireMorningBriefHostOwner = (action: string) =>
+        isHostOwner
+          ? Effect.void
+          : Effect.fail(
+              new MorningBriefError({
+                code: "access_denied",
+                message: `Only the host owner can ${action}.`,
+              }),
+            );
       const agentBoard = yield* AgentBoard.AgentBoardService;
       const alsteadBoardSync = yield* AlsteadBoardSync.AlsteadBoardSync;
       const localModels = yield* LocalModels.LocalModels;
       const morningBrief = yield* MorningBriefService.MorningBriefService;
       const securityScan = yield* SecurityScanService.SecurityScanService;
       const cowork = yield* CoworkService.CoworkService;
+      const persistentOption = yield* Effect.serviceOption(
+        PersistentModeService.PersistentModeService,
+      );
+      const requirePersistentService: Effect.Effect<
+        PersistentModeService.PersistentModeService["Service"],
+        PersistentModeError
+      > = Option.isSome(persistentOption)
+        ? Effect.succeed(persistentOption.value)
+        : Effect.fail(
+            new PersistentModeError({
+              code: "internal_error",
+              message: "PersistentModeService is not initialized on this server.",
+            }),
+          );
+      const haloOption = yield* Effect.serviceOption(HaloService.HaloService);
+      const requireHaloService: Effect.Effect<HaloService.HaloServiceShape, HaloError> =
+        Option.isSome(haloOption)
+          ? Effect.succeed(haloOption.value)
+          : Effect.fail(
+              new HaloError({
+                code: "helper_unavailable",
+                message: "HALO service is not initialized on this server.",
+              }),
+            );
+      const requireHaloHostOwner = (action: string) =>
+        isHostOwner
+          ? Effect.void
+          : Effect.fail(
+              new HaloError({
+                code: "permission_denied",
+                message: `Only the host owner can ${action}.`,
+              }),
+            );
       const serverSettingsOption = yield* Effect.serviceOption(
         ServerSettings.ServerSettingsService,
       );
@@ -3546,7 +3727,44 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
         : Effect.succeed([] as ReadonlyArray<string>);
       const projects = yield* ProjectStore.ProjectStoreV2;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const sessionStoreOption = yield* Effect.serviceOption(SessionStore.SessionStore);
       const localComputeTelemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
+
+      const resolveGuestBoundPrincipalId = (input: {
+        readonly ownerHandle: string;
+        readonly agentId: string;
+      }): Effect.Effect<string | undefined> =>
+        Option.isNone(sessionStoreOption)
+          ? Effect.succeed(undefined)
+          : Effect.suspend(() => sessionStoreOption.value.listActive()).pipe(
+              Effect.map((activeSessions) => {
+                const ownerNorm = normalizeHandle(input.ownerHandle);
+                const agentRaw = input.agentId.trim();
+                const agentNorm = normalizeHandle(agentRaw);
+                const candidates = activeSessions.filter((candidate) => {
+                  if (candidate.scopes.includes(AuthAccessWriteScope)) return false;
+                  if (candidate.sessionId === agentRaw) return true;
+                  const subjectNorm = candidate.subject.trim()
+                    ? normalizeHandle(candidate.subject)
+                    : "";
+                  const labelNorm = candidate.client.label?.trim()
+                    ? normalizeHandle(candidate.client.label)
+                    : "";
+                  return (
+                    (subjectNorm.length > 0 &&
+                      (subjectNorm === ownerNorm || subjectNorm === agentNorm)) ||
+                    (labelNorm.length > 0 && (labelNorm === ownerNorm || labelNorm === agentNorm))
+                  );
+                });
+                return candidates.length === 1 ? candidates[0]!.sessionId : undefined;
+              }),
+              Effect.catchCause(() => Effect.succeed(undefined)),
+            );
+
+      const callerHandleNorms = new Set<string>([normalizeHandle(session.sessionId)]);
+      if (session.subject.trim().length > 0) {
+        callerHandleNorms.add(normalizeHandle(session.subject));
+      }
 
       const assertRegisteredScanCwd = (cwd: string) =>
         Effect.gen(function* () {
@@ -3598,12 +3816,55 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
         [WS_METHODS.localModelsPull]: (input) => localModels.pull(input.tag),
         [WS_METHODS.localModelsPullStatus]: (_input) => localModels.pullStatus,
         [WS_METHODS.localModelsCheck]: (input) => localModels.check(input.tag),
-        [MORNING_BRIEF_WS_METHODS.morningBriefGetLatest]: (_input) => morningBrief.getLatest(),
+        [MORNING_BRIEF_WS_METHODS.morningBriefGetLatest]: (_input) =>
+          morningBrief.getLatest().pipe(
+            Effect.map((state) =>
+              isHostOwner
+                ? state
+                : {
+                    policy: state.policy,
+                    // Never expose host escalations, private project pulses, or other guests'
+                    // worktrees to non-owner callers.
+                    latest: null,
+                  },
+            ),
+          ),
         [MORNING_BRIEF_WS_METHODS.morningBriefGenerateNow]: (input) =>
-          morningBrief.generateNow(input),
+          requireMorningBriefHostOwner("generate the host Morning Brief").pipe(
+            Effect.andThen(morningBrief.generateNow(input)),
+          ),
         [MORNING_BRIEF_WS_METHODS.morningBriefUpdatePolicy]: (input) =>
-          morningBrief.updatePolicy(input),
-        [MORNING_BRIEF_WS_METHODS.morningBriefDismiss]: (input) => morningBrief.dismiss(input),
+          requireMorningBriefHostOwner("update the host Morning Brief policy").pipe(
+            Effect.andThen(morningBrief.updatePolicy(input)),
+          ),
+        [MORNING_BRIEF_WS_METHODS.morningBriefDismiss]: (input) =>
+          requireMorningBriefHostOwner("dismiss the host Morning Brief").pipe(
+            Effect.andThen(morningBrief.dismiss(input)),
+          ),
+        [PERSISTENT_WS_METHODS.persistentGetCapabilities]: (_input) =>
+          requirePersistentService.pipe(Effect.flatMap((svc) => svc.getCapabilities)),
+        [PERSISTENT_WS_METHODS.persistentListSessions]: (input) =>
+          requirePersistentService.pipe(Effect.flatMap((svc) => svc.listSessions(input))),
+        [PERSISTENT_WS_METHODS.persistentGetSession]: (input) =>
+          requirePersistentService.pipe(Effect.flatMap((svc) => svc.getSession(input.sessionId))),
+        [PERSISTENT_WS_METHODS.persistentReadArtifact]: (input) =>
+          requirePersistentService.pipe(Effect.flatMap((svc) => svc.readArtifact(input))),
+        [PERSISTENT_WS_METHODS.persistentCreateSession]: (input) =>
+          requirePersistentService.pipe(Effect.flatMap((svc) => svc.createSession(input))),
+        [PERSISTENT_WS_METHODS.persistentPauseSession]: (input) =>
+          requirePersistentService.pipe(Effect.flatMap((svc) => svc.pauseSession(input.sessionId))),
+        [PERSISTENT_WS_METHODS.persistentResumeSession]: (input) =>
+          requirePersistentService.pipe(
+            Effect.flatMap((svc) => svc.resumeSession(input.sessionId)),
+          ),
+        [PERSISTENT_WS_METHODS.persistentCancelSession]: (input) =>
+          requirePersistentService.pipe(
+            Effect.flatMap((svc) => svc.cancelSession(input.sessionId)),
+          ),
+        [PERSISTENT_WS_METHODS.persistentSteerSession]: (input) =>
+          requirePersistentService.pipe(Effect.flatMap((svc) => svc.steerSession(input))),
+        [PERSISTENT_WS_METHODS.persistentExtendDeadline]: (input) =>
+          requirePersistentService.pipe(Effect.flatMap((svc) => svc.extendDeadline(input))),
         [SECURITY_SCAN_WS_METHODS.securityScanRun]: (input) =>
           assertRegisteredScanCwd(input.cwd).pipe(
             Effect.andThen(readServerWatchlist),
@@ -3626,17 +3887,55 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
           assertRegisteredScanCwd(input.cwd).pipe(
             Effect.andThen(securityScan.allowlistFinding(input)),
           ),
-        [COWORK_WS_METHODS.coworkListPolicies]: (_input) => cowork.listPolicies(),
+        [COWORK_WS_METHODS.coworkListPolicies]: (_input) =>
+          cowork.listPolicies().pipe(
+            Effect.map((policies) =>
+              isHostOwner
+                ? policies
+                : policies
+                    .filter(
+                      (policy) =>
+                        policy.accessTier !== "L0" &&
+                        (policy.allowedHandles.length === 0 ||
+                          policy.allowedHandles.some((allowed) =>
+                            callerHandleNorms.has(normalizeHandle(allowed)),
+                          )),
+                    )
+                    .map((policy) => ({
+                      ...policy,
+                      // Never expose host filesystem paths or other tenants' allowlist handles to non-owner callers.
+                      projectCwd: "",
+                      allowedHandles: [],
+                    })),
+            ),
+          ),
         [COWORK_WS_METHODS.coworkUpsertPolicy]: (input) =>
           requireHostOwner("modify Co-Work project policies").pipe(
             Effect.andThen(assertRegisteredCoworkCwd(input.projectCwd)),
             Effect.andThen(cowork.upsertPolicy(input)),
           ),
-        [COWORK_WS_METHODS.coworkListGuestSessions]: (input) => cowork.listGuestSessions(input),
+        [COWORK_WS_METHODS.coworkListGuestSessions]: (input) =>
+          cowork
+            .listGuestSessions(input)
+            .pipe(
+              Effect.map((guestSessions) =>
+                isHostOwner
+                  ? guestSessions
+                  : guestSessions.filter(
+                      (guestSession) => guestSession.boundPrincipalId === session.sessionId,
+                    ),
+              ),
+            ),
         [COWORK_WS_METHODS.coworkCreateGuestSession]: (input) =>
           requireHostOwner("create Co-Work guest sessions").pipe(
             Effect.andThen(assertRegisteredCoworkCwd(input.projectCwd)),
-            Effect.andThen(cowork.createGuestSession(input)),
+            Effect.andThen(resolveGuestBoundPrincipalId(input)),
+            Effect.flatMap((boundPrincipalId) =>
+              cowork.createGuestSession(
+                input,
+                boundPrincipalId !== undefined ? { boundPrincipalId } : undefined,
+              ),
+            ),
           ),
         [COWORK_WS_METHODS.coworkFreezeGuestSession]: (input) =>
           requireHostOwner("freeze Co-Work guest sessions").pipe(
@@ -3649,20 +3948,150 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
         [COWORK_WS_METHODS.coworkQuery]: (input) =>
           assertRegisteredCoworkCwd(input.projectCwd).pipe(
             Effect.andThen(
-              withServerSettings(
-                cowork.query(input, {
-                  authenticatedCallerId: session.sessionId,
-                  ...(session.subject.trim() ? { authenticatedCallerLabel: session.subject } : {}),
-                  isHostOwner,
-                }),
-              ),
+              Effect.suspend(() => {
+                const callerLabel = session.subject.trim() || undefined;
+                const hopToken =
+                  CoworkService.extractHopTokenFromCallerAgentId(input.callerAgentId) ??
+                  cowork.resolveActiveHopToken?.(session.sessionId, callerLabel);
+                return withServerSettings(
+                  cowork.query(input, {
+                    authenticatedCallerId: session.sessionId,
+                    ...(callerLabel !== undefined ? { authenticatedCallerLabel: callerLabel } : {}),
+                    isHostOwner,
+                    ...(hopToken !== undefined ? { hopToken } : {}),
+                  }),
+                );
+              }),
             ),
           ),
-        [COWORK_WS_METHODS.coworkListEscalations]: (input) => cowork.listEscalations(input),
+        [COWORK_WS_METHODS.coworkListEscalations]: (input) =>
+          requireHostOwner("list Co-Work escalations").pipe(
+            Effect.andThen(cowork.listEscalations(input)),
+          ),
         [COWORK_WS_METHODS.coworkResolveEscalation]: (input) =>
           requireHostOwner("resolve Co-Work escalations").pipe(
             Effect.andThen(withServerSettings(cowork.resolveEscalation(input))),
           ),
+        [HALO_WS_METHODS.haloGetState]: (_input) =>
+          requireHaloService.pipe(
+            Effect.flatMap((halo) => halo.getState),
+            Effect.map((state) =>
+              isHostOwner
+                ? state
+                : {
+                    ...state,
+                    helperPath: null,
+                    lastError: null,
+                    lease: null,
+                    pendingApprovals: [],
+                    activeGrants: [],
+                    recentEvents: [],
+                    workflows: [],
+                    settings: { ...state.settings, customHandsOffApps: [] },
+                  },
+            ),
+          ),
+        [HALO_WS_METHODS.haloSetArmed]: (input) =>
+          requireHaloHostOwner("arm or disarm HALO").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.setArmed(input)),
+          ),
+        [HALO_WS_METHODS.haloKill]: (input) =>
+          requireHaloHostOwner("trigger HALO emergency kill").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.kill(input)),
+          ),
+        [HALO_WS_METHODS.haloUpdateSettings]: (input) =>
+          requireHaloHostOwner("update HALO settings").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.updateSettings(input)),
+          ),
+        [HALO_WS_METHODS.haloCheckPermissions]: (_input) =>
+          requireHaloHostOwner("check host HALO permissions").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.checkPermissions),
+          ),
+        [HALO_WS_METHODS.haloRequestPermission]: (input) =>
+          requireHaloHostOwner("request macOS HALO permissions").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.requestPermission(input)),
+          ),
+        [HALO_WS_METHODS.haloRestartHelpers]: (_input) =>
+          requireHaloHostOwner("restart HALO helpers").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.restartHelpers),
+          ),
+        [HALO_WS_METHODS.haloResolveApproval]: (input) =>
+          requireHaloHostOwner("approve or deny HALO actions").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.resolveApproval(input)),
+          ),
+        [HALO_WS_METHODS.haloRevokeGrant]: (input) =>
+          requireHaloHostOwner("revoke HALO grants").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.revokeGrant(input)),
+          ),
+        [HALO_WS_METHODS.haloClearAnnotations]: (_input) =>
+          requireHaloHostOwner("clear HALO overlay annotations").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.clearAnnotations),
+          ),
+        [HALO_WS_METHODS.haloTestScreenshot]: (input) =>
+          requireHaloHostOwner("capture a HALO test screenshot").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.testScreenshot(input)),
+          ),
+        [HALO_WS_METHODS.haloTestLocate]: (input) =>
+          requireHaloHostOwner("test HALO semantic grounding").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.testLocate(input)),
+          ),
+        [HALO_WS_METHODS.haloLiveContext]: (_input) =>
+          requireHaloHostOwner("read live HALO screen context").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.getLiveContext),
+          ),
+        [HALO_WS_METHODS.haloRunLocalProcedure]: (input) =>
+          requireHaloHostOwner("run a HALO local procedure").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.runLocalProcedure(input)),
+          ),
+        [HALO_WS_METHODS.haloSaveWorkflow]: (input) =>
+          requireHaloHostOwner("save a HALO workflow").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.saveWorkflow(input)),
+          ),
+        [HALO_WS_METHODS.haloDeleteWorkflow]: (input) =>
+          requireHaloHostOwner("delete a HALO workflow").pipe(
+            Effect.andThen(requireHaloService),
+            Effect.flatMap((halo) => halo.deleteWorkflow(input)),
+          ),
+        [HALO_WS_METHODS.haloSubscribeState]: (_input) =>
+          Option.isSome(haloOption)
+            ? haloOption.value.stateStream.pipe(
+                Stream.map((state) =>
+                  isHostOwner
+                    ? state
+                    : {
+                        ...state,
+                        helperPath: null,
+                        lastError: null,
+                        lease: null,
+                        pendingApprovals: [],
+                        activeGrants: [],
+                        recentEvents: [],
+                        workflows: [],
+                        settings: { ...state.settings, customHandsOffApps: [] },
+                      },
+                ),
+              )
+            : Stream.empty,
+        [HALO_WS_METHODS.haloSubscribeOverlay]: (_input) =>
+          !isHostOwner
+            ? Stream.fail(rpcAuthorizationError(AuthAccessWriteScope))
+            : Option.isSome(haloOption)
+              ? haloOption.value.overlayStream
+              : Stream.empty,
         [TASK_ROUTING_WS_METHODS.localComputeBenchmarkModels]: (input) =>
           localComputeTelemetry.benchmarkLocalModels(input),
       });

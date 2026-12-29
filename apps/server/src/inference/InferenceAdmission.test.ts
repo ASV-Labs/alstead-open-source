@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { type InferenceRequestPurpose, InferenceServerId, ThreadId } from "@t3tools/contracts";
+import { type InferenceRequestPurpose, InferenceServerId, ThreadId } from "@alstead/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -168,3 +168,144 @@ it.effect("the last queue published is the latest, even when publishes race", ()
     });
   }),
 );
+
+it.effect("reports accurate active, waiting, and interactive counts via getQueueStats", () =>
+  Effect.gen(function* () {
+    const { admission, request } = yield* setup(1);
+    expect(yield* admission.getQueueStats!(server)).toEqual({
+      activeCount: 0,
+      waitingCount: 0,
+      interactiveCount: 0,
+    });
+    const bg = yield* request("bg", "background");
+    yield* Deferred.await(bg.admitted);
+    expect(yield* admission.getQueueStats!(server)).toEqual({
+      activeCount: 1,
+      waitingCount: 0,
+      interactiveCount: 0,
+    });
+    const interactive = yield* request("chat", "interactive");
+    expect(yield* admission.getQueueStats!(server)).toEqual({
+      activeCount: 1,
+      waitingCount: 1,
+      interactiveCount: 1,
+    });
+    yield* Deferred.succeed(bg.done, undefined);
+    yield* Deferred.await(interactive.admitted);
+    expect(yield* admission.getQueueStats!(server)).toEqual({
+      activeCount: 1,
+      waitingCount: 0,
+      interactiveCount: 1,
+    });
+    yield* Deferred.succeed(interactive.done, undefined);
+    yield* Fiber.join(interactive.fiber);
+    expect(yield* admission.getQueueStats!(server)).toEqual({
+      activeCount: 0,
+      waitingCount: 0,
+      interactiveCount: 0,
+    });
+  }),
+);
+
+it.effect("orders interactive ahead of persistent, and persistent ahead of background", () =>
+  Effect.gen(function* () {
+    const { order, request } = yield* setup(1);
+    const holder = yield* request("holder", "background");
+    yield* Deferred.await(holder.admitted);
+
+    const bg = yield* request("bg", "background");
+    const persistent = yield* request("persistent", "persistent");
+    const chat = yield* request("chat", "interactive");
+
+    yield* Deferred.succeed(holder.done, undefined);
+    yield* Deferred.await(chat.admitted);
+    yield* Deferred.succeed(chat.done, undefined);
+    yield* Deferred.await(persistent.admitted);
+    yield* Deferred.succeed(persistent.done, undefined);
+    yield* Deferred.await(bg.admitted);
+    yield* Deferred.succeed(bg.done, undefined);
+
+    yield* Effect.all(
+      [holder, chat, persistent, bg].map((r) => Fiber.join(r.fiber)),
+      {
+        discard: true,
+      },
+    );
+    expect(order).toEqual(["holder", "chat", "persistent", "bg"]);
+  }),
+);
+
+it("evaluates pre-flight Unified Memory and discrete VRAM model-fit guardrails accurately", () => {
+  const GIB = 1024 ** 3;
+  // Oversized 42 GB model on 32 GB Unified RAM with 18 GB free -> downgrade
+  const oversized = InferenceAdmission.evaluateMemoryFitGuardrail({
+    model: {
+      id: "deepseek-r1:70b",
+      sizeBytes: 42 * GIB,
+      servedContextWindow: 32_768,
+    },
+    memory: {
+      totalGb: 32,
+      availableGb: 18,
+      pressure: "normal",
+      unifiedMemory: true,
+    },
+  });
+  expect(oversized.action).toBe("downgrade");
+  expect(oversized.fit).toBe(false);
+  expect(oversized.reason).toContain("exceeds available memory headroom");
+
+  // Compact 5 GB model with 24 GB free -> allow
+  const fits = InferenceAdmission.evaluateMemoryFitGuardrail({
+    model: {
+      id: "qwen3:8b",
+      sizeBytes: 5 * GIB,
+      servedContextWindow: 32_768,
+    },
+    memory: {
+      totalGb: 64,
+      availableGb: 24,
+      pressure: "normal",
+      unifiedMemory: true,
+    },
+  });
+  expect(fits.action).toBe("allow");
+  expect(fits.fit).toBe(true);
+
+  // Critical pressure with already-resident model -> warn (does not force eviction)
+  const residentCritical = InferenceAdmission.evaluateMemoryFitGuardrail({
+    model: {
+      id: "qwen3-coder:30b",
+      sizeBytes: 18 * GIB,
+      servedContextWindow: 32_768,
+    },
+    memory: {
+      totalGb: 32,
+      availableGb: 4,
+      pressure: "critical",
+      unifiedMemory: true,
+    },
+    alreadyResident: true,
+  });
+  expect(residentCritical.action).toBe("warn");
+  expect(residentCritical.fit).toBe(true);
+
+  // Discrete NVIDIA 12 GB VRAM (2 GB used -> 9 GB headroom) with 14 GB model -> downgrade
+  const nvidiaOversized = InferenceAdmission.evaluateMemoryFitGuardrail({
+    model: {
+      id: "qwen3:32b",
+      sizeBytes: 14 * GIB,
+      servedContextWindow: 16_384,
+    },
+    memory: {
+      totalGb: 64,
+      availableGb: 48,
+      vramTotalGb: 12,
+      vramUsedGb: 2,
+      pressure: "normal",
+      unifiedMemory: false,
+    },
+  });
+  expect(nvidiaOversized.action).toBe("downgrade");
+  expect(nvidiaOversized.availableHeadroomGb).toBe(9);
+});

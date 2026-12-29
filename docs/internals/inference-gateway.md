@@ -10,7 +10,7 @@ registry, adapters and the request log; keep them when changing any of them.
 - A harness holds only a gateway credential, minted with its MCP credential
   ([`McpSessionRegistry`](../../apps/server/src/mcp/McpSessionRegistry.ts)), borrowed for
   discovery and text generation, or held by an instance for a harness process its threads share.
-  It reaches the harness through the process environment (`T3_GATEWAY_TOKEN`), never argv or a
+  It reaches the harness through the process environment (`ALSTEAD_GATEWAY_TOKEN`), never argv or a
   settings file. MCP refuses gateway credentials and the gateway refuses MCP ones.
 - The gateway adds the server's stored key only to the registered address. Redirects are refused,
   not followed. Only the protocol headers on its allowlist cross; cookies and the caller's token

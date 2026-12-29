@@ -9,13 +9,13 @@ import {
   LOCAL_COMPUTE_WINDOWS,
   LOCAL_COMPUTE_WINDOW_LABELS,
   localComputeCachedShare,
-} from "@t3tools/client-runtime/state/inference-presentation";
+} from "@alstead/client-runtime/state/inference-presentation";
 import {
   AuthOrchestrationReadScope,
   type EnvironmentId,
   type InferenceUsageWindow,
-} from "@t3tools/contracts";
-import { formatCount, formatTokens } from "@t3tools/shared/usageFormat";
+} from "@alstead/contracts";
+import { formatCount, formatTokens } from "@alstead/shared/usageFormat";
 import { AsyncResult } from "effect/reactivity";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, View, useWindowDimensions } from "react-native";

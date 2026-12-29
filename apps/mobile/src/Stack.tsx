@@ -984,7 +984,8 @@ const RootStackConfig = createWorkspaceStackNavigator({
         title: "Talk to Alstead",
         gestureEnabled: true,
         ...FORM_SHEET_PRESENTATION_OPTIONS,
-        sheetAllowedDetents: [0.68, 0.95],
+        sheetAllowedDetents: Platform.OS === "android" ? "fitToContents" : [0.68, 0.95],
+        ...(Platform.OS === "android" ? { sheetCornerRadius: 28 } : {}),
         sheetGrabberVisible: true,
       },
     }),
@@ -1061,7 +1062,7 @@ export const RootStack = RootStackConfig.with(function AdaptiveRootStack({ Navig
           ? { presentation: "card" }
           : {
               ...FORM_SHEET_PRESENTATION_OPTIONS,
-              sheetAllowedDetents: [0.92],
+              sheetAllowedDetents: [1],
               sheetGrabberVisible: true,
             };
       }}

@@ -1,6 +1,6 @@
-import type { ProviderInstanceId } from "@t3tools/contracts";
-import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
-import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import type { ProviderInstanceId } from "@alstead/contracts";
+import * as InferenceGateway from "@alstead/provider-core/server/inferenceGateway";
+import type { McpProviderSessionConfig } from "@alstead/provider-core/server/mcpSession";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";

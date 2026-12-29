@@ -4,15 +4,16 @@ import type {
   WorktreeSetupStage,
   WorktreeSetupStageId,
   WorktreeSetupStageStatus,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   WORKTREE_SETUP_DETAIL_MAX_LENGTH,
   WORKTREE_SETUP_ERROR_MAX_LENGTH,
   WORKTREE_SETUP_STAGE_ORDER,
   WORKTREE_SETUP_TAIL_LINE_MAX_LENGTH,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -80,11 +81,18 @@ export class WorktreeSetupTracker extends Context.Service<
      * Returns false when nothing is running or the setup is past cancellation.
      */
     readonly cancel: (threadId: ThreadId) => Effect.Effect<boolean>;
+    /** Holds the thread's workspace while a launch prepares its worktree; returns the release effect. */
+    readonly holdWorkspace: (threadId: ThreadId) => Effect.Effect<Effect.Effect<void>>;
+    readonly workspaceIsHeld: (threadId: ThreadId) => Effect.Effect<boolean>;
+    readonly awaitWorkspaceRelease: (threadId: ThreadId) => Effect.Effect<void>;
+    /** Why a launch with no run could not make its worktree; a new hold clears it. */
+    readonly failWorkspace: (threadId: ThreadId, detail: string) => Effect.Effect<void>;
+    readonly workspaceFailure: (threadId: ThreadId) => Effect.Effect<string | null>;
     readonly get: (threadId: ThreadId) => Effect.Effect<WorktreeSetupSnapshot | null>;
     /** Emits the current snapshot (or null) first, then every change until unsubscribed. */
     readonly stream: (threadId: ThreadId) => Stream.Stream<WorktreeSetupSnapshot | null>;
   }
->()("t3/project/WorktreeSetupTracker") {}
+>()("@alstead/server/project/WorktreeSetupTracker") {}
 
 const TAIL_LINE_LIMIT = 4;
 
@@ -124,6 +132,11 @@ export const make = Effect.gen(function* () {
     readonly snapshot: WorktreeSetupSnapshot | null;
   }>();
   const retentionFibers = new Map<ThreadId, Fiber.Fiber<void, never>>();
+  const workspaceHolds = new Map<
+    ThreadId,
+    { count: number; readonly released: Deferred.Deferred<void> }
+  >();
+  const workspaceFailures = new Map<ThreadId, string>();
   // Sequences keep increasing across setups of the same thread so a stream
   // opened during a previous setup still accepts the next one's first snapshot.
   const lastSequenceByThread = new Map<ThreadId, number>();
@@ -316,6 +329,47 @@ export const make = Effect.gen(function* () {
       return true;
     });
 
+  const holdWorkspace: WorktreeSetupTracker["Service"]["holdWorkspace"] = (threadId) =>
+    Effect.sync(() => {
+      workspaceFailures.delete(threadId);
+      const hold = workspaceHolds.get(threadId) ?? {
+        count: 0,
+        released: Deferred.makeUnsafe<void>(),
+      };
+      hold.count += 1;
+      workspaceHolds.set(threadId, hold);
+      let released = false;
+      return Effect.suspend(() => {
+        if (released) return Effect.void;
+        released = true;
+        hold.count -= 1;
+        if (hold.count > 0) return Effect.void;
+        if (workspaceHolds.get(threadId) === hold) {
+          workspaceHolds.delete(threadId);
+        }
+        return Deferred.succeed(hold.released, undefined).pipe(Effect.asVoid);
+      });
+    });
+
+  const workspaceIsHeld: WorktreeSetupTracker["Service"]["workspaceIsHeld"] = (threadId) =>
+    Effect.sync(() => workspaceHolds.has(threadId));
+
+  const awaitWorkspaceRelease: WorktreeSetupTracker["Service"]["awaitWorkspaceRelease"] = (
+    threadId,
+  ) =>
+    Effect.suspend(() => {
+      const hold = workspaceHolds.get(threadId);
+      return hold === undefined ? Effect.void : Deferred.await(hold.released);
+    });
+
+  const failWorkspace: WorktreeSetupTracker["Service"]["failWorkspace"] = (threadId, detail) =>
+    Effect.sync(() => {
+      workspaceFailures.set(threadId, detail);
+    });
+
+  const workspaceFailure: WorktreeSetupTracker["Service"]["workspaceFailure"] = (threadId) =>
+    Effect.sync(() => workspaceFailures.get(threadId) ?? null);
+
   const get: WorktreeSetupTracker["Service"]["get"] = (threadId) =>
     Ref.get(setups).pipe(Effect.map((current) => current.get(threadId)?.snapshot ?? null));
 
@@ -358,6 +412,11 @@ export const make = Effect.gen(function* () {
     finish,
     markUncancellable,
     cancel,
+    holdWorkspace,
+    workspaceIsHeld,
+    awaitWorkspaceRelease,
+    failWorkspace,
+    workspaceFailure,
     get,
     stream,
   });

@@ -3,8 +3,8 @@ import {
   type ProviderInteractionMode,
   type RuntimeMode,
   type ThreadId,
-} from "@t3tools/contracts";
-import { isMcpToolInProfile } from "@t3tools/provider-core/server/mcpToolProfile";
+} from "@alstead/contracts";
+import { isMcpToolInProfile } from "@alstead/provider-core/server/mcpToolProfile";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Struct from "effect/Struct";
@@ -36,7 +36,7 @@ import {
  * Both constructors demand this. Their private constructors only stop the type
  * checker; this also stops `Reflect.construct` and friends at runtime.
  */
-const builtHere: unique symbol = Symbol("t3/mcp/McpToolAccess/builtHere");
+const builtHere: unique symbol = Symbol("@alstead/server/mcp/McpToolAccess/builtHere");
 
 const refuseOutsideConstruction = (token: symbol) => {
   if (token !== builtHere) {
@@ -90,7 +90,7 @@ export interface ToolAudience {
    * `toLayer`. Its handlers check it themselves with
    * `requireThreadMcpCapability`, which reads the same predicate.
    */
-  readonly threadCapability?: "preview" | "device";
+  readonly threadCapability?: "preview" | "device" | "halo";
 }
 
 const readOnlyClient = () =>
@@ -394,7 +394,8 @@ export class HandlersLayer<Tools extends Record<string, Tool.Any>, EX = never, R
     const audience = handlers.#audiences.get(tool);
     return (
       audience !== undefined &&
-      isMcpToolInProfile(tool, scope.toolProfile ?? "full") &&
+      (isMcpToolInProfile(tool, scope.toolProfile ?? "full") ||
+        (audience.threadCapability === "halo" && scope.capabilities.has("halo"))) &&
       credentialRefusal(audience, scope) === undefined
     );
   }

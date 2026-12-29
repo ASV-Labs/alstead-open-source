@@ -12,11 +12,11 @@ import type {
   RuntimeMode,
   ServerProvider,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   resolveManualContinuation,
   type ManualContinuationKind,
-} from "@t3tools/shared/orchestrationV2ThreadError";
+} from "@alstead/shared/orchestrationV2ThreadError";
 
 import type { StartThreadTurnInput } from "../operations/commands.ts";
 import { humanizeSlug, resolveProviderInstanceDisplayName } from "./providerInstanceDisplay.ts";

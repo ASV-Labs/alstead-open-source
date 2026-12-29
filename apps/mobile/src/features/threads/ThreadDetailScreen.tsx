@@ -4,14 +4,14 @@ import { ThreadRecoveryCard } from "./ThreadRecoveryCard";
 import { useNavigation } from "@react-navigation/native";
 import type { WorktreeSetupCardProps } from "./worktree-setup-card";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
-import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { type EnvironmentConnectionPhase } from "@alstead/client-runtime/connection";
+import type { EnvironmentThreadShell } from "@alstead/client-runtime/state/shell";
 import type {
   CodexFeedbackSubmission,
   EnvironmentThreadStatus,
-} from "@t3tools/client-runtime/state/threads";
+} from "@alstead/client-runtime/state/threads";
 import { useKeyboardChatComposerInset, useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
-import { resolveProviderSkillsForCwd } from "@t3tools/client-runtime/providerSkills";
+import { resolveProviderSkillsForCwd } from "@alstead/client-runtime/providerSkills";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
@@ -31,26 +31,26 @@ import type {
   ServerConfig as T3ServerConfig,
   ThreadId,
   UsageLimitsReport,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   appendCodexArtifactTemplateUsePrompt,
   type CodexArtifactTemplate,
-} from "@t3tools/shared/codexArtifactTemplates";
-import type { ThreadUserInputQuestion } from "@t3tools/client-runtime/state/thread-requests";
+} from "@alstead/shared/codexArtifactTemplates";
+import type { ThreadUserInputQuestion } from "@alstead/client-runtime/state/thread-requests";
 import {
   presentPendingBackgroundWork,
   presentProviderGoal,
-} from "@t3tools/client-runtime/state/thread-execution";
-import { resolveSubagentPillSegment } from "@t3tools/client-runtime/state/thread-subagents";
+} from "@alstead/client-runtime/state/thread-execution";
+import { resolveSubagentPillSegment } from "@alstead/client-runtime/state/thread-subagents";
 import {
   formatModelSelectionEffort,
   type ProviderSubagentStatus,
-} from "@t3tools/client-runtime/state/thread-execution";
-import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
-import { isProviderNativeSubagentThread } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/thread-execution";
+import { formatModelSlugName, resolveSelectableModel } from "@alstead/shared/model";
+import { isProviderNativeSubagentThread } from "@alstead/contracts";
 import type { QueuedRunEdit } from "../../state/queued-run-edit";
 import type { FollowUpBehavior } from "../../lib/followUpBehavior";
-import type { ActiveTurnComposerAction } from "@t3tools/client-runtime/state/composer-dispatch";
+import type { ActiveTurnComposerAction } from "@alstead/client-runtime/state/composer-dispatch";
 import * as Haptics from "expo-haptics";
 import {
   memo,
@@ -93,7 +93,7 @@ import { useWorkspaceContentWidth } from "../layout/workspace-content-width";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { collectProviderUsageLimits } from "@t3tools/shared/usageLimits";
+import { collectProviderUsageLimits } from "@alstead/shared/usageLimits";
 import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import type { StatusTone } from "../../components/StatusPill";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
@@ -113,7 +113,7 @@ import {
 } from "../../state/thread-composer-error";
 import { threadEnvironment } from "../../state/threads";
 import { threadInferenceWaitAtom } from "../../state/inference";
-import { formatThreadInferenceWait } from "@t3tools/client-runtime/state/inference-activity";
+import { formatThreadInferenceWait } from "@alstead/client-runtime/state/inference-activity";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import type {
@@ -410,9 +410,16 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
   const nativeMetrics = usesNativeWorkspaceColumns ? columnMetrics : screenMetrics;
   const controlInsets = deriveBottomControlInsets(nativeMetrics);
   const tabletopSplit = deriveTabletopSplit(nativeMetrics);
-  const tabletopFeedBottomInset = tabletopSplit
-    ? tabletopSplit.lowerHeight + tabletopSplit.hingeHeight
-    : 0;
+  const tabletopFlexActive = tabletopSplit !== null && !isKeyboardVisible;
+  // Both screenMetrics (local NativeLayoutObserver inside this root View) and
+  // columnMetrics (iOS Duo/iPad transparent-header column origin at y=0) already
+  // report the horizontal hinge Y in this container's own coordinate space.
+  const tabletopUpperHeight = tabletopSplit ? Math.max(120, tabletopSplit.upperHeight) : null;
+  const tabletopHingeHeight = tabletopSplit ? Math.max(tabletopSplit.hingeHeight, 2) : 0;
+  const tabletopFeedBottomInset =
+    tabletopSplit && !tabletopFlexActive
+      ? tabletopSplit.lowerHeight + tabletopSplit.hingeHeight
+      : 0;
   const agentLabel = `${props.selectedThread.modelSelection.instanceId} agent`;
   const selectedThreadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
   const childThreadInputs = useChildThreadInputs({
@@ -1148,7 +1155,11 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
       {showContent ? (
         <View
-          style={{ flex: 1 }}
+          style={
+            tabletopFlexActive && tabletopUpperHeight !== null
+              ? { height: tabletopUpperHeight, overflow: "hidden" }
+              : { flex: 1 }
+          }
           onTouchStart={handleFeedTouchStart}
           onTouchMove={handleFeedTouchMove}
           onTouchEnd={handleFeedTouchEnd}
@@ -1197,11 +1208,15 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
               submittedMessageId={submittedMessageId}
               contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
               contentTopInset={0}
-              contentBottomInset={Math.max(
-                estimatedOverlayHeight +
-                  (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0),
-                tabletopFeedBottomInset,
-              )}
+              contentBottomInset={
+                tabletopFlexActive
+                  ? 16
+                  : Math.max(
+                      estimatedOverlayHeight +
+                        (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0),
+                      tabletopFeedBottomInset,
+                    )
+              }
               contentMaxWidth={contentMaxWidth}
               historyControls={props.historyControls}
               contentSideInsets={nativeMetrics?.safeArea}
@@ -1230,15 +1245,33 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
         />
       ) : null}
 
-      {/* Floating composer — sticks to keyboard via KeyboardStickyView */}
+      {showContent && tabletopFlexActive ? (
+        <View
+          testID="thread-tabletop-hinge"
+          className="w-full items-center justify-center bg-header"
+          style={{ height: tabletopHingeHeight }}
+        >
+          <View className="h-[1px] w-full bg-border" />
+        </View>
+      ) : null}
+
+      {/* Floating composer — sticks to keyboard via KeyboardStickyView, or docks in lower half in Tabletop Flex Mode */}
       {showContent ? (
         <KeyboardStickyView
           // iOS emits a native animated height target on both will-show and
           // will-hide, so stay subscribed for the full transition. Android
           // retains its background/resume stale-state quarantine.
-          enabled={Platform.OS === "ios" || (isKeyboardVisible && !keyboardStateSuspect)}
-          pointerEvents="box-none"
-          style={{ position: "absolute", bottom: 0, left: 0, right: 0, top: 0 }}
+          enabled={
+            !tabletopFlexActive &&
+            (Platform.OS === "ios" || (isKeyboardVisible && !keyboardStateSuspect))
+          }
+          pointerEvents={tabletopFlexActive ? "auto" : "box-none"}
+          style={
+            tabletopFlexActive
+              ? { flex: 1 }
+              : { position: "absolute", bottom: 0, left: 0, right: 0, top: 0 }
+          }
+          className={tabletopFlexActive ? "border-t border-border bg-card" : undefined}
           offset={{ closed: 0, opened: 0 }}
         >
           <ComposerPopoverHost hidden={composerSlotHidden}>
@@ -1247,15 +1280,21 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
               instead of the auto-sized host jumping to Yoga's destination. */}
             <Animated.View
               layout={COMPOSER_LAYOUT_TRANSITION}
-              pointerEvents="box-none"
+              pointerEvents={tabletopFlexActive ? "auto" : "box-none"}
               style={[
-                {
-                  position: "absolute",
-                  bottom: controlInsets.bottom,
-                  left: controlInsets.left,
-                  right: controlInsets.right,
-                },
-                composerWidthStyle,
+                tabletopFlexActive
+                  ? {
+                      flex: 1,
+                      justifyContent: "flex-end",
+                      paddingHorizontal: 8,
+                    }
+                  : {
+                      position: "absolute",
+                      bottom: controlInsets.bottom,
+                      left: controlInsets.left,
+                      right: controlInsets.right,
+                    },
+                tabletopFlexActive ? undefined : composerWidthStyle,
               ]}
             >
               {/* No paddingTop here: the overlay's measured height becomes the

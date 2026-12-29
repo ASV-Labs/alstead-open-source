@@ -111,7 +111,8 @@ class AlsteadWearableListenerService : WearableListenerService() {
     val transcript = parsed?.optNullableString("transcript")?.trim().orEmpty()
     val envId = parsed?.optNullableString("environmentId")
     val projectId = parsed?.optNullableString("projectId")
-    val cachedProjects = AmbientWidgetStore.parseProjects(AmbientWidgetStore.readAmbientStateJson(this))
+    val cachedProjects =
+      AmbientWidgetStore.parseProjects(AmbientWidgetStore.readAmbientStateJson(this))
     val matchedProject = if (envId != null || projectId != null) {
       if (envId != null && projectId != null) {
         cachedProjects.firstOrNull { it.environmentId == envId && it.projectId == projectId }
@@ -134,10 +135,7 @@ class AlsteadWearableListenerService : WearableListenerService() {
       }
       .build()
 
-    val launchIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-      setPackage(packageName)
-      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-    }
+    val launchIntent = ProjectTalkWidgetProvider.buildMainDeepLinkIntent(this, uri)
     val pendingIntent = PendingIntent.getActivity(
       this,
       WATCH_PROMPT_NOTIFICATION_ID,
@@ -175,12 +173,18 @@ class AlsteadWearableListenerService : WearableListenerService() {
     transcript: String,
     contentIntent: PendingIntent
   ): Boolean {
-    if (!canPostNotifications()) {
-      Log.w("AlsteadWearBridge", "POST_NOTIFICATIONS not granted; prompt queued without notification")
-      return false
+    val nm = if (canPostNotifications()) {
+      getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    } else {
+      Log.w(
+        "AlsteadWearBridge",
+        "POST_NOTIFICATIONS not granted; prompt queued without notification"
+      )
+      null
     }
+    if (nm == null) return false
+
     return try {
-      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val channel = NotificationChannel(
           WATCH_PROMPT_CHANNEL_ID,
@@ -217,8 +221,11 @@ class AlsteadWearableListenerService : WearableListenerService() {
     } catch (err: SecurityException) {
       Log.w("AlsteadWearBridge", "Notification permission revoked while posting watch prompt", err)
       false
-    } catch (err: Throwable) {
+    } catch (err: IllegalStateException) {
       Log.w("AlsteadWearBridge", "Could not post watch prompt notification", err)
+      false
+    } catch (err: IllegalArgumentException) {
+      Log.w("AlsteadWearBridge", "Could not build watch prompt notification", err)
       false
     }
   }

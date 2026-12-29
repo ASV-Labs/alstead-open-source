@@ -4,9 +4,9 @@ import type {
   ServerProvider,
   UsageSummary,
   UsageSummaryInput,
-} from "@t3tools/contracts";
-import { collectLocalUsageModels, isLocalUsageModel } from "@t3tools/shared/usageMerge";
-import type { ModelTotals } from "@t3tools/shared/usageMerge";
+} from "@alstead/contracts";
+import { collectLocalUsageModels, isLocalUsageModel } from "@alstead/shared/usageMerge";
+import type { ModelTotals } from "@alstead/shared/usageMerge";
 import * as Schema from "effect/Schema";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 

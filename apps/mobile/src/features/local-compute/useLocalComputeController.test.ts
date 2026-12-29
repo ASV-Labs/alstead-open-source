@@ -4,7 +4,7 @@ import {
   type AvailableLocalModel,
   type LocalComputeTelemetrySnapshot,
   type RoutingReceipt,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { resolveEffectiveLocalComputeSnapshot } from "./localComputePresentation";

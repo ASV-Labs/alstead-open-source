@@ -30,11 +30,11 @@ const alsteadPreload = `
 `;
 
 describe("desktop preload bundle verifier auth branches", () => {
-  it("picks the branch from T3CODE_ALSTEAD_AUTH_URL", () => {
+  it("picks the branch from ALSTEAD_AUTH_URL", () => {
     assert.equal(resolveAuthBranch({}), "none");
-    assert.equal(resolveAuthBranch({ T3CODE_ALSTEAD_AUTH_URL: "  " }), "none");
+    assert.equal(resolveAuthBranch({ ALSTEAD_AUTH_URL: "  " }), "none");
     assert.equal(
-      resolveAuthBranch({ T3CODE_ALSTEAD_AUTH_URL: "https://alstead.example.test" }),
+      resolveAuthBranch({ ALSTEAD_AUTH_URL: "https://alstead.example.test" }),
       "alstead",
     );
   });

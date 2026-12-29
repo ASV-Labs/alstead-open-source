@@ -2,6 +2,48 @@ import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import { parseDiffFromFile } from "@pierre/diffs";
 import type { FileDiffMetadata } from "@pierre/diffs/types";
 
+const binaryFileDiffs = new WeakSet<FileDiffMetadata>();
+const BINARY_PATCH_MARKER_RE = /^(?:Binary files .+ differ|GIT binary patch)$/m;
+
+function splitPatchFileBlocks(patch: string): string[] {
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let started = false;
+  for (const line of patch.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) {
+      if (current.length > 0) {
+        blocks.push(current.join("\n"));
+      }
+      current = [line];
+      started = true;
+      continue;
+    }
+    if (!started) continue;
+    current.push(line);
+  }
+  if (current.length > 0) {
+    blocks.push(current.join("\n"));
+  }
+  return blocks;
+}
+
+function copyBinaryFlag(source: FileDiffMetadata, target: FileDiffMetadata): FileDiffMetadata {
+  if (binaryFileDiffs.has(source)) {
+    binaryFileDiffs.add(target);
+  }
+  return target;
+}
+
+function isBinaryFileDiff(fileDiff: FileDiffMetadata): boolean {
+  if (binaryFileDiffs.has(fileDiff)) return true;
+  if (fileDiff.hunks.length > 0) return false;
+  if (fileDiff.type !== "change") return false;
+  if (fileDiff.prevMode && fileDiff.mode && fileDiff.prevMode !== fileDiff.mode) return false;
+  return Boolean(
+    fileDiff.prevObjectId && fileDiff.newObjectId && fileDiff.prevObjectId !== fileDiff.newObjectId,
+  );
+}
+
 const DIFF_THEME_NAMES = {
   light: "pierre-light",
   dark: "pierre-dark",
@@ -128,13 +170,13 @@ function hideWhitespaceChanges(file: FileDiffMetadata): FileDiffMetadata {
     unifiedDelta += next.unifiedLineCount - hunk.unifiedLineCount;
     return next;
   });
-  return {
+  return copyBinaryFlag(file, {
     ...file,
     hunks,
     splitLineCount: file.splitLineCount + splitDelta,
     unifiedLineCount: file.unifiedLineCount + unifiedDelta,
     ...(file.cacheKey ? { cacheKey: `${file.cacheKey}:ignore-whitespace` } : {}),
-  };
+  });
 }
 
 function compactPartialHunkOffsets(file: FileDiffMetadata): FileDiffMetadata {
@@ -153,13 +195,13 @@ function compactPartialHunkOffsets(file: FileDiffMetadata): FileDiffMetadata {
     return compactHunk;
   });
 
-  return {
+  return copyBinaryFlag(file, {
     ...file,
     hunks,
     splitLineCount: splitLineStart,
     unifiedLineCount: unifiedLineStart,
     ...(file.cacheKey ? { cacheKey: `${file.cacheKey}:compact-partial` } : {}),
-  };
+  });
 }
 
 export function getRenderablePatch(
@@ -177,6 +219,16 @@ export function getRenderablePatch(
       buildPatchCacheKey(normalizedPatch, cacheScope),
     );
     const sourceFiles = parsedPatches.flatMap((parsedPatch) => parsedPatch.files);
+    const patchBlocks = splitPatchFileBlocks(normalizedPatch);
+    if (patchBlocks.length === sourceFiles.length) {
+      for (let index = 0; index < sourceFiles.length; index += 1) {
+        const block = patchBlocks[index];
+        const file = sourceFiles[index];
+        if (block && file && BINARY_PATCH_MARKER_RE.test(block)) {
+          binaryFileDiffs.add(file);
+        }
+      }
+    }
     const files = sourceFiles.map((file) => {
       const filtered = options.ignoreWhitespace ? hideWhitespaceChanges(file) : file;
       return options.compactPartialHunkOffsets ? compactPartialHunkOffsets(filtered) : filtered;
@@ -304,6 +356,107 @@ export function getDiffCollapseIconClassName(fileDiff: FileDiffMetadata): string
     default:
       return "text-muted-foreground/80";
   }
+}
+
+/**
+ * Formats a parsed `FileDiffMetadata` back into a standard unified diff patch
+ * suitable for copying to the clipboard or applying with `git apply`.
+ */
+export function formatFileDiffAsUnifiedPatch(fileDiff: FileDiffMetadata): string {
+  const oldPath = fileDiff.prevName ?? fileDiff.name ?? "file";
+  const newPath = fileDiff.name ?? fileDiff.prevName ?? "file";
+  const stripTrailingNewline = (line: string) =>
+    line.endsWith("\r\n") ? line.slice(0, -2) : line.endsWith("\n") ? line.slice(0, -1) : line;
+  const isRename =
+    fileDiff.type === "rename-pure" ||
+    fileDiff.type === "rename-changed" ||
+    (fileDiff.prevName !== undefined && fileDiff.prevName !== fileDiff.name);
+  const isBinary = isBinaryFileDiff(fileDiff);
+  const oldHeader = fileDiff.type === "new" ? "/dev/null" : `a/${oldPath}`;
+  const newHeader = fileDiff.type === "deleted" ? "/dev/null" : `b/${newPath}`;
+
+  const lines: string[] = [`diff --git a/${oldPath} b/${newPath}`];
+  if (isRename) {
+    if (fileDiff.type === "rename-pure" && fileDiff.hunks.length === 0) {
+      lines.push("similarity index 100%");
+    }
+    lines.push(`rename from ${oldPath}`, `rename to ${newPath}`);
+  }
+  if (fileDiff.prevObjectId && fileDiff.newObjectId) {
+    const modeSuffix = fileDiff.mode ? ` ${fileDiff.mode}` : "";
+    lines.push(`index ${fileDiff.prevObjectId}..${fileDiff.newObjectId}${modeSuffix}`);
+  }
+
+  if (isBinary) {
+    lines.push(`Binary files ${oldHeader} and ${newHeader} differ`);
+    return `${lines.join("\n")}\n`;
+  }
+
+  if (fileDiff.type === "rename-pure" && fileDiff.hunks.length === 0) {
+    return `${lines.join("\n")}\n`;
+  }
+
+  lines.push(`--- ${oldHeader}`, `+++ ${newHeader}`);
+
+  for (const hunk of fileDiff.hunks) {
+    const header =
+      hunk.hunkSpecs?.trim() ||
+      `@@ -${hunk.deletionStart},${hunk.deletionCount} +${hunk.additionStart},${hunk.additionCount} @@${
+        hunk.hunkContext ? ` ${hunk.hunkContext}` : ""
+      }`;
+    lines.push(header);
+
+    const lastBlockIndex = hunk.hunkContent.length - 1;
+    let lastDeletionBlockIndex = -1;
+    let lastAdditionBlockIndex = -1;
+    for (let blockIndex = 0; blockIndex < hunk.hunkContent.length; blockIndex += 1) {
+      const block = hunk.hunkContent[blockIndex];
+      if (block?.type === "change") {
+        if (block.deletions > 0) lastDeletionBlockIndex = blockIndex;
+        if (block.additions > 0) lastAdditionBlockIndex = blockIndex;
+      }
+    }
+    const endsWithContext =
+      lastBlockIndex >= 0 && hunk.hunkContent[lastBlockIndex]?.type === "context";
+
+    for (let blockIndex = 0; blockIndex < hunk.hunkContent.length; blockIndex += 1) {
+      const block = hunk.hunkContent[blockIndex];
+      if (!block) continue;
+      if (block.type === "context") {
+        for (let i = 0; i < block.lines; i += 1) {
+          const line =
+            fileDiff.additionLines[block.additionLineIndex + i] ??
+            fileDiff.deletionLines[block.deletionLineIndex + i] ??
+            "";
+          lines.push(` ${stripTrailingNewline(line)}`);
+        }
+        if (
+          blockIndex === lastBlockIndex &&
+          block.lines > 0 &&
+          (hunk.noEOFCRAdditions || hunk.noEOFCRDeletions)
+        ) {
+          lines.push("\\ No newline at end of file");
+        }
+      } else {
+        for (let i = 0; i < block.deletions; i += 1) {
+          const line = fileDiff.deletionLines[block.deletionLineIndex + i] ?? "";
+          lines.push(`-${stripTrailingNewline(line)}`);
+        }
+        if (!endsWithContext && hunk.noEOFCRDeletions && blockIndex === lastDeletionBlockIndex) {
+          lines.push("\\ No newline at end of file");
+        }
+        for (let i = 0; i < block.additions; i += 1) {
+          const line = fileDiff.additionLines[block.additionLineIndex + i] ?? "";
+          lines.push(`+${stripTrailingNewline(line)}`);
+        }
+        if (!endsWithContext && hunk.noEOFCRAdditions && blockIndex === lastAdditionBlockIndex) {
+          lines.push("\\ No newline at end of file");
+        }
+      }
+    }
+  }
+
+  return `${lines.join("\n")}\n`;
 }
 
 /**

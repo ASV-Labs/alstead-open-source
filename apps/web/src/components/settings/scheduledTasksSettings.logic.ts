@@ -1,4 +1,5 @@
 import {
+  DEFAULT_RUNTIME_MODE,
   EnvironmentId,
   type ProjectId,
   ScheduledTaskId,
@@ -8,13 +9,13 @@ import {
   type RuntimeMode,
   type ProviderInteractionMode,
   type ServerSettings,
-} from "@t3tools/contracts";
-import { parseMaxDeliveryAge } from "@t3tools/client-runtime/scheduled-task-webhook";
+} from "@alstead/contracts";
+import { parseMaxDeliveryAge } from "@alstead/client-runtime/scheduled-task-webhook";
 
 import {
   resolveProjectSettings,
   type LegacyProjectSettingsFields,
-} from "@t3tools/shared/projectSettings";
+} from "@alstead/shared/projectSettings";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 
 import type { ResolvedSettingsScope } from "./settingsScope";
@@ -64,7 +65,7 @@ export interface DraftState {
   readonly startFromOrigin: boolean;
   readonly existingWorktreePath: string;
   readonly modelKey: string;
-  /** Not editable in the dialog, but preserved so editing an agent-created task keeps its modes. */
+  /** Defaulted to supervised (`approval-required`) and configurable in the editor dialog. */
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   /**
@@ -91,6 +92,32 @@ export const WEBHOOK_SIGNATURE_DEFAULTS = {
   signatureEncoding: "hex",
   signaturePrefix: "sha256=",
 } as const;
+
+export const DEFAULT_SCHEDULED_TASK_DRAFT: DraftState = {
+  editingId: null,
+  title: "",
+  prompt: "",
+  enabled: true,
+  scheduleMode: "fixed",
+  intervalMinutes: "15",
+  timeOfDay: "09:00",
+  weekdays: new Set([1, 2, 3, 4, 5]),
+  projectId: "",
+  threadId: "",
+  workspaceMode: "worktree",
+  baseRef: "main",
+  startFromOrigin: true,
+  existingWorktreePath: "",
+  modelKey: "",
+  runtimeMode: DEFAULT_RUNTIME_MODE,
+  interactionMode: "default",
+  baseModelSelection: null,
+  signatureEnabled: false,
+  ...WEBHOOK_SIGNATURE_DEFAULTS,
+  signatureSecret: "",
+  maxDeliveryAgeMinutes: "",
+  gateScript: "",
+};
 
 /** Null when the draft's webhook age limit is invalid; the caller reports it and does not save. */
 export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedule | null {

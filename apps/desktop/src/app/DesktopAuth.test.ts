@@ -1,9 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off globalFetchInEffect:off - Hosted handoff test uses a real localhost listener without an OpenAI account.
 import * as NodeHttp from "node:http";
 import * as NodePath from "@effect/platform-node/NodePath";
-import { codexAuthHandoffUrl, readCodexAuthDelivery } from "@t3tools/shared/codexAuthHandoff";
-import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import { codexAuthHandoffUrl, readCodexAuthDelivery } from "@alstead/shared/codexAuthHandoff";
+import { EnvironmentId, ProviderInstanceId } from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -81,18 +81,18 @@ const layerDesktopAuth = (
 };
 
 type BuildGlobals = typeof globalThis & {
-  __T3CODE_BUILD_ALSTEAD_AUTH_URL__?: string;
-  __T3CODE_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__?: string;
+  __ALSTEAD_BUILD_ALSTEAD_AUTH_URL__?: string;
+  __ALSTEAD_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__?: string;
 };
 
 const configureAlsteadBuild = (configured: boolean) => {
   const build = globalThis as BuildGlobals;
   if (configured) {
-    build.__T3CODE_BUILD_ALSTEAD_AUTH_URL__ = "https://alstead.example.test";
-    build.__T3CODE_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__ = "workshop-desktop";
+    build.__ALSTEAD_BUILD_ALSTEAD_AUTH_URL__ = "https://alstead.example.test";
+    build.__ALSTEAD_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__ = "workshop-desktop";
   } else {
-    delete build.__T3CODE_BUILD_ALSTEAD_AUTH_URL__;
-    delete build.__T3CODE_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__;
+    delete build.__ALSTEAD_BUILD_ALSTEAD_AUTH_URL__;
+    delete build.__ALSTEAD_BUILD_ALSTEAD_DESKTOP_CLIENT_ID__;
   }
 };
 

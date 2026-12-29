@@ -2,7 +2,7 @@
 
 import * as NodePath from "node:path";
 
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -21,6 +21,7 @@ import {
 } from "./WindowsForeground.ts";
 import { startWindowsForegroundFocusThread } from "./WindowsForegroundFocusThread.ts";
 import { isHerdPanelWindow } from "../window/HerdPanel.ts";
+import { isHaloOverlayWindow } from "../halo/HaloOverlay.ts";
 
 function windowsForegroundFocusTarget(window: Electron.BrowserWindow) {
   return {
@@ -126,7 +127,7 @@ export class ElectronWindow extends Context.Service<
       sync: (window: Electron.BrowserWindow) => Effect.Effect<void, E, R>,
     ) => Effect.Effect<void, E, R>;
   }
->()("@t3tools/desktop/electron/ElectronWindow") {}
+>()("@alstead/desktop/electron/ElectronWindow") {}
 
 /** @public Service construction is part of the canonical Effect module API. */
 export const make = Effect.gen(function* () {
@@ -184,9 +185,11 @@ export const make = Effect.gen(function* () {
       return main;
     }
 
-    // The Herd panel is never "the main window", even when it is the only one.
+    // The Herd panel and HALO overlay are never "the main window", even when they are the only ones.
     const first = Option.fromNullishOr(
-      (yield* listWindows).find((window) => !isHerdPanelWindow(window)) ?? null,
+      (yield* listWindows).find(
+        (window) => !isHerdPanelWindow(window) && !isHaloOverlayWindow(window),
+      ) ?? null,
     );
     if (Option.isNone(first) || (yield* isWindowDestroyed(first.value))) {
       return Option.none<Electron.BrowserWindow>();
@@ -209,6 +212,7 @@ export const make = Effect.gen(function* () {
     if (
       Option.isSome(focused) &&
       !isHerdPanelWindow(focused.value) &&
+      !isHaloOverlayWindow(focused.value) &&
       !(yield* isWindowDestroyed(focused.value))
     ) {
       return focused;
@@ -338,7 +342,7 @@ export const make = Effect.gen(function* () {
     sendAll: (channel, ...args) =>
       Effect.gen(function* () {
         for (const window of yield* listWindows) {
-          if (yield* isWindowDestroyed(window)) {
+          if (isHaloOverlayWindow(window) || (yield* isWindowDestroyed(window))) {
             continue;
           }
           yield* Effect.try({
@@ -383,7 +387,7 @@ export const make = Effect.gen(function* () {
     ) {
       const windows = yield* listWindows;
       for (const window of windows) {
-        if (yield* isWindowDestroyed(window)) {
+        if (isHaloOverlayWindow(window) || (yield* isWindowDestroyed(window))) {
           continue;
         }
         yield* sync(window);

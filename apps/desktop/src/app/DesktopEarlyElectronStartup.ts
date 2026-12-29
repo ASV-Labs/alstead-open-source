@@ -1,5 +1,6 @@
-import { legacyHavenHomePath, readWorkshopHomeFromEnv } from "@t3tools/shared/havenHome";
-import { fromLenientJson } from "@t3tools/shared/schemaJson";
+import { legacyHavenHomePath, readWorkshopHomeFromEnv } from "@alstead/shared/havenHome";
+import { isStrictLoopbackUrl } from "@alstead/shared/loopbackUrl";
+import { fromLenientJson } from "@alstead/shared/schemaJson";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -22,6 +23,7 @@ interface EarlyDesktopSettingsInput {
   readonly joinPath: JoinPath;
   readonly readFileString: (path: string) => string;
   readonly pathExists: (path: string) => boolean;
+  readonly isPackaged?: boolean;
 }
 
 type EarlyLinuxElectronOptionsInput = EarlyDesktopSettingsInput;
@@ -50,14 +52,18 @@ const EarlyDesktopSettingsJson = fromLenientJson(
 );
 const decodeEarlyDesktopSettingsJson = Schema.decodeSync(EarlyDesktopSettingsJson);
 
-const isDevelopmentEnvironment = (env: NodeJS.ProcessEnv): boolean =>
-  trimNonEmpty(env.VITE_DEV_SERVER_URL) !== null;
+const isDevelopmentEnvironment = (env: NodeJS.ProcessEnv, isPackaged = false): boolean => {
+  if (isPackaged) return false;
+  const raw = trimNonEmpty(env.VITE_DEV_SERVER_URL);
+  return raw !== null && isStrictLoopbackUrl(raw);
+};
 
 function resolveEarlyDesktopSettingsPath(input: {
   readonly env: NodeJS.ProcessEnv;
   readonly homeDirectory: string;
   readonly joinPath: JoinPath;
   readonly pathExists: (path: string) => boolean;
+  readonly isPackaged?: boolean;
 }): string {
   const t3Home = Option.fromUndefinedOr(readWorkshopHomeFromEnv(input.env));
   const baseDir = resolveDesktopBaseDir({
@@ -68,7 +74,7 @@ function resolveEarlyDesktopSettingsPath(input: {
   });
   const stateDir = resolveDesktopStateDir({
     baseDir,
-    isDevelopment: isDevelopmentEnvironment(input.env),
+    isDevelopment: isDevelopmentEnvironment(input.env, input.isPackaged),
     joinPath: input.joinPath,
     t3Home,
   });
@@ -163,7 +169,7 @@ export function resolveEarlyLinuxElectronOptions(
   input: EarlyLinuxElectronOptionsInput,
 ): EarlyLinuxElectronOptions {
   const preference = resolveEarlyLinuxPasswordStorePreference(input);
-  const isDevelopment = isDevelopmentEnvironment(input.env);
+  const isDevelopment = isDevelopmentEnvironment(input.env, input.isPackaged);
   return {
     isDevelopment,
     linuxWmClass: isDevelopment ? "haven-dev" : "haven",

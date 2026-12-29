@@ -1,4 +1,4 @@
-import type { RoutingReceipt, TaskLane } from "@t3tools/contracts";
+import type { RoutingReceipt, TaskLane } from "@alstead/contracts";
 import {
   BrainIcon,
   Code2Icon,

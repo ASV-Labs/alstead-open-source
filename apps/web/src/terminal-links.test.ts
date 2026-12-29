@@ -1,4 +1,4 @@
-import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+import { resolvePathLinkTarget } from "@alstead/shared/fileLinks";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -6,6 +6,8 @@ import {
   extractTerminalLinks,
   isTerminalLinkActivation,
   isTerminalUrl,
+  resolveTerminalLinkTarget,
+  sanitizeTerminalHyperlinkUri,
   type TerminalBufferLineLike,
 } from "./terminal-links";
 
@@ -241,5 +243,118 @@ describe("isTerminalLinkActivation", () => {
         "Linux",
       ),
     ).toBe(false);
+  });
+});
+
+describe("sanitizeTerminalHyperlinkUri", () => {
+  it("allows safe http and https URLs", () => {
+    expect(sanitizeTerminalHyperlinkUri("https://example.com/docs?q=1#top")).toEqual({
+      kind: "url",
+      href: "https://example.com/docs?q=1#top",
+    });
+    expect(sanitizeTerminalHyperlinkUri("HTTP://localhost:3000/status")).toEqual({
+      kind: "url",
+      href: "http://localhost:3000/status",
+    });
+  });
+
+  it("allows local file:/// and file://localhost/ URIs and decodes path and line position", () => {
+    expect(sanitizeTerminalHyperlinkUri("file:///Users/dev/my%20file.ts")).toEqual({
+      kind: "path",
+      target: "/Users/dev/my file.ts",
+      href: "file:///Users/dev/my%20file.ts",
+    });
+    expect(sanitizeTerminalHyperlinkUri("file:///Users/dev/app.ts#L42C7")).toEqual({
+      kind: "path",
+      target: "/Users/dev/app.ts:42:7",
+      href: "file:///Users/dev/app.ts#L42C7",
+    });
+    expect(sanitizeTerminalHyperlinkUri("file://localhost/tmp/report.md")).toEqual({
+      kind: "path",
+      target: "/tmp/report.md",
+      href: "file://localhost/tmp/report.md",
+    });
+    expect(sanitizeTerminalHyperlinkUri("file:///C:/Users/dev/app.ts")).toEqual({
+      kind: "path",
+      target: "C:/Users/dev/app.ts",
+      href: "file:///C:/Users/dev/app.ts",
+    });
+  });
+
+  it.each([
+    "file://evil-host/share/payload.sh",
+    "file:////evil-host/share/payload.sh",
+    "file://10.0.0.1/c$/Windows/System32",
+    "https://github.com@evil.test/login",
+    "http://user:pass@evil.test/dashboard",
+    "javascript:alert(1)",
+    "JAVASCRIPT:void(0)",
+    "data:text/html,<script>alert(1)</script>",
+    "vscode:file/etc/passwd",
+    "mailto:attacker@example.test",
+    "vbscript:msgbox(1)",
+    "ftp://example.com/file",
+    "-rf",
+    "--open-editor",
+    "https://example.com/\ninjected",
+    "https://example.com/\r\nfoo",
+    "https://example.com/\u0000null",
+    "https://example.com/\u0085c1control",
+    "https://example.com/\u009bcsi",
+    "https://example.com/\u202espoofed",
+    "https://example.com/\u2066isolate",
+    "https://example.com/\u200bzwsp",
+    "https://example.com/\ufeffbom",
+    "file:///tmp/bad%00null.ts",
+    "file:///tmp/bad%0anewline.ts",
+    "file:///tmp/bad%E2%80%AEbidi.ts",
+    "file:///%E0%A4%A",
+    "",
+    "   ",
+  ])("rejects dangerous or malformed OSC 8 URI %j", (rawUri) => {
+    expect(sanitizeTerminalHyperlinkUri(rawUri)).toBeNull();
+  });
+});
+
+describe("resolveTerminalLinkTarget", () => {
+  it("never falls through from rejected dangerous URI schemes into editor path resolution", () => {
+    for (const dangerous of [
+      "javascript:alert(1)",
+      "data:text/plain,hello",
+      "vscode:file/etc/passwd",
+      "mailto:test@example.com",
+      "file://evil-host/share/run.sh",
+      "file:////evil-host/share/run.sh",
+      "\\\\evil-host\\share\\run.sh",
+      "//evil.test/path/to/file.ts",
+      "https://github.com@evil.test/login",
+      "src/\u202efile.ts",
+      "src/\u200bfile.ts",
+      "-flag-injection",
+      "src/file.ts\u0000",
+    ]) {
+      expect(resolveTerminalLinkTarget(dangerous, "/Users/dev/project")).toBeNull();
+    }
+  });
+
+  it("resolves local file:///, http(s)://, and safe relative/Windows paths", () => {
+    expect(resolveTerminalLinkTarget("https://example.com/path", "/Users/dev/project")).toEqual({
+      kind: "url",
+      url: "https://example.com/path",
+    });
+    expect(resolveTerminalLinkTarget("file:///Users/dev/app.ts#L10", "/Users/dev/project")).toEqual(
+      {
+        kind: "path",
+        target: "/Users/dev/app.ts:10",
+      },
+    );
+    expect(resolveTerminalLinkTarget("src/main.ts:12:4", "/Users/dev/project")).toEqual({
+      kind: "path",
+      target: "/Users/dev/project/src/main.ts:12:4",
+    });
+    expect(resolveTerminalLinkTarget("C:/Users/dev/app.ts:5", "C:\\Users\\dev")).toEqual({
+      kind: "path",
+      target: "C:/Users/dev/app.ts:5",
+    });
   });
 });

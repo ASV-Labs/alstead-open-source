@@ -2,9 +2,9 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Keyboard, View } from "react-native";
 import {
   CommonActions,
+  StackActions,
   type NavigationState,
   type PartialState,
-  StackActions,
   useNavigation,
 } from "@react-navigation/native";
 import { AsyncResult } from "effect/reactivity";
@@ -37,6 +37,11 @@ import {
   isShowcaseNativeContentReady,
   subscribeToShowcaseRenderSignal,
 } from "./showcaseRenderSignal";
+import {
+  dispatchWorkspaceTabSelect,
+  getCurrentWorkspaceTab,
+  subscribeWorkspaceTabChange,
+} from "../workspace/WorkspaceTabsContext";
 import { stageShowcaseAgentActivity } from "./stageShowcaseAgentActivity";
 
 const SHOWCASE_ENABLED = process.env.EXPO_PUBLIC_SHOWCASE === "1";
@@ -44,15 +49,21 @@ const SHOWCASE_THREAD_ID = "remote-command-center";
 
 type ShowcaseResetRoute = PartialState<NavigationState>["routes"][number];
 
-function sceneFromPathname(pathname: string): ShowcaseScene | null {
+function sceneFromPathname(
+  pathname: string,
+  workspaceTab: ReturnType<typeof getCurrentWorkspaceTab>,
+): ShowcaseScene | null {
   const routePath = pathname.split(/[?#]/u, 1)[0] ?? pathname;
+  if (routePath.endsWith("/settings/local-compute")) return "local-compute";
   if (routePath === "/settings" || routePath.endsWith("/settings/environments")) {
     return "environments";
   }
+  if (routePath === "/quick-voice" || routePath.endsWith("/quick-voice")) return "voice";
   if (routePath.endsWith("/terminal")) return "terminal";
   if (routePath.endsWith("/review")) return "review";
+  if (routePath.includes("/files/")) return "preview";
   if (routePath.startsWith("/threads/")) return "thread";
-  if (routePath === "/") return "threads";
+  if (routePath === "/") return workspaceTab === "board" ? "board" : "threads";
   return null;
 }
 
@@ -85,6 +96,12 @@ function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string })
   const [readyScene, setReadyScene] = useState<ShowcaseScene | null>(null);
   const [orientationSettled, setOrientationSettled] = useState(false);
   const [agentActivityStaged, setAgentActivityStaged] = useState(false);
+  const [navAttempt, setNavAttempt] = useState(0);
+  const workspaceTab = useSyncExternalStore(
+    subscribeWorkspaceTabChange,
+    getCurrentWorkspaceTab,
+    getCurrentWorkspaceTab,
+  );
   const requestedSceneRef = useRef<ShowcaseScene | null>(null);
   // Staging reads the latest entities without restarting on every shell
   // update, which would re-enter a permission prompt that is still open.
@@ -191,7 +208,7 @@ function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string })
     };
   }, [connectPairingUrl, pairingUrls]);
 
-  const routeScene = sceneFromPathname(props.pathname);
+  const routeScene = sceneFromPathname(props.pathname, workspaceTab);
   // Agent activity is captured over the thread list: the runner locks the
   // simulator or opens the notification shade on top of it.
   const scene =
@@ -243,17 +260,61 @@ function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string })
       environmentId: String(showcaseThread.environmentId),
       threadId: SHOWCASE_THREAD_ID,
     };
-    if (requestedScene === "threads") {
-      navigation.dispatch(StackActions.popToTop());
-      return;
+    const dismissToWorkspaceRoot = () => {
+      const rootState = navigation.getState();
+      const hasHomeAtRoot = rootState?.routes?.[0]?.name === "Home";
+      if (hasHomeAtRoot && (rootState.index ?? 0) > 0 && navAttempt % 2 === 0) {
+        navigation.dispatch({ ...StackActions.popToTop(), target: rootState.key });
+        return;
+      }
+      if (navigation.canGoBack() && navAttempt % 2 === 0) {
+        navigation.goBack();
+        return;
+      }
+      navigation.dispatch(CommonActions.reset({ index: 0, routes: [{ name: "Home" }] }));
+    };
+    if (requestedScene === "threads" || requestedScene === "board") {
+      const targetTab = requestedScene === "board" ? "board" : "threads";
+      dispatchWorkspaceTabSelect(targetTab);
+      if (props.pathname !== "/") {
+        dismissToWorkspaceRoot();
+      }
+      const retryTimer = setTimeout(() => setNavAttempt((n) => n + 1), 1500);
+      return () => clearTimeout(retryTimer);
     }
     // Follows the environments scene, whose settings sheet popToTop leaves open.
     if (requestedScene === "agent-activity") {
-      navigation.dispatch(CommonActions.reset({ index: 0, routes: [{ name: "Home" }] }));
-      return;
+      dispatchWorkspaceTabSelect("threads");
+      if (props.pathname !== "/") {
+        dismissToWorkspaceRoot();
+      }
+      const retryTimer = setTimeout(() => setNavAttempt((n) => n + 1), 1500);
+      return () => clearTimeout(retryTimer);
+    }
+    // Dismiss SettingsSheet or QuickVoice formSheet cleanly before pushing a
+    // workspace/thread route so UIKit split/modal dismissal cannot swallow the push.
+    const onSettingsModal = props.pathname.startsWith("/settings");
+    const onQuickVoiceModal =
+      props.pathname === "/quick-voice" || props.pathname.endsWith("/quick-voice");
+    if (
+      (requestedScene !== "environments" &&
+        requestedScene !== "local-compute" &&
+        onSettingsModal) ||
+      (requestedScene !== "voice" && onQuickVoiceModal)
+    ) {
+      dismissToWorkspaceRoot();
+      const retryTimer = setTimeout(() => setNavAttempt((n) => n + 1), 1500);
+      return () => clearTimeout(retryTimer);
     }
     const routes: ShowcaseResetRoute[] = [{ name: "Home" }];
-    if (requestedScene === "environments") {
+    if (requestedScene === "environments" || requestedScene === "local-compute") {
+      const targetScreen =
+        requestedScene === "local-compute"
+          ? {
+              name: "SettingsEnvironmentLocalCompute",
+              params: { environmentId: String(showcaseThread.environmentId) },
+            }
+          : { name: "SettingsEnvironments" };
       routes.push({
         name: "SettingsSheet",
         state: {
@@ -263,13 +324,24 @@ function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string })
               name: "SettingsContent",
               state: {
                 index: 1,
-                routes: [{ name: "Settings" }, { name: "SettingsEnvironments" }],
+                routes: [{ name: "Settings" }, targetScreen],
               },
             },
           ],
         },
       });
+    } else if (requestedScene === "voice") {
+      dispatchWorkspaceTabSelect("threads");
+      routes.push({
+        name: "QuickVoice",
+        params: {
+          environmentId: String(showcaseThread.environmentId),
+          projectId: "alstead",
+          projectTitle: "Alstead",
+        },
+      });
     } else {
+      dispatchWorkspaceTabSelect("threads");
       routes.push({ name: "Thread", params });
       if (requestedScene === "terminal") {
         routes.push({
@@ -278,6 +350,11 @@ function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string })
         });
       } else if (requestedScene === "review") {
         routes.push({ name: "ThreadReview", params });
+      } else if (requestedScene === "preview") {
+        routes.push({
+          name: "ThreadFile",
+          params: { ...params, path: ["preview.html"] },
+        });
       }
     }
     navigation.dispatch(
@@ -286,7 +363,9 @@ function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string })
         routes,
       }),
     );
-  }, [hasFixture, navigation, requestedScene, scene, showcaseThread]);
+    const retryTimer = setTimeout(() => setNavAttempt((n) => n + 1), 1500);
+    return () => clearTimeout(retryTimer);
+  }, [hasFixture, navAttempt, navigation, props.pathname, requestedScene, scene, showcaseThread]);
 
   useEffect(() => {
     if (scene !== "agent-activity" || !hasFixture || agentActivityStaged) {

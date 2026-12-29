@@ -1,12 +1,13 @@
-import type {
-  OrchestrationV2PendingBackgroundTask,
-  OrchestrationV2ProviderTurn,
-  OrchestrationV2RestartCancelledBackgroundWork,
-  OrchestrationV2Run,
-  OrchestrationV2RunAttempt,
-  OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  latestProviderTurnForAttempt,
+  type OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2RestartCancelledBackgroundWork,
+  type OrchestrationV2Run,
+  type OrchestrationV2RunAttempt,
+  type OrchestrationV2TurnItem,
+} from "@alstead/contracts";
+import { latestExecutedRun, runRanAfter } from "@alstead/shared/orchestrationV2ThreadError";
 
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
 type Attempt = Pick<OrchestrationV2RunAttempt, "id" | "runId">;
@@ -257,6 +258,34 @@ export function pendingRestartCancelledBackgroundWork(input: {
       [],
     );
 }
+
+/**
+ * Whether the run before this one on its provider thread failed and Alstead Workshop interrupted its turn.
+ * Providers like Claude can record that interrupt as the user rejecting the running tool, so the next turn corrects it.
+ */
+export function previousTurnInterruptedOnFailure(input: {
+  readonly run: Pick<OrchestrationV2Run, "id" | "providerThreadId">;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly providerTurns: ReadonlyArray<
+    Pick<OrchestrationV2ProviderTurn, "runAttemptId" | "ordinal" | "status">
+  >;
+}): boolean {
+  if (input.run.providerThreadId === null) return false;
+  const previous = latestExecutedRun(
+    input.runs.filter(
+      (candidate) =>
+        candidate.id !== input.run.id && candidate.providerThreadId === input.run.providerThreadId,
+    ),
+  );
+  return (
+    previous?.status === "failed" &&
+    latestProviderTurnForAttempt(input.providerTurns, previous.activeAttemptId)?.status ===
+      "interrupted"
+  );
+}
+
+export const SERVER_FAILURE_INTERRUPT_NOTE =
+  "Note: Alstead Workshop stopped your previous turn because of a server error, not because of the user. A tool call reported as rejected or interrupted by the user in that turn was cut short by that error; no person asked you to stop.";
 
 export function mergeRestartCancelledBackgroundWork(
   current: ReadonlyArray<Work>,

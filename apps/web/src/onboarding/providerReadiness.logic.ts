@@ -4,26 +4,34 @@ import {
   type ExecutionEnvironmentPlatformOs,
   type ServerProvider,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
+import { GrokSettings } from "@alstead/provider-grok/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
 const decodeCodexSettings = Schema.decodeUnknownOption(CodexSettings);
+const decodeGrokSettings = Schema.decodeUnknownOption(GrokSettings);
 const SAFE_SHELL_BINARY_PATTERN = /^[A-Za-z0-9_./:\\-]+$/;
+const POWERSHELL_SINGLE_QUOTE_PATTERN = /['\u2018\u2019\u201A\u201B]/g;
 
 function quoteProviderBinary(
   binaryPath: string,
   fallback: string,
   platform: ExecutionEnvironmentPlatformOs,
 ): string {
+  if (/[\r\n\0]/.test(binaryPath)) {
+    return fallback;
+  }
   if (
     SAFE_SHELL_BINARY_PATTERN.test(binaryPath) &&
     (platform === "windows" || !binaryPath.includes("\\"))
   ) {
     return binaryPath;
   }
-  if (platform === "windows") return `& '${binaryPath.replaceAll("'", "''")}'`;
+  if (platform === "windows") {
+    return `& '${binaryPath.replace(POWERSHELL_SINGLE_QUOTE_PATTERN, "$&$&")}'`;
+  }
   if (platform === "darwin" || platform === "linux") {
     if (binaryPath.startsWith("~/") || binaryPath.startsWith("~\\")) {
       return `~/'${binaryPath.slice(2).replaceAll("'", `'"'"'`)}'`;
@@ -87,6 +95,10 @@ const NATIVE_INSTALL_COMMANDS = {
     windows: "irm https://chatgpt.com/codex/install.ps1 | iex",
     posix: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
   },
+  grok: {
+    windows: "irm https://x.ai/cli/install.ps1 | iex",
+    posix: "curl -fsSL https://x.ai/cli/install.sh | bash",
+  },
 } as const;
 
 /**
@@ -121,6 +133,12 @@ export function resolveOnboardingProviderLoginCommand(
     const config = decodeCodexSettings(instance?.config ?? {});
     const binaryPath = Option.isSome(config) ? config.value.binaryPath : "codex";
     return `${quoteProviderBinary(binaryPath, "codex", platform)} login`;
+  }
+
+  if (provider.driver === "grok") {
+    const config = decodeGrokSettings(instance?.config ?? {});
+    const binaryPath = Option.isSome(config) ? config.value.binaryPath : "grok";
+    return `${quoteProviderBinary(binaryPath, "grok", platform)} login`;
   }
 
   return provider.driver;

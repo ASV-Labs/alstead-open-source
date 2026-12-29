@@ -1,4 +1,5 @@
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -9,12 +10,14 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { resolveSpawnCommand } from "@alstead/shared/shell";
 import {
   collectUint8StreamText,
   decodeUtf8,
   type CollectedUint8StreamText,
-} from "@t3tools/provider-core/server/collectStreamText";
+} from "@alstead/provider-core/server/collectStreamText";
+import { terminateSpawnedProcessGroup } from "@alstead/provider-core/server/processGroup";
 
 export interface ProcessRunInput {
   readonly command: string;
@@ -23,6 +26,12 @@ export interface ProcessRunInput {
   readonly spawnCwd?: string | undefined;
   readonly timeout?: Duration.Input | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
+  /**
+   * Whether to merge `env` over `process.env`. Defaults to `true` when `env` is
+   * provided (for partial overrides); pass `false` when passing a complete
+   * sanitized environment so scrubbed host keys are never resurrected.
+   */
+  readonly extendEnv?: boolean | undefined;
   readonly stdin?: string | undefined;
   /** Receives every stdout chunk, including bytes beyond the buffered output limit. */
   readonly onStdoutChunk?: ((chunk: Uint8Array) => void) | undefined;
@@ -143,12 +152,55 @@ export class ProcessRunner extends Context.Service<
   {
     readonly run: (input: ProcessRunInput) => Effect.Effect<ProcessRunOutput, ProcessRunError>;
   }
->()("t3/processRunner") {}
+>()("@alstead/server/processRunner") {}
 
 const DEFAULT_TIMEOUT = "60 seconds";
 const DEFAULT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
-export { isWindowsCommandNotFound } from "@t3tools/provider-core/server/snapshotProbe";
+// Server-private credentials and cross-provider API keys stripped from the
+// inherited base environment by default. VCS/registry tokens (GH_TOKEN,
+// GITHUB_TOKEN, NPM_TOKEN, etc.) and non-secret ALSTEAD_* config stay intact.
+const SCRUBBED_PROCESS_ENV_NAMES: ReadonlySet<string> = new Set([
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "OPENAI_API_KEY",
+  "OPENAI_ADMIN_KEY",
+  "XAI_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_GENERATIVE_AI_API_KEY",
+  "CURSOR_API_KEY",
+  "CURSOR_AUTH_TOKEN",
+  "OPENROUTER_API_KEY",
+  "MISTRAL_API_KEY",
+  "COHERE_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "GROQ_API_KEY",
+  "TOGETHER_API_KEY",
+  "PERPLEXITY_API_KEY",
+  "FIREWORKS_API_KEY",
+  "CEREBRAS_API_KEY",
+  "AZURE_OPENAI_API_KEY",
+  "AZURE_API_KEY",
+  "OPENCODE_SERVER_PASSWORD",
+]);
+
+const SCRUBBED_PROCESS_ENV_PATTERN =
+  /^(?:ALSTEAD|T3CODE|HAVEN)_[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH_KEY|API_KEY)[A-Z0-9_]*$/i;
+
+function scrubInheritedProcessEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue;
+    if (SCRUBBED_PROCESS_ENV_NAMES.has(name.toUpperCase())) continue;
+    if (SCRUBBED_PROCESS_ENV_PATTERN.test(name)) continue;
+    sanitized[name] = value;
+  }
+  return sanitized;
+}
+
+export { isWindowsCommandNotFound } from "@alstead/provider-core/server/snapshotProbe";
 
 // Untraced: no attributes, and its time is the runProcessCore span. Errors fail that span.
 const collectText = Effect.fnUntraced(function* (input: {
@@ -273,26 +325,27 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   input: ProcessRunInput,
 ): Effect.fn.Return<ProcessRunOutput, ProcessRunError, Scope.Scope> {
   yield* Effect.annotateCurrentSpan("process.command", commandName(input.command));
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostEnv = yield* HostProcess.Environment;
   const maxOutputBytes = input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const outputMode = input.outputMode ?? "error";
   const truncatedMarker = input.truncatedMarker ?? "";
-  const extendEnv = input.env !== undefined;
-  const spawnCommand = yield* resolveSpawnCommand(
-    input.command,
-    input.args,
-    input.env === undefined ? {} : { env: input.env, extendEnv },
-  );
+  const effectiveEnv =
+    input.env !== undefined && input.extendEnv === false
+      ? input.env
+      : { ...scrubInheritedProcessEnv(hostEnv), ...input.env };
+  const spawnCommand = yield* resolveSpawnCommand(input.command, input.args, {
+    env: effectiveEnv,
+    extendEnv: false,
+  });
 
   const child = yield* spawner
     .spawn(
       ChildProcess.make(spawnCommand.command, spawnCommand.args, {
         ...((input.spawnCwd ?? input.cwd) ? { cwd: input.spawnCwd ?? input.cwd } : {}),
-        ...(input.env !== undefined
-          ? {
-              env: input.env,
-              extendEnv,
-            }
-          : {}),
+        env: effectiveEnv,
+        extendEnv: false,
+        detached: hostPlatform !== "win32",
         shell: spawnCommand.shell,
       }),
     )
@@ -311,6 +364,22 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
           }),
       ),
     );
+
+  let exited = false;
+  const exitDeferred = yield* Deferred.make<void>();
+  yield* Effect.addFinalizer(() =>
+    terminateSpawnedProcessGroup({
+      pid: Number(child.pid),
+      platform: hostPlatform,
+      hasExited: () => Effect.sync(() => exited),
+      waitForExit: Deferred.await(exitDeferred),
+      reapOrphanedGroup: true,
+      grace: "250 millis",
+      fallbackKill: (signal) =>
+        child.kill(signal ? { killSignal: signal } : undefined).pipe(Effect.ignore),
+      spawner,
+    }).pipe(Effect.ignore),
+  );
 
   const stdin = input.stdin;
   const onStdoutChunk = input.onStdoutChunk;
@@ -363,6 +432,11 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   );
 
   const exitCode = yield* child.exitCode.pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        exited = true;
+      }).pipe(Effect.andThen(Deferred.succeed(exitDeferred, undefined).pipe(Effect.ignore))),
+    ),
     Effect.mapError(
       (cause) =>
         new ProcessReadError({

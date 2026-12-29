@@ -16,7 +16,7 @@
 
 import * as NodeOS from "node:os";
 
-import { assertStrictLoopbackUrl } from "@t3tools/shared/loopbackUrl";
+import { assertStrictLoopbackUrl } from "@alstead/shared/loopbackUrl";
 
 interface OllamaTagModel {
   readonly name: string;
@@ -90,6 +90,7 @@ async function benchmarkSingleModel(
   let ttftMs: number | null = null;
   let firstTokenAt: number | null = null;
   let outputTokens = 0;
+  let nativeTokPerSec: number | null = null;
   let status: "ok" | "error" = "error";
   let errorMsg: string | undefined;
 
@@ -140,11 +141,27 @@ async function benchmarkSingleModel(
           if (payload === "" || payload === "[DONE]") continue;
           try {
             const parsed = JSON.parse(payload) as {
-              choices?: Array<{ delta?: { content?: string } }>;
+              choices?: Array<{
+                delta?: {
+                  content?: string;
+                  reasoning?: string;
+                  reasoning_content?: string;
+                };
+              }>;
               usage?: { completion_tokens?: number };
+              timings?: { predicted_n?: number; predicted_per_second?: number };
             };
-            const delta = parsed.choices?.[0]?.delta?.content;
-            if (typeof delta === "string" && delta.length > 0) {
+            const choiceDelta = parsed.choices?.[0]?.delta;
+            const delta =
+              typeof choiceDelta?.content === "string" && choiceDelta.content.length > 0
+                ? choiceDelta.content
+                : typeof choiceDelta?.reasoning === "string" && choiceDelta.reasoning.length > 0
+                  ? choiceDelta.reasoning
+                  : typeof choiceDelta?.reasoning_content === "string" &&
+                      choiceDelta.reasoning_content.length > 0
+                    ? choiceDelta.reasoning_content
+                    : undefined;
+            if (delta !== undefined) {
               if (firstTokenAt === null) {
                 firstTokenAt = performance.now();
                 ttftMs = Math.round(firstTokenAt - startedAt);
@@ -152,8 +169,21 @@ async function benchmarkSingleModel(
               contentChunks += 1;
             }
             if (
+              typeof parsed.timings?.predicted_per_second === "number" &&
+              Number.isFinite(parsed.timings.predicted_per_second) &&
+              parsed.timings.predicted_per_second > 0
+            ) {
+              nativeTokPerSec = Number(parsed.timings.predicted_per_second.toFixed(1));
+            }
+            if (
+              typeof parsed.timings?.predicted_n === "number" &&
+              parsed.timings.predicted_n > outputTokens
+            ) {
+              outputTokens = parsed.timings.predicted_n;
+            }
+            if (
               typeof parsed.usage?.completion_tokens === "number" &&
-              parsed.usage.completion_tokens > 0
+              parsed.usage.completion_tokens > outputTokens
             ) {
               outputTokens = parsed.usage.completion_tokens;
             }
@@ -179,10 +209,15 @@ async function benchmarkSingleModel(
     firstTokenAt !== null && finishedAt > firstTokenAt
       ? (finishedAt - firstTokenAt) / 1000
       : totalMs / 1000;
+  const decodeTokens = firstTokenAt !== null ? Math.max(1, outputTokens - 1) : outputTokens;
   const decodeTokPerSec =
-    status === "ok" && outputTokens > 0 && decodeSeconds > 0
-      ? Number((outputTokens / decodeSeconds).toFixed(1))
-      : null;
+    status !== "ok"
+      ? null
+      : nativeTokPerSec !== null
+        ? nativeTokPerSec
+        : decodeTokens > 0 && decodeSeconds > 0
+          ? Number((decodeTokens / decodeSeconds).toFixed(1))
+          : null;
 
   const unloaded = await unloadOllama(origin, model.name);
 

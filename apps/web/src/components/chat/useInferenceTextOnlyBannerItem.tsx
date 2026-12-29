@@ -1,9 +1,9 @@
-import type { EnvironmentId, InferenceServerId } from "@t3tools/contracts";
+import type { EnvironmentId, InferenceServerId } from "@alstead/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   inferenceModelTextOnly,
   type InferenceModelTextOnly,
-} from "@t3tools/client-runtime/state/inference-image-support";
+} from "@alstead/client-runtime/state/inference-image-support";
 import { Atom } from "effect/reactivity";
 import { ImageOffIcon } from "lucide-react";
 import { useMemo } from "react";

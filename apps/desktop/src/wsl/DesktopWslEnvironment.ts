@@ -9,8 +9,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { buildRemoteNodeEnvScript } from "@t3tools/ssh/tunnel";
-import { satisfiesSemverRange } from "@t3tools/shared/semver";
+import { buildRemoteNodeEnvScript } from "@alstead/ssh/tunnel";
+import { satisfiesSemverRange } from "@alstead/shared/semver";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { parseWslDistroList, type WslDistro } from "./wslPathParsing.ts";
@@ -121,7 +121,7 @@ export class DesktopWslEnvironment extends Context.Service<
     readonly pruneRuntimes: (distro: string | null, runtimeId: string) => Effect.Effect<void>;
     // Marks a staged runtime as unusable so the next launch reinstalls it.
     readonly invalidateRuntime: (distro: string | null, runtimeId: string) => Effect.Effect<void>;
-    // Proves a staged self-contained runtime can run (`<root>/t3 --version`)
+    // Proves a staged self-contained runtime can run (`<root>/alstead --version`)
     // and resolves the user's PATH, including version-managed Node for provider
     // CLIs. Node is optional; the mounted tree still requires ensureNodePty.
     readonly probeRuntime: (
@@ -134,10 +134,35 @@ export class DesktopWslEnvironment extends Context.Service<
       options?: EnsureWslNodePtyOptions,
     ) => Effect.Effect<EnsureWslNodePtyResult>;
   }
->()("@t3tools/desktop/wsl/DesktopWslEnvironment") {}
+>()("@alstead/desktop/wsl/DesktopWslEnvironment") {}
 
-const buildDistroArgs = (distro: string | null): ReadonlyArray<string> =>
-  distro ? ["-d", distro] : [];
+export const SAFE_WSL_DISTRO_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/**
+ * Strictly validates a WSL distribution name before passing it to `wsl.exe -d`.
+ * Rejects leading dashes (argument injection), whitespace/control characters,
+ * path separators, and traversal sequences.
+ */
+export function isValidWslDistroName(distro: string): boolean {
+  return (
+    distro.length > 0 &&
+    distro.length <= 128 &&
+    !distro.startsWith("-") &&
+    !distro.includes("..") &&
+    SAFE_WSL_DISTRO_PATTERN.test(distro)
+  );
+}
+
+const isAllowedWslDistroArg = (distro: string | null): boolean =>
+  distro === null || isValidWslDistroName(distro);
+
+const buildDistroArgs = (distro: string | null): ReadonlyArray<string> => {
+  if (distro === null) return [];
+  if (!isValidWslDistroName(distro)) {
+    throw new Error(`Refusing invalid WSL distro name: ${JSON.stringify(distro)}`);
+  }
+  return ["-d", distro];
+};
 
 const concatChunks = (arrays: ReadonlyArray<Uint8Array>): Uint8Array => {
   let totalLength = 0;
@@ -204,6 +229,14 @@ const runWslShell = (
     readonly resolveNode?: boolean;
   } = {},
 ): Effect.Effect<ShellResult, never, ChildProcessSpawner.ChildProcessSpawner> => {
+  if (!isAllowedWslDistroArg(distro)) {
+    return Effect.succeed<ShellResult>({
+      exitCode: 127,
+      stdout: "",
+      stderr: "\nInvalid WSL distro name.",
+      transportFailure: "spawn",
+    });
+  }
   const spawner = ChildProcessSpawner.ChildProcessSpawner;
   // Node probes use a login bash so profile-managed PATH entries and supported
   // version managers are available. Runtime installation needs only POSIX tools,
@@ -280,8 +313,8 @@ const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")
 // promotes a verified tree. Presence alone only says an install once finished
 // here; the digest is what lets a later launch prove the entry still is what
 // that install wrote.
-const WSL_RUNTIME_READY_MARKER = ".t3code-wsl-runtime-ready";
-const WSL_RUNTIME_SELECTED_MARKER = ".t3code-wsl-runtime-selected";
+const WSL_RUNTIME_READY_MARKER = ".alstead-wsl-runtime-ready";
+const WSL_RUNTIME_SELECTED_MARKER = ".alstead-wsl-runtime-selected";
 const WSL_RUNTIME_SELECTION_GRACE_MINUTES = 5;
 
 const sanitizeWslRuntimeId = (value: string): string => value.replace(/[^A-Za-z0-9._-]/g, "_");
@@ -306,21 +339,21 @@ export const buildWslRuntimeInstallScript = (
     'runtime_parent="$workshop_home/wsl-runtime"',
     `runtime_root="$runtime_parent/${safeRuntimeId}"`,
     `ready_marker="$runtime_root/${WSL_RUNTIME_READY_MARKER}"`,
-    // The runtime is a self-contained `t3` executable with Node inside, so the
+    // The runtime is a self-contained `alstead` executable with Node inside, so the
     // readiness proof is the same one the SSH runner and the CLI installers
-    // use: the file is executable and `t3 --version` exits 0. That covers the
+    // use: the file is executable and `alstead --version` exits 0. That covers the
     // truncated-binary and wrong-arch cases without a separate native probe.
     "runtime_entry_runs() {",
-    '  [ -x "$1/t3" ] && "$1/t3" --version >/dev/null 2>&1',
+    '  [ -x "$1/alstead" ] && "$1/alstead" --version >/dev/null 2>&1',
     "}",
-    // Hashing the entry is what tells a working cache from one whose `t3` was
+    // Hashing the entry is what tells a working cache from one whose `alstead` was
     // swapped or half-written after install: the file is still there and may
     // even still run, and launch then picks an executable that is not what
     // this install verified. Hashing the executable measures in tens of
     // milliseconds inside the distro, once per launch, against a cold
     // reinstall of a few hundred megabytes.
     "runtime_server_entry_digest() {",
-    `  sha256sum "$1/t3" 2>/dev/null | cut -d ' ' -f 1`,
+    `  sha256sum "$1/alstead" 2>/dev/null | cut -d ' ' -f 1`,
     "}",
     "runtime_is_ready() {",
     '  [ -f "$ready_marker" ] &&',
@@ -387,14 +420,14 @@ export const buildWslRuntimeInstallScript = (
     `runtime_tmp=$(mktemp -d "$runtime_parent/.${safeRuntimeId}.tmp.XXXXXX")`,
     'cleanup_runtime_install() { rm -rf "$runtime_tmp"; }',
     "trap cleanup_runtime_install EXIT",
-    // The release archive has one top-level `t3-<version>-linux-<arch>/`
-    // directory; strip it so the executable lands at `$runtime_root/t3`.
+    // The release archive has one top-level `alstead-<version>-linux-<arch>/`
+    // directory; strip it so the executable lands at `$runtime_root/alstead`.
     `tar -xzf ${shellQuote(linuxArchivePath)} -C "$runtime_tmp" --strip-components=1`,
     // Never write the ready marker over a tree whose executable does not run.
     // Failing here drops out to the mounted-tree fallback, which is
     // recoverable; promoting it would mark the defect ready and cache it.
     'if ! runtime_entry_runs "$runtime_tmp"; then',
-    "  printf 'WSL runtime archive does not contain a working t3 executable\\n' >&2",
+    "  printf 'WSL runtime archive does not contain a working alstead executable\\n' >&2",
     "  exit 1",
     "fi",
     // The archive's bytes were verified against archiveSha256 above, so the
@@ -559,7 +592,7 @@ NODE`;
 export const buildWslRuntimeProbeScript = (linuxAppRoot: string) =>
   [
     `bash -lc ${shellQuote(`${buildWslNodeEnvPreamble()}${RESOLVED_PATH_LINE}`)} 2>/dev/null || ${RESOLVED_PATH_LINE}`,
-    `${shellQuote(`${linuxAppRoot}/t3`)} --version >/dev/null 2>&1`,
+    `${shellQuote(`${linuxAppRoot}/alstead`)} --version >/dev/null 2>&1`,
   ].join("\n");
 
 const TOOLCHAIN_CHECK_SCRIPT = [
@@ -702,7 +735,7 @@ const probeWslRuntimeImpl = (
       const trimmedTail = probe.stderr.trim().slice(-500);
       return {
         ok: false,
-        reason: `${linuxAppRoot}/t3 --version failed (exit ${probe.exitCode})${trimmedTail ? `: ${trimmedTail}` : ""}`,
+        reason: `${linuxAppRoot}/alstead --version failed (exit ${probe.exitCode})${trimmedTail ? `: ${trimmedTail}` : ""}`,
       } as const;
     }
     const resolvedPath = parseResolvedPath(probe.stdout);
@@ -1035,25 +1068,30 @@ export const probeWslDistros: Effect.Effect<
 const preWarmImpl = (
   distro: string | null,
 ): Effect.Effect<void, never, ChildProcessSpawner.ChildProcessSpawner> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const command = ChildProcess.make("wsl.exe", [...buildDistroArgs(distro), "--", "true"], {
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-        killSignal: "SIGTERM",
-        forceKillAfter: PROCESS_TERMINATE_GRACE,
-      });
-      const handle = yield* spawner.spawn(command);
-      yield* handle.exitCode;
-    }),
-  ).pipe(Effect.timeoutOption(PRE_WARM_TIMEOUT), Effect.ignore);
+  !isAllowedWslDistroArg(distro)
+    ? Effect.void
+    : Effect.scoped(
+        Effect.gen(function* () {
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const command = ChildProcess.make("wsl.exe", [...buildDistroArgs(distro), "--", "true"], {
+            stdin: "ignore",
+            stdout: "ignore",
+            stderr: "ignore",
+            killSignal: "SIGTERM",
+            forceKillAfter: PROCESS_TERMINATE_GRACE,
+          });
+          const handle = yield* spawner.spawn(command);
+          yield* handle.exitCode;
+        }),
+      ).pipe(Effect.timeoutOption(PRE_WARM_TIMEOUT), Effect.ignore);
 
 const windowsToWslPathImpl = (
   distro: string | null,
   windowsPath: string,
 ): Effect.Effect<Option.Option<string>, never, ChildProcessSpawner.ChildProcessSpawner> => {
+  if (!isAllowedWslDistroArg(distro)) {
+    return Effect.succeed(Option.none<string>());
+  }
   // wsl.exe interprets backslashes as escape chars; normalize to forward slashes.
   const normalized = windowsPath.replaceAll("\\", "/");
   return Effect.scoped(
@@ -1061,7 +1099,7 @@ const windowsToWslPathImpl = (
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const command = ChildProcess.make(
         "wsl.exe",
-        [...buildDistroArgs(distro), "--", "wslpath", "-u", normalized],
+        [...buildDistroArgs(distro), "--", "wslpath", "-u", "--", normalized],
         {
           stdin: "ignore",
           stdout: "pipe",
@@ -1089,75 +1127,79 @@ const IPV4_PATTERN = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 const getDistroIpImpl = (
   distro: string | null,
 ): Effect.Effect<Option.Option<string>, never, ChildProcessSpawner.ChildProcessSpawner> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      // `hostname -I` prints a space-separated list of all non-loopback
-      // IPs the distro has bound. The first entry on the WSL2 default
-      // network is always the eth0 vEthernet address Windows can reach
-      // directly (no wslhost forwarding required).
-      const command = ChildProcess.make(
-        "wsl.exe",
-        [...buildDistroArgs(distro), "--", "sh", "-c", "hostname -I"],
-        {
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "ignore",
-          killSignal: "SIGTERM",
-          forceKillAfter: PROCESS_TERMINATE_GRACE,
-        },
+  !isAllowedWslDistroArg(distro)
+    ? Effect.succeed(Option.none<string>())
+    : Effect.scoped(
+        Effect.gen(function* () {
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          // `hostname -I` prints a space-separated list of all non-loopback
+          // IPs the distro has bound. The first entry on the WSL2 default
+          // network is always the eth0 vEthernet address Windows can reach
+          // directly (no wslhost forwarding required).
+          const command = ChildProcess.make(
+            "wsl.exe",
+            [...buildDistroArgs(distro), "--", "sh", "-c", "hostname -I"],
+            {
+              stdin: "ignore",
+              stdout: "pipe",
+              stderr: "ignore",
+              killSignal: "SIGTERM",
+              forceKillAfter: PROCESS_TERMINATE_GRACE,
+            },
+          );
+          const handle = yield* spawner.spawn(command);
+          const stdoutBytes = yield* Stream.runCollect(handle.stdout);
+          const exitCode = yield* handle.exitCode;
+          if ((exitCode as unknown as number) !== 0) return Option.none<string>();
+          const raw = decodeUtf8(concatChunks(stdoutBytes)).trim();
+          const candidate = raw.split(/\s+/).find((part) => IPV4_PATTERN.test(part));
+          return candidate ? Option.some(candidate) : Option.none<string>();
+        }),
+      ).pipe(
+        Effect.timeoutOption(USER_HOME_TIMEOUT),
+        Effect.map(Option.flatten),
+        Effect.orElseSucceed(() => Option.none<string>()),
       );
-      const handle = yield* spawner.spawn(command);
-      const stdoutBytes = yield* Stream.runCollect(handle.stdout);
-      const exitCode = yield* handle.exitCode;
-      if ((exitCode as unknown as number) !== 0) return Option.none<string>();
-      const raw = decodeUtf8(concatChunks(stdoutBytes)).trim();
-      const candidate = raw.split(/\s+/).find((part) => IPV4_PATTERN.test(part));
-      return candidate ? Option.some(candidate) : Option.none<string>();
-    }),
-  ).pipe(
-    Effect.timeoutOption(USER_HOME_TIMEOUT),
-    Effect.map(Option.flatten),
-    Effect.orElseSucceed(() => Option.none<string>()),
-  );
 
 const getUserHomeImpl = (
   distro: string | null,
 ): Effect.Effect<Option.Option<string>, never, ChildProcessSpawner.ChildProcessSpawner> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const command = ChildProcess.make(
-        "wsl.exe",
-        // printf so there's no trailing newline noise; getent so we get the
-        // real home from /etc/passwd even if $HOME is unset for some reason.
-        [
-          ...buildDistroArgs(distro),
-          "--",
-          "sh",
-          "-c",
-          'printf "%s" "$(getent passwd "$(id -un)" | cut -d: -f6)"',
-        ],
-        {
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "ignore",
-          killSignal: "SIGTERM",
-          forceKillAfter: PROCESS_TERMINATE_GRACE,
-        },
+  !isAllowedWslDistroArg(distro)
+    ? Effect.succeed(Option.none<string>())
+    : Effect.scoped(
+        Effect.gen(function* () {
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const command = ChildProcess.make(
+            "wsl.exe",
+            // printf so there's no trailing newline noise; getent so we get the
+            // real home from /etc/passwd even if $HOME is unset for some reason.
+            [
+              ...buildDistroArgs(distro),
+              "--",
+              "sh",
+              "-c",
+              'printf "%s" "$(getent passwd "$(id -un)" | cut -d: -f6)"',
+            ],
+            {
+              stdin: "ignore",
+              stdout: "pipe",
+              stderr: "ignore",
+              killSignal: "SIGTERM",
+              forceKillAfter: PROCESS_TERMINATE_GRACE,
+            },
+          );
+          const handle = yield* spawner.spawn(command);
+          const stdoutBytes = yield* Stream.runCollect(handle.stdout);
+          const exitCode = yield* handle.exitCode;
+          if ((exitCode as unknown as number) !== 0) return Option.none<string>();
+          const home = decodeUtf8(concatChunks(stdoutBytes)).trim();
+          return home.startsWith("/") ? Option.some(home) : Option.none<string>();
+        }),
+      ).pipe(
+        Effect.timeoutOption(USER_HOME_TIMEOUT),
+        Effect.map(Option.flatten),
+        Effect.orElseSucceed(() => Option.none<string>()),
       );
-      const handle = yield* spawner.spawn(command);
-      const stdoutBytes = yield* Stream.runCollect(handle.stdout);
-      const exitCode = yield* handle.exitCode;
-      if ((exitCode as unknown as number) !== 0) return Option.none<string>();
-      const home = decodeUtf8(concatChunks(stdoutBytes)).trim();
-      return home.startsWith("/") ? Option.some(home) : Option.none<string>();
-    }),
-  ).pipe(
-    Effect.timeoutOption(USER_HOME_TIMEOUT),
-    Effect.map(Option.flatten),
-    Effect.orElseSucceed(() => Option.none<string>()),
-  );
 
 const makeIsAvailable = (
   platform: NodeJS.Platform,

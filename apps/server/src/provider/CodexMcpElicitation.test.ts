@@ -3,7 +3,11 @@ import * as NodeAssert from "node:assert/strict";
 import { describe, it } from "vite-plus/test";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
-import { describeMcpElicitation, toMcpElicitationResponse } from "./CodexMcpElicitation.ts";
+import {
+  describeMcpElicitation,
+  isAlsteadHaloToolElicitation,
+  toMcpElicitationResponse,
+} from "./CodexMcpElicitation.ts";
 
 describe("Codex MCP elicitation approvals", () => {
   const request = {
@@ -204,5 +208,37 @@ describe("Codex MCP elicitation approvals", () => {
       { decision: "decline", label: "Decline" },
       { decision: "accept", label: "Approve" },
     ]);
+  });
+
+  it("identifies Alstead HALO MCP tool elicitations strictly", () => {
+    const haloApp = {
+      ...request,
+      serverName: "alstead",
+      message: 'Allow the alstead MCP server to run tool "halo_app"?',
+      _meta: {},
+    } satisfies EffectCodexSchema.McpServerElicitationRequestParams;
+    const haloMeta = {
+      ...request,
+      serverName: "alstead",
+      message: "Allow tool execution?",
+      _meta: { tool_name: "halo_click_element" },
+    } satisfies EffectCodexSchema.McpServerElicitationRequestParams;
+    const nonHaloTool = {
+      ...request,
+      serverName: "alstead",
+      message: 'Allow the alstead MCP server to run tool "alstead_thread_list"?',
+      _meta: {},
+    } satisfies EffectCodexSchema.McpServerElicitationRequestParams;
+    const otherServer = {
+      ...request,
+      serverName: "third-party",
+      message: 'Allow the alstead MCP server to run tool "halo_app"?',
+      _meta: {},
+    } satisfies EffectCodexSchema.McpServerElicitationRequestParams;
+
+    NodeAssert.strictEqual(isAlsteadHaloToolElicitation(haloApp), true);
+    NodeAssert.strictEqual(isAlsteadHaloToolElicitation(haloMeta), true);
+    NodeAssert.strictEqual(isAlsteadHaloToolElicitation(nonHaloTool), false);
+    NodeAssert.strictEqual(isAlsteadHaloToolElicitation(otherServer), false);
   });
 });

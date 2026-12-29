@@ -16,7 +16,7 @@ import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 import * as NodeZlib from "node:zlib";
 
-import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@alstead/provider-core/server/orchestrationInstructions";
 import { withOpenCodeGateway } from "../../packages/provider-opencode/src/server/gateway.ts";
 import { PI_T3_MCP_EXTENSION_SOURCE } from "../../packages/provider-pi/src/server/mcpExtensionSource.ts";
 import { buildPiRpcLaunch } from "../../packages/provider-pi/src/server/mcpInjection.ts";
@@ -471,7 +471,7 @@ const captureOpenCode = async (scratch: string) => {
 const capturePi = async (scratch: string) => {
   const project = NodePath.join(scratch, "project");
   NodeFS.mkdirSync(project);
-  const extensionPath = NodePath.join(scratch, "pi-t3-mcp-extension.ts");
+  const extensionPath = NodePath.join(scratch, "pi-alstead-mcp-extension.ts");
   NodeFS.writeFileSync(extensionPath, PI_T3_MCP_EXTENSION_SOURCE);
   const mcp = await startMcpStub(mcpTools({ deviceAccess: true, profile: FULL_TOOL_PROFILE }));
   const model = await startModel("chat", {

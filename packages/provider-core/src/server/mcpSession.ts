@@ -1,4 +1,4 @@
-import type { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProviderInstanceId, ThreadId } from "@alstead/contracts";
 
 import type { McpToolProfile } from "./mcpToolProfile.ts";
 

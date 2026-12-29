@@ -3,8 +3,8 @@ import * as NodeCrypto from "node:crypto";
 import type {
   RelayEnvironmentLinkProofPayload,
   RelayEnvironmentLinkRequest,
-} from "@t3tools/contracts/relay";
-import { RELAY_LINK_PROOF_TYP } from "@t3tools/shared/relayJwt";
+} from "@alstead/contracts/relay";
+import { RELAY_LINK_PROOF_TYP } from "@alstead/shared/relayJwt";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -112,6 +112,7 @@ function layerTest(input?: {
   readonly upsert?: EnvironmentLinks.EnvironmentLinks["Service"]["upsert"];
   readonly consume?: DpopProofs.DpopProofReplay["Service"]["consume"];
   readonly deprovision?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["deprovision"];
+  readonly provision?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["provision"];
 }) {
   return EnvironmentLinker.layer.pipe(
     Layer.provideMerge(RelayTokens.layer),
@@ -145,15 +146,17 @@ function layerTest(input?: {
           prepareRelease: () => Effect.die("unused prepareRelease"),
           deprovision: input?.deprovision ?? (() => Effect.succeed(true)),
           release: () => Effect.succeed(true),
-          provision: () =>
-            Effect.succeed({
-              endpoint: {
-                httpBaseUrl: "https://managed.example.test/",
-                wsBaseUrl: "wss://managed.example.test/ws",
-                providerKind: "cloudflare_tunnel",
-              },
-              runtime: { providerKind: "cloudflare_tunnel", connectorToken: "connector-token" },
-            }),
+          provision:
+            input?.provision ??
+            (() =>
+              Effect.succeed({
+                endpoint: {
+                  httpBaseUrl: "https://managed.example.test/",
+                  wsBaseUrl: "wss://managed.example.test/ws",
+                  providerKind: "cloudflare_tunnel",
+                },
+                runtime: { providerKind: "cloudflare_tunnel", connectorToken: "connector-token" },
+              })),
         }),
       ),
     ),
@@ -335,4 +338,150 @@ describe("EnvironmentLinker", () => {
       ),
     ),
   );
+
+  it.effect(
+    "stores the challenge replay guard through challenge exp + 60s even with a shorter proof exp",
+    () => {
+      const consumed: Array<{
+        readonly thumbprint: string;
+        readonly expiresAt: DateTime.DateTime;
+      }> = [];
+      return Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const nowSeconds = Math.floor(now.epochMilliseconds / 1_000);
+        const challengeExp = nowSeconds + 300;
+        const proofExp = nowSeconds + 5;
+        const relayTokens = yield* RelayTokens.RelayTokens;
+        const challenge = yield* relayTokens.issueLinkChallenge({
+          userId: "user_123",
+          request: {
+            notificationsEnabled: true,
+            liveActivitiesEnabled: true,
+            managedTunnelsEnabled: false,
+          },
+          jti: "short-proof-challenge-jti",
+          issuedAtEpochSeconds: nowSeconds,
+          expiresAtEpochSeconds: challengeExp,
+        });
+        const payload = {
+          iss: "t3-env:env-link-test",
+          aud: "https://relay.example.test",
+          sub: "env-link-test",
+          jti: "short-proof-jti",
+          iat: nowSeconds,
+          exp: proofExp,
+          challenge,
+          environmentId: "env-link-test" as RelayEnvironmentLinkProofPayload["environmentId"],
+          descriptor: {
+            environmentId: "env-link-test" as RelayEnvironmentLinkProofPayload["environmentId"],
+            label: "Link Test Environment",
+            platform: { os: "darwin", arch: "arm64" },
+            serverVersion: "0.0.0-test",
+            capabilities: { repositoryIdentity: true },
+          },
+          environmentPublicKey: environmentKeyPair.publicKey.trim(),
+          endpoint: {
+            httpBaseUrl: "https://env.example.test/",
+            wsBaseUrl: "wss://env.example.test/",
+            providerKind: "manual",
+          },
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+          scopes: ["agent_activity_notifications"],
+        } satisfies RelayEnvironmentLinkProofPayload;
+        const linker = yield* EnvironmentLinker.EnvironmentLinker;
+        yield* linker.link({
+          userId: "user_123",
+          request: {
+            proof: signTestJwt(payload, RELAY_LINK_PROOF_TYP, environmentKeyPair.privateKey),
+            notificationsEnabled: true,
+            liveActivitiesEnabled: true,
+            managedTunnelsEnabled: false,
+          },
+        });
+        const challengeEntry = consumed.find(
+          (entry) => entry.thumbprint === "relay-environment-link-challenge",
+        );
+        expect(challengeEntry).toBeDefined();
+        expect(Math.floor(challengeEntry!.expiresAt.epochMilliseconds / 1_000)).toBe(
+          challengeExp + 60,
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            consume: (entry) =>
+              Effect.sync(() => {
+                consumed.push({ thumbprint: entry.thumbprint, expiresAt: entry.expiresAt });
+                return true;
+              }),
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect("rejects unverified out-of-range link proof exp without throwing", () =>
+    Effect.gen(function* () {
+      const { payload } = yield* makeRequest;
+      const linker = yield* EnvironmentLinker.EnvironmentLinker;
+      const error = yield* Effect.flip(
+        linker.link({
+          userId: "user_123",
+          request: {
+            proof: signTestJwt(
+              { ...payload, exp: -9_000_000_000_000 },
+              RELAY_LINK_PROOF_TYP,
+              environmentKeyPair.privateKey,
+            ),
+            notificationsEnabled: true,
+            liveActivitiesEnabled: true,
+            managedTunnelsEnabled: false,
+          },
+        }),
+      );
+      expect(isEnvironmentLinkProofInvalid(error)).toBe(true);
+      if (isEnvironmentLinkProofInvalid(error)) {
+        expect(error.stage).toBe("validate_expiration");
+      }
+    }).pipe(Effect.provide(layerTest())),
+  );
+
+  it.effect("checks Alstead admission before provisioning a managed tunnel", () => {
+    let provisionCalls = 0;
+    return Effect.gen(function* () {
+      const { request } = yield* makeRequest;
+      const linker = yield* EnvironmentLinker.EnvironmentLinker;
+      const failure = yield* Effect.flip(
+        linker.link({ userId: "user_123", request: { ...request, managedTunnelsEnabled: true } }),
+      );
+      expect(failure._tag).toBe("ManagedTunnelLimitExceeded");
+      expect(provisionCalls).toBe(0);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerTest({
+            provision: () => {
+              provisionCalls += 1;
+              return Effect.die("provision must not run before admission pre-check");
+            },
+          }),
+          Layer.mock(AlsteadConnectAdmission.AlsteadConnectAdmission, {
+            checkLinkAdmission: (ownerId: string) =>
+              Effect.fail(
+                new AlsteadConnectAdmission.AlsteadConnectDenied({
+                  ownerId,
+                  reason: "allowance",
+                }),
+              ),
+            withLinkAdmission: (ownerId: string) =>
+              Effect.fail(
+                new AlsteadConnectAdmission.AlsteadConnectDenied({
+                  ownerId,
+                  reason: "allowance",
+                }),
+              ),
+          }),
+        ),
+      ),
+    );
+  });
 });

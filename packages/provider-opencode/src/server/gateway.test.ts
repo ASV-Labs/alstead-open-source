@@ -1,8 +1,8 @@
 import { it } from "@effect/vitest";
-import { ProviderInstanceId, type ServerProviderModel } from "@t3tools/contracts";
-import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
-import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
-import { createModelCapabilities } from "@t3tools/shared/model";
+import { ProviderInstanceId, type ServerProviderModel } from "@alstead/contracts";
+import * as InferenceGateway from "@alstead/provider-core/server/inferenceGateway";
+import type { McpProviderSessionConfig } from "@alstead/provider-core/server/mcpSession";
+import { createModelCapabilities } from "@alstead/shared/model";
 import * as Effect from "effect/Effect";
 import { expect } from "vite-plus/test";
 
@@ -108,6 +108,51 @@ it("caps default and oversized output limits so Ollama models never trigger an i
   expect(models["small:latest"]?.limit).toEqual({ context: 4096, output: 1024 });
   expect(models["large:latest"]?.limit).toEqual({ context: 131072, output: 8192 });
   expect(openCodeOutputLimit(1024, undefined)).toBe(512);
+});
+
+it("advertises image modalities and attachment support for vision-capable local models", () => {
+  const visionServer: InferenceGateway.ManagedInferenceServer = {
+    serverId: "ollama",
+    displayName: "Ollama",
+    models: [
+      { id: "qwen3-vl:8b", images: true, contextWindow: 32768 },
+      { id: "gpt-oss:20b", images: false, contextWindow: 32768 },
+      { id: "unknown:latest", contextWindow: 32768 },
+    ],
+  };
+  const env = withOpenCodeGateway(
+    {},
+    {
+      server: visionServer,
+      credential: { serverId: "ollama", baseUrl: "http://t3/inference/ollama/v1", token: "tok" },
+    },
+  );
+  const parsed = JSON.parse(env.OPENCODE_CONFIG_CONTENT!) as {
+    provider: {
+      "t3-ollama": {
+        models: Record<
+          string,
+          {
+            attachment?: boolean;
+            modalities?: { input: string[]; output: string[] };
+          }
+        >;
+      };
+    };
+  };
+  const models = parsed.provider["t3-ollama"].models;
+  expect(models["qwen3-vl:8b"]?.attachment).toBe(true);
+  expect(models["qwen3-vl:8b"]?.modalities).toEqual({
+    input: ["text", "image"],
+    output: ["text"],
+  });
+  expect(models["gpt-oss:20b"]?.attachment).toBe(false);
+  expect(models["gpt-oss:20b"]?.modalities).toEqual({
+    input: ["text"],
+    output: ["text"],
+  });
+  expect(models["unknown:latest"]?.attachment).toBeUndefined();
+  expect(models["unknown:latest"]?.modalities).toBeUndefined();
 });
 
 const access = (resolution: InferenceGateway.ManagedServerResolution) =>

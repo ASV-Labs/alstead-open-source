@@ -10,7 +10,7 @@
  * @module shared/stakesGuard
  */
 
-import type { StakesCategory } from "@t3tools/contracts";
+import type { StakesCategory } from "@alstead/contracts";
 
 const STAKES_PATTERNS: Record<StakesCategory, ReadonlyArray<RegExp>> = {
   medical: [

@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import * as NetService from "@t3tools/shared/Net";
+import * as NetService from "@alstead/shared/Net";
 import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
@@ -9,7 +9,13 @@ import * as Layer from "effect/Layer";
 import { Command } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
-import { connectCommandFor, makeCli } from "./binCli.ts";
+import {
+  connectCommandFor,
+  formatCliFailure,
+  hasVerboseLogLevelArg,
+  makeCli,
+  resolveCliExitCode,
+} from "./binCli.ts";
 import { connectCommand, connectSignInOnlyCommand } from "./cli/connect.ts";
 
 const run = (cli: ReturnType<typeof makeCli>, args: ReadonlyArray<string>) =>
@@ -59,6 +65,37 @@ it.effect("a build with a relay keeps the full connect command", () =>
     assert.isTrue(Exit.isSuccess(yield* run(cli, ["connect", "link", "--help"])));
   }),
 );
+
+it("exits 0 on graceful SIGTERM interruption and keeps 130 for SIGINT", () => {
+  const interrupted = Exit.interrupt(1);
+  assert.strictEqual(resolveCliExitCode(interrupted, { receivedSigterm: true }), 0);
+  assert.strictEqual(resolveCliExitCode(interrupted, { receivedSigterm: false }), 130);
+  assert.strictEqual(resolveCliExitCode(Exit.succeed(undefined), { receivedSigterm: false }), 0);
+  assert.strictEqual(
+    resolveCliExitCode(Exit.fail({ _tag: "Boom", message: "boom" }), { receivedSigterm: false }),
+    1,
+  );
+});
+
+it("formats expected CLI errors without stack traces unless verbose or a defect", () => {
+  const error = new Error("No running Alstead Workshop server found.");
+  const failCause = Cause.fail(error);
+  assert.strictEqual(
+    formatCliFailure(failCause, { verbose: false }),
+    "No running Alstead Workshop server found.",
+  );
+  assert.include(
+    formatCliFailure(failCause, { verbose: true }) ?? "",
+    "No running Alstead Workshop server found.",
+  );
+  assert.include(formatCliFailure(Cause.die(error), { verbose: false }) ?? "", "Error:");
+  assert.isUndefined(formatCliFailure(Cause.interrupt(1), { verbose: false }));
+
+  assert.isTrue(hasVerboseLogLevelArg(["--log-level", "debug", "pair"]));
+  assert.isTrue(hasVerboseLogLevelArg(["--log-level=trace"]));
+  assert.isFalse(hasVerboseLogLevelArg(["--log-level", "info", "pair"]));
+  assert.isFalse(hasVerboseLogLevelArg(["--", "--log-level", "debug"]));
+});
 
 it.effect("a build without Alstead refuses connect entirely", () =>
   Effect.gen(function* () {

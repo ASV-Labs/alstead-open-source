@@ -22,7 +22,7 @@ describe("injectHtmlRenderBootstrap", () => {
     const html =
       "<!doctype html><html><head><style>:root{--background:red}</style></head><body>x</body></html>";
     const injected = injectHtmlRenderBootstrap(html);
-    const themeAt = injected.indexOf('<style id="t3-theme">');
+    const themeAt = injected.indexOf('<style id="alstead-theme">');
     expect(themeAt).toBeGreaterThan(injected.indexOf("<head>"));
     expect(themeAt).toBeLessThan(injected.indexOf(":root{--background:red}"));
     expect(injected).toContain('<meta charset="utf-8">');
@@ -45,7 +45,9 @@ describe("injectHtmlRenderBootstrap", () => {
       const fragment = `<${tag}><head><meta name="viewport"></head></${tag}>`;
       const injected = injectHtmlRenderBootstrap(fragment);
       expect(injected.startsWith("<!doctype html><head>")).toBe(true);
-      expect(injected.indexOf('<style id="t3-theme">')).toBeLessThan(injected.indexOf(`<${tag}>`));
+      expect(injected.indexOf('<style id="alstead-theme">')).toBeLessThan(
+        injected.indexOf(`<${tag}>`),
+      );
       expect(injected).toContain('<meta name="viewport" content="width=device-width');
       expect(injected.endsWith(fragment)).toBe(true);
     },
@@ -57,7 +59,9 @@ describe("injectHtmlRenderBootstrap", () => {
   ])("keeps the bootstrap outside inert template content: %s", (fragment) => {
     const injected = injectHtmlRenderBootstrap(fragment);
     expect(injected.startsWith("<!doctype html><head>")).toBe(true);
-    expect(injected.indexOf('<style id="t3-theme">')).toBeLessThan(injected.indexOf("<template>"));
+    expect(injected.indexOf('<style id="alstead-theme">')).toBeLessThan(
+      injected.indexOf("<template>"),
+    );
     expect(injected).toContain('<meta name="viewport" content="width=device-width');
     expect(injected.endsWith(fragment)).toBe(true);
   });
@@ -67,7 +71,7 @@ describe("injectHtmlRenderBootstrap", () => {
       '<!-- copy <head> and <meta name="viewport"> here --><html><head>' +
       "<script>const tag = '<meta name=\"viewport\">';</script></head><body>x</body></html>";
     const injected = injectHtmlRenderBootstrap(html);
-    expect(injected.indexOf('<style id="t3-theme">')).toBeGreaterThan(
+    expect(injected.indexOf('<style id="alstead-theme">')).toBeGreaterThan(
       injected.indexOf("<html><head>"),
     );
     expect(injected).toContain('<meta name="viewport" content="width=device-width');
@@ -135,7 +139,7 @@ describe("htmlRenderTheme", () => {
     expect(theme.variables["--chart-1"]).toBe(T3_CODE_LIGHT_THEME_COLORS.accent);
     expect(theme.variables["--chart-6"]).toBeDefined();
     const fragment = htmlRenderThemeFragment(theme);
-    expect(JSON.parse(decodeURIComponent(fragment.slice("#t3-theme=".length)))).toEqual(theme);
+    expect(JSON.parse(decodeURIComponent(fragment.slice("#alstead-theme=".length)))).toEqual(theme);
     expect(fragment).not.toContain("&");
     expect(htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark").variables["--background"]).toBe(
       T3_CODE_DARK_THEME_COLORS.canvas,
@@ -157,9 +161,9 @@ describe("htmlRenderFromToolItem", () => {
 
   it("reads the reference from each provider's result envelope", () => {
     for (const [toolName, output] of [
-      ["mcp__t3-code__html_render", [{ type: "text", text: JSON.stringify(result) }]],
-      ["t3-code.html_render", { structuredContent: result, content: [] }],
-      ["t3-code-thread_1_html_render", JSON.stringify(result)],
+      ["mcp__alstead__html_render", [{ type: "text", text: JSON.stringify(result) }]],
+      ["alstead.html_render", { structuredContent: result, content: [] }],
+      ["alstead-thread_1_html_render", JSON.stringify(result)],
       ["html_render", result],
     ] as const) {
       expect(htmlRenderFromToolItem({ toolName, output })).toEqual(reference);
@@ -167,7 +171,7 @@ describe("htmlRenderFromToolItem", () => {
   });
 
   it("ignores other tools and failed calls", () => {
-    expect(htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_preview", output: result })).toBe(
+    expect(htmlRenderFromToolItem({ toolName: "mcp__alstead__html_preview", output: result })).toBe(
       undefined,
     );
     expect(htmlRenderFromToolItem({ toolName: "mcp__other__html_render", output: result })).toBe(

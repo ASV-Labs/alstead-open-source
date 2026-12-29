@@ -6,7 +6,7 @@ import {
   ProviderInstanceId,
   ScheduledTaskId,
   type ScheduledTask,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type {
@@ -17,6 +17,7 @@ import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope"
 
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
+  DEFAULT_SCHEDULED_TASK_DRAFT,
   scheduledTaskDefaultModel,
   matchesScheduledTaskScope,
   scheduleFromDraft,
@@ -166,6 +167,10 @@ describe("editing scheduled task branch settings", () => {
       workspaceStrategy: { type: "worktree", baseRef: "release", startFromOrigin },
     });
     expect(draft.startFromOrigin).toBe(startFromOrigin);
+  });
+
+  it("defaults new scheduled tasks to supervised (approval-required) runtime mode", () => {
+    expect(DEFAULT_SCHEDULED_TASK_DRAFT.runtimeMode).toBe("approval-required");
   });
 
   it("round-trips optional gateScript values in taskToDraft", () => {

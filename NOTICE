@@ -3,17 +3,21 @@ Copyright 2026 ASV Labs LLC (https://asv-labs.com)
 
 This product includes original software, architecture, and interface design
 developed by ASV Labs LLC, including:
+- Persistent Mode (ALPHA) Durable Autonomous Execution & Verification Engine
+- HALO Hands-Free Desktop Control, NOCA Anti-Drift Safety & Kokoro-82M Neural Voice
+- Co-Work & Team Agents (L0–L4 Access Ladder, Guest Worktrees & A2A Concierge)
+- Deterministic Local Security Scan, Pre-Commit Gate, Watchlist & Patchline Advisories
 - JEV Task-Aware Local Model Auto-Switching & 1-Click Lane Auto-Tuner
 - Local-Only Nightly Dreaming & Morning Desk Brief
 - Apple Silicon Unified Memory & NVIDIA CUDA VRAM Telemetry + 1-Click Unload
-- Quick Runs, Effort Presets, Frosted-Glass Theme/Scene Studio & Custom Colors
-- Agent Board, Foldable Mobile Companion & Wear OS Companion
+- Quick Runs, Frosted-Glass Theme/Scene Studio & Custom Colors
+- Agent Board, Foldable Mobile Companion (Galaxy Z Fold & Apple iPhone Duo) & Wear OS Companion
 - Self-Hostable Relay Infrastructure (infra/relay)
 
 Under Section 4(d) of the Apache License, Version 2.0, any redistribution of
-this software or derivative works must include a readable copy of the
-attribution notices contained within this NOTICE file, excluding those notices
-that do not pertain to any part of the derivative works.
+this work or derivative works must retain a readable copy of this NOTICE file.
+See ./LICENSE for full Apache-2.0 and upstream license terms, and ./TRADEMARKS.md
+for ASV Labs LLC trademark guidelines.
 
 -------------------------------------------------------------------------------
 Upstream Attribution

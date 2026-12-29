@@ -7,8 +7,8 @@ import {
   type ProviderInstanceId,
   type RuntimeMode,
   type ThreadId,
-} from "@t3tools/contracts";
-import type { McpToolProfile } from "@t3tools/provider-core/server/mcpToolProfile";
+} from "@alstead/contracts";
+import type { McpToolProfile } from "@alstead/provider-core/server/mcpToolProfile";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
@@ -18,6 +18,7 @@ const ALL_MCP_CAPABILITIES = [
   "worktree",
   "device",
   "pull-requests",
+  "halo",
 ] as const;
 export type McpCapability = (typeof ALL_MCP_CAPABILITIES)[number];
 
@@ -66,7 +67,7 @@ export interface McpInvocationScope {
 export class McpInvocationContext extends Context.Service<
   McpInvocationContext,
   McpInvocationScope
->()("t3/mcp/McpInvocationContext") {}
+>()("@alstead/server/mcp/McpInvocationContext") {}
 
 /** The error a missing capability surfaces as; preview keeps its own so the broker can route it. */
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"
@@ -113,7 +114,7 @@ export const hasThreadCapability = (scope: McpInvocationScope, capability: McpCa
  * capabilities are only ever granted to thread callers. A scope that carries
  * one without a thread is refused the same way as a missing capability.
  */
-export const requireThreadMcpCapability = <const C extends "preview" | "device">(
+export const requireThreadMcpCapability = <const C extends "preview" | "device" | "halo">(
   capability: C,
 ): Effect.Effect<McpThreadInvocationScope, McpCapabilityError<C>, McpInvocationContext> =>
   McpInvocationContext.pipe(

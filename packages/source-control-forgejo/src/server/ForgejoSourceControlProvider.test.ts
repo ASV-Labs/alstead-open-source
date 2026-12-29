@@ -1,6 +1,7 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@alstead/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -9,18 +10,20 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import { VcsProcessSpawnError } from "@t3tools/contracts";
-import { firstNonEmptyLine } from "@t3tools/source-control-core/server/discovery";
-import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import { VcsProcessSpawnError } from "@alstead/contracts";
+import { firstNonEmptyLine } from "@alstead/source-control-core/server/discovery";
+import * as TestSourceControlHost from "@alstead/source-control-testing/TestSourceControlHost";
 
 import * as ForgejoCli from "./ForgejoCli.ts";
 import * as ForgejoPullRequestProvider from "./ForgejoPullRequestProvider.ts";
+import { ForgejoPullRequest, forgejoChangeRequest } from "./forgejoPullRequestJson.ts";
 import * as ForgejoSourceControlProvider from "./ForgejoSourceControlProvider.ts";
 
 const processOutput = TestSourceControlHost.processOutput;
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeForgejoPullRequestExit = Schema.decodeUnknownExit(ForgejoPullRequest);
 
 /** The JSON body a request sends. Forgejo encodes bodies as UTF-8 text. */
 const requestJson = (request: HttpClientRequest.HttpClientRequest): unknown => {
@@ -1359,3 +1362,156 @@ it.effect(
       }
     }),
 );
+
+it.effect(
+  "tolerates omitted nullable PR fields and skips malformed rows in paged Forgejo lists",
+  () =>
+    Effect.gen(function* () {
+      const provider = yield* ForgejoPullRequestProvider.make;
+      const input = { cwd: "/repo", repository: "maria/project", host: "forgejo.test", number: 7 };
+      const list = yield* provider.listChangeRequests({
+        ...input,
+        state: "open",
+        involvement: "all",
+        viewer: "maria",
+        limit: 10,
+      });
+      assert.strictEqual(list.items.length, 1);
+      assert.strictEqual(list.items[0]?.number, 7);
+      assert.strictEqual(list.items[0]?.closedAt, null);
+      assert.strictEqual(list.items[0]?.mergedAt, null);
+      assert.deepStrictEqual(list.items[0]?.labels, []);
+    }).pipe(
+      Effect.provide(
+        Layer.mock(ForgejoCli.ForgejoCli)({
+          api: (input) => {
+            const [path, query] = input.path.split("?");
+            if (path === "repos/maria/project/pulls") {
+              const page = new URLSearchParams(query).get("page");
+              const payload =
+                page === "1"
+                  ? [
+                      { malformed: true },
+                      {
+                        number: 7,
+                        title: "Omitted nullable fields",
+                        html_url: "https://forgejo.test/maria/project/pulls/7",
+                        user: { login: "maria" },
+                        state: "open",
+                        merged: false,
+                        head: { ref: "feature", sha: "head", repo: null },
+                        base: { ref: "main", sha: "base", repo: null },
+                        created_at: "2026-09-16T00:00:00Z",
+                        updated_at: "2026-09-16T00:00:00Z",
+                      },
+                    ]
+                  : [];
+              return encodeJsonEffect(payload).pipe(Effect.orDie, Effect.map(processOutput));
+            }
+            if (path === "user") {
+              return encodeJsonEffect({ login: "maria" }).pipe(
+                Effect.orDie,
+                Effect.map(processOutput),
+              );
+            }
+            return Effect.die(`Unexpected Forgejo request: ${input.path}`);
+          },
+        }),
+      ),
+    ),
+);
+
+it.effect(
+  "stops Forgejo pagination with truncated=true when consecutive pages contain only malformed rows",
+  () =>
+    Effect.gen(function* () {
+      let calls = 0;
+      const provider = yield* ForgejoPullRequestProvider.make.pipe(
+        Effect.provide(
+          Layer.mock(ForgejoCli.ForgejoCli)({
+            api: () => {
+              calls++;
+              if (calls > 10) return Effect.die("Forgejo pagination loop did not terminate");
+              return Effect.succeed(processOutput('[{"unexpected":true}]', { stderr: "" }));
+            },
+          }),
+        ),
+      );
+      const result = yield* provider.listChangeRequests({
+        cwd: "/tmp",
+        repository: "org/repo",
+        host: "forgejo.test",
+        state: "open",
+        involvement: "all",
+        viewer: "maria",
+        limit: 10,
+      });
+      assert.deepStrictEqual(result.items, []);
+      assert.strictEqual(result.truncated, true);
+      assert.strictEqual(result.cursorAdvance, 0);
+      assert.strictEqual(calls, 3);
+    }),
+);
+
+it.effect(
+  "stops Forgejo page() helper with truncated=true when consecutive pages are all malformed",
+  () =>
+    Effect.gen(function* () {
+      let calls = 0;
+      const provider = yield* ForgejoPullRequestProvider.make.pipe(
+        Effect.provide(
+          Layer.mock(ForgejoCli.ForgejoCli)({
+            api: (input) => {
+              if (input.path === "repos/org/repo/pulls/1") {
+                return encodeJsonEffect({
+                  number: 1,
+                  title: "PR",
+                  html_url: "https://forgejo.test/org/repo/pulls/1",
+                  state: "open",
+                  merged: false,
+                  head: { ref: "feature", sha: "head", repo: null },
+                  base: { ref: "main", sha: "base", repo: null },
+                  created_at: "2026-09-16T00:00:00Z",
+                  updated_at: "2026-09-16T00:00:00Z",
+                }).pipe(Effect.orDie, Effect.map(processOutput));
+              }
+              calls++;
+              if (calls > 10) return Effect.die("Forgejo page() loop did not terminate");
+              return Effect.succeed(processOutput('[{"unexpected":true}]', { stderr: "" }));
+            },
+          }),
+        ),
+      );
+      const labels = yield* provider.listLabelCandidates!({
+        cwd: "/tmp",
+        repository: "org/repo",
+        host: "forgejo.test",
+        number: 1,
+      });
+      assert.deepStrictEqual(labels.candidates, []);
+      assert.strictEqual(labels.truncated, true);
+      assert.strictEqual(calls, 3);
+    }),
+);
+
+it("skips malformed labels and requested_reviewers without dropping the Forgejo PR", () => {
+  const decoded = decodeForgejoPullRequestExit({
+    number: 99,
+    title: "Resilient Forgejo PR",
+    html_url: "https://forgejo.test/org/repo/pulls/99",
+    state: "open",
+    merged: false,
+    head: { ref: "feature", sha: "head", repo: null },
+    base: { ref: "main", sha: "base", repo: null },
+    created_at: "2026-09-16T00:00:00Z",
+    updated_at: "2026-09-16T00:00:00Z",
+    labels: [null, { bad: true }, { id: 1, name: "bug", color: "ff0000" }],
+    requested_reviewers: [null, { noLogin: true }, { login: "alice" }],
+  });
+  assert.isTrue(Exit.isSuccess(decoded));
+  if (!Exit.isSuccess(decoded)) return;
+  const cr = forgejoChangeRequest(decoded.value);
+  assert.strictEqual(cr.number, 99);
+  assert.deepStrictEqual(cr.labels, [{ name: "bug", color: "ff0000" }]);
+  assert.deepStrictEqual(cr.reviewRequestLogins, ["alice"]);
+});

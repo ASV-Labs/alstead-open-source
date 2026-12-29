@@ -141,6 +141,15 @@ This removes the selected message and later conversation from the active thread
 and provider history. It does not undo external actions or separate provider
 memory. The action is available only when the provider supports rewind.
 
+## Persistent Mode (`ALPHA`)
+
+Toggle **Persistent `ALPHA`** directly in the streamlined composer bar to run durable,
+SQLite-backed multi-iteration autonomous sessions. Persistent Mode acquires an atomic worker
+lease (`lease_epoch`), survives server crashes or restarts (`SIGKILL` recovery resumes cleanly
+from the last persisted state), writes non-destructive artifacts (`REPORT.md`, `EXECUTION_SUMMARY.md`)
+with `.revisions/` backups, and runs separated Artifact, Evidence, Rubric, and opt-in Shell
+verification inside an isolated Git worktree or configured workspace.
+
 ## Prompt stash
 
 On web and desktop, press `Cmd+S` on macOS or `Ctrl+S` on Windows and Linux to save
@@ -168,16 +177,15 @@ setting. The choice is saved on this device only; set it to **Off** at any time.
 that computer goes offline, voice input waits for it rather than using another one.
 
 The first time you dictate, Alstead Workshop offers to download a transcription
-model for your system language to the chosen computer. Models, and the small silence
-filter that comes with them, are only downloaded when you ask; recording never
+model for your system language to the chosen computer. Models, and the Silero VAD silence filter that comes with them, are only downloaded when you ask; recording never
 downloads anything. **Settings → Voice** also holds the language, your dictionary, a
 project dictionary saved with the project, silence filtering, filler-word removal,
 and an **Advanced** fold for GPU or CPU use and model unloading. **Clean up
-transcripts with a provider** is a separate opt-in: it sends the transcript and
-nearby draft text, never audio, to the text generation provider on the draft's
-computer, which may be an external service. If that computer has a provider marked
+transcripts with a provider** and the composer's **Slop-to-Prompt** override toggle are separate opt-ins: they send the transcript and
+nearby draft text (never audio) inside sanitized XML boundaries to the post-processing model on the draft's
+computer, stripping filler-only transcripts cleanly and rejecting conversational chatbot replies. If that computer has a provider marked
 as running [local models](./local-models.md#background-writing), cleanup prefers
-it the same way background writing does.
+it the same way background writing does. On macOS, **HALO** (`Settings / HALO`) also bundles offline **Kokoro-82M** studio voices (8 voices, 24 kHz PCM synthesis with instant barge-in cancellation).
 
 Browser recording needs HTTPS or localhost and microphone permission. For a remote
 computer over plain HTTP, use the desktop app.

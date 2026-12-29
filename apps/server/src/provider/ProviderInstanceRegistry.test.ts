@@ -36,12 +36,12 @@ import {
   type ProviderInstanceConfigMap,
   ProviderInstanceId,
   type ServerProvider,
-} from "@t3tools/contracts";
-import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import type { GrokSettings } from "@t3tools/provider-grok/settings";
-import type { CursorSettings } from "@t3tools/provider-cursor/settings";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+} from "@alstead/contracts";
+import * as ProviderLatestVersions from "@alstead/provider-core/server/ProviderLatestVersions";
+import * as McpProviderSessions from "@alstead/provider-core/server/McpProviderSessions";
+import type { GrokSettings } from "@alstead/provider-grok/settings";
+import type { CursorSettings } from "@alstead/provider-cursor/settings";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -59,17 +59,17 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
-import { CursorDriver, type CursorDriverEnv } from "@t3tools/provider-cursor/server";
-import { GrokDriver, type GrokDriverEnv } from "@t3tools/provider-grok/server";
-import { OpenCodeDriver, type OpenCodeDriverEnv } from "@t3tools/provider-opencode/server";
-import type { OpenCodeSettings } from "@t3tools/provider-opencode/settings";
+import { CursorDriver, type CursorDriverEnv } from "@alstead/provider-cursor/server";
+import { GrokDriver, type GrokDriverEnv } from "@alstead/provider-grok/server";
+import { OpenCodeDriver, type OpenCodeDriverEnv } from "@alstead/provider-opencode/server";
+import type { OpenCodeSettings } from "@alstead/provider-opencode/settings";
 import * as ModelManifest from "./ModelManifest.ts";
-import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
-import * as OpenCodeServerLedger from "@t3tools/provider-opencode/server/OpenCodeServerLedger";
+import * as OpenCodeRuntime from "@alstead/provider-opencode/server/OpenCodeRuntime";
+import * as OpenCodeServerLedger from "@alstead/provider-opencode/server/OpenCodeServerLedger";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ProviderEventLoggers from "@alstead/provider-core/server/ProviderEventLoggers";
 import { makeProviderInstanceRegistry } from "./ProviderInstanceRegistry.ts";
-import type { AnyProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
+import type { AnyProviderDriver, ProviderInstance } from "@alstead/provider-core/server/driver";
 import * as ProviderOrchestrationAdapterInfrastructure from "./ProviderOrchestrationAdapterInfrastructure.ts";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
 

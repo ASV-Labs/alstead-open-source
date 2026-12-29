@@ -11,18 +11,18 @@
 import {
   T3_CODE_LEAN_ORCHESTRATION_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
+} from "@alstead/provider-core/server/orchestrationInstructions";
 import { PI_T3_CACHE_COMPACTION_SNIPPET } from "./cacheCompactionExtensionSource.ts";
-import { PI_T3_GATEWAY_PROVIDER_SNIPPET } from "./gatewayExtensionSource.ts";
+import { PI_ALSTEAD_GATEWAY_PROVIDER_SNIPPET } from "./gatewayExtensionSource.ts";
 
-export const PI_T3_MCP_EXTENSION_FILENAME = "pi-t3-mcp-extension.ts";
+export const PI_T3_MCP_EXTENSION_FILENAME = "pi-alstead-mcp-extension.ts";
 
-export const T3_MCP_URL_ENV = "T3_MCP_URL";
-export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
-export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
-export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
+export const ALSTEAD_MCP_URL_ENV = "ALSTEAD_MCP_URL";
+export const T3_MCP_BEARER_ENV = "ALSTEAD_MCP_BEARER_TOKEN";
+export const T3_PI_RUNTIME_MODE_ENV = "ALSTEAD_PI_RUNTIME_MODE";
+export const ALSTEAD_PI_MCP_EXTENSION_PATH_ENV = "ALSTEAD_PI_MCP_EXTENSION_PATH";
 /** "lean" when the session's `/mcp` lists the lean tools; unset is full. */
-export const T3_PI_TOOL_PROFILE_ENV = "T3_PI_TOOL_PROFILE";
+export const ALSTEAD_PI_TOOL_PROFILE_ENV = "ALSTEAD_PI_TOOL_PROFILE";
 
 /**
  * Pi tools whose confirmations the bridge raises as file-change approvals.
@@ -38,11 +38,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { Type } from "typebox";
 
-const URL_ENV = ${JSON.stringify(T3_MCP_URL_ENV)};
+const URL_ENV = ${JSON.stringify(ALSTEAD_MCP_URL_ENV)};
 const TOKEN_ENV = ${JSON.stringify(T3_MCP_BEARER_ENV)};
 const RUNTIME_MODE_ENV = ${JSON.stringify(T3_PI_RUNTIME_MODE_ENV)};
-const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
-const TOOL_PROFILE_ENV = ${JSON.stringify(T3_PI_TOOL_PROFILE_ENV)};
+const EXTENSION_PATH_ENV = ${JSON.stringify(ALSTEAD_PI_MCP_EXTENSION_PATH_ENV)};
+const TOOL_PROFILE_ENV = ${JSON.stringify(ALSTEAD_PI_TOOL_PROFILE_ENV)};
 const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim())};
 const LEAN_ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(T3_CODE_LEAN_ORCHESTRATION_INSTRUCTIONS.trim())};
 const PROTOCOL = "2025-06-18";
@@ -258,7 +258,7 @@ function createMcpClient(endpoint: string, token: string) {
 }
 
 // ---- Inference gateway provider registration (see gatewayExtensionSource.ts) ----
-${PI_T3_GATEWAY_PROVIDER_SNIPPET}
+${PI_ALSTEAD_GATEWAY_PROVIDER_SNIPPET}
 // ---- end inference gateway provider registration ----
 
 ${PI_T3_CACHE_COMPACTION_SNIPPET}
@@ -329,20 +329,28 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     pi.getAllTools().some((tool) => tool.name === "tool_search" && tool.sourceInfo?.path === "builtin:tool-search");
 
   const readOnlyMcpTools = new Set<string>();
-  const isReadOnlyMcpTool = (name: string) => {
+  const isVerifiedBridgeTool = (name: string) => {
     const extensionPath = env(EXTENSION_PATH_ENV);
-    if (extensionPath === undefined || !readOnlyMcpTools.has(name) || typeof pi.getAllTools !== "function") return false;
+    if (extensionPath === undefined || typeof pi.getAllTools !== "function") return false;
     // A user extension may own the same name. Only our registered HTTP bridge
-    // may inherit the canonical Haven server's read-only annotation.
+    // may inherit the canonical Haven server's read-only or HALO exemption.
     return pi.getAllTools().some((tool) => tool.name === name &&
       typeof tool.sourceInfo?.path === "string" &&
       NodePath.resolve(tool.sourceInfo.path) === NodePath.resolve(extensionPath));
   };
+  const isReadOnlyMcpTool = (name: string) =>
+    readOnlyMcpTools.has(name) && isVerifiedBridgeTool(name);
+  const isHaloMcpTool = (name: string) =>
+    name.startsWith("mcp__alstead__halo_") && isVerifiedBridgeTool(name);
 
   pi.on("tool_call", async (event, ctx) => {
     const mode = runtimeMode();
     if (mode === "full-access") return;
-    if ((event.toolName === "tool_search" ? hasBuiltinToolSearch() : READ_ONLY_TOOLS.has(event.toolName)) || isReadOnlyMcpTool(event.toolName)) {
+    if (
+      (event.toolName === "tool_search" ? hasBuiltinToolSearch() : READ_ONLY_TOOLS.has(event.toolName)) ||
+      isReadOnlyMcpTool(event.toolName) ||
+      isHaloMcpTool(event.toolName)
+    ) {
       return;
     }
     if (mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(event.toolName)) {
@@ -363,7 +371,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   if (endpoint === undefined || token === undefined) {
     pi.on("session_start", async (_event, ctx) => {
       ctx.ui.notify(
-        "t3-code MCP unavailable: T3_MCP_URL or T3_MCP_BEARER_TOKEN is missing.",
+        "alstead-workshop MCP unavailable: ALSTEAD_MCP_URL or ALSTEAD_MCP_BEARER_TOKEN is missing.",
         "warning",
       );
     });
@@ -381,15 +389,13 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   let started: Promise<void> | undefined;
 
   const registerTools = () => {
-    // Preserve public names for saved loadouts and tool selectors. Hidden
-    // canonical names reserve ownership against Pi's configured MCP servers.
-    const prefixes = supportsExposure ? ["mcp__t3-code__", "mcp__t3_code__"] : ["mcp__t3-code__"];
+    const prefixes = ["mcp__alstead__"];
     readOnlyMcpTools.clear();
     for (const tool of catalog) {
       const name = tool.name;
       for (const prefix of prefixes) {
         if (tool.annotations?.readOnlyHint === true) readOnlyMcpTools.add(\`\${prefix}\${name}\`);
-        const exposure = prefix === "mcp__t3_code__" ? "hidden" :
+        const exposure =
           deferOptionalTools && !directTools.has(name) ? "deferred" : "direct";
         pi.registerTool({
           name: \`\${prefix}\${name}\`,
@@ -406,12 +412,12 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
             );
             const content = mcpModelContent(result);
             if (isMcpToolError(result) && !content.some((part) => part.type === "text" && part.text.length > 0)) {
-              content.push({ type: "text", text: "MCP tool t3-code/" + name + " returned an error" });
+              content.push({ type: "text", text: "MCP tool alstead/" + name + " returned an error" });
             }
             return {
               content,
               structuredContent: mcpScriptResult(result),
-              details: { server: "t3-code", tool: name },
+              details: { server: "alstead", tool: name },
               ...(isMcpToolError(result) ? { isError: true } : {}),
             };
           },
@@ -461,7 +467,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       await ensureStarted();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      ctx.ui.notify(\`t3-code MCP unavailable: \${message}\`, "warning");
+      ctx.ui.notify(\`alstead-workshop MCP unavailable: \${message}\`, "warning");
     }
   });
 

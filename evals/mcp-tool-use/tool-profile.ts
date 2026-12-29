@@ -2,7 +2,7 @@
  * The tool profile a run measures. `full` lists every Workshop MCP tool. `lean` lists the subset the
  * lean profile module defines; a checkout without that module stops a lean run with a clear error.
  *
- * The module is `@t3tools/provider-core/server/mcpToolProfile`, and the eval reads two exports:
+ * The module is `@alstead/provider-core/server/mcpToolProfile`, and the eval reads two exports:
  * `isMcpToolInProfile(name, profile)`, which says whether a bare tool name is in a profile, and an
  * optional `LEAN_ORCHESTRATION_INSTRUCTIONS`, the orchestration text a lean session gets instead of
  * the full one.
@@ -20,7 +20,7 @@ export interface ToolProfileSelection {
 
 export const FULL_TOOL_PROFILE: ToolProfileSelection = { profile: "full", includes: () => true };
 
-export const LEAN_PROFILE_MODULE = "@t3tools/provider-core/server/mcpToolProfile";
+export const LEAN_PROFILE_MODULE = "@alstead/provider-core/server/mcpToolProfile";
 
 export class ToolProfileUnavailableError extends Error {
   override readonly name = "ToolProfileUnavailableError";

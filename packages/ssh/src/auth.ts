@@ -1,4 +1,4 @@
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Scope from "effect/Scope";
 
 import { SshPasswordPromptError } from "./errors.ts";
 
@@ -42,7 +43,7 @@ export interface SshPasswordPromptShape {
 }
 
 export class SshPasswordPrompt extends Context.Service<SshPasswordPrompt, SshPasswordPromptShape>()(
-  "@t3tools/ssh/auth/SshPasswordPrompt",
+  "@alstead/ssh/auth/SshPasswordPrompt",
 ) {
   static readonly disabledLayer = Layer.succeed(
     SshPasswordPrompt,
@@ -60,7 +61,10 @@ export interface SshChildEnvironmentOptions {
   readonly authSecret?: string | null;
 }
 
-const SSH_ASKPASS_DIR_NAME = "t3code-ssh-askpass";
+const SSH_ASKPASS_DIR_NAME = "alstead-ssh-askpass";
+const SSH_ASKPASS_RUNTIME_PREFIX = "alstead-ssh-runtime-";
+
+let cachedDefaultAskpassDirectory: string | null = null;
 
 function joinSshAskpassPath(
   directory: string,
@@ -74,12 +78,12 @@ function joinSshAskpassPath(
 const ASKPASS_POSIX_SCRIPT = `#!/bin/sh
 # Invoked by ssh via SSH_ASKPASS when Workshop re-runs ssh with a cached password
 # from the renderer's in-app prompt. We never expose a native dialog here - if
-# T3_SSH_AUTH_SECRET is missing, that's a caller bug and we fail loudly.
-if [ "\${T3_SSH_AUTH_SECRET+x}" = "x" ]; then
-  printf "%s\\n" "$T3_SSH_AUTH_SECRET"
+# ALSTEAD_SSH_AUTH_SECRET is missing, that's a caller bug and we fail loudly.
+if [ "\${ALSTEAD_SSH_AUTH_SECRET+x}" = "x" ]; then
+  printf "%s\\n" "$ALSTEAD_SSH_AUTH_SECRET"
   exit 0
 fi
-printf 'Alstead Workshop ssh-askpass invoked without T3_SSH_AUTH_SECRET.\\n' >&2
+printf 'Alstead Workshop ssh-askpass invoked without ALSTEAD_SSH_AUTH_SECRET.\\n' >&2
 exit 1
 `;
 
@@ -89,22 +93,54 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0ssh-askpass.ps1" %*\r
 
 const ASKPASS_WINDOWS_SCRIPT = `# Invoked by ssh via SSH_ASKPASS (through ssh-askpass.cmd) when Workshop re-runs\r
 # ssh with a cached password from the renderer's in-app prompt. We never expose\r
-# a native dialog here - if T3_SSH_AUTH_SECRET is missing, that's a caller bug\r
+# a native dialog here - if ALSTEAD_SSH_AUTH_SECRET is missing, that's a caller bug\r
 # and we fail loudly.\r
-if ($null -ne $env:T3_SSH_AUTH_SECRET) {\r
-  [Console]::Out.WriteLine($env:T3_SSH_AUTH_SECRET)\r
+if ($null -ne $env:ALSTEAD_SSH_AUTH_SECRET) {\r
+  [Console]::Out.WriteLine($env:ALSTEAD_SSH_AUTH_SECRET)\r
   exit 0\r
 }\r
-[Console]::Error.WriteLine("Alstead Workshop ssh-askpass invoked without T3_SSH_AUTH_SECRET.")\r
+[Console]::Error.WriteLine("Alstead Workshop ssh-askpass invoked without ALSTEAD_SSH_AUTH_SECRET.")\r
 exit 1\r
 `;
+
+export const makeScopedSshAskpassDirectory = Effect.fn("ssh/auth.makeScopedSshAskpassDirectory")(
+  function* (): Effect.fn.Return<
+    string,
+    PlatformError.PlatformError,
+    FileSystem.FileSystem | Path.Path | Scope.Scope
+  > {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const parentDirectory = yield* fs.makeTempDirectoryScoped({
+      prefix: SSH_ASKPASS_RUNTIME_PREFIX,
+    });
+    if (platform !== "win32") {
+      yield* fs.chmod(parentDirectory, 0o700);
+    }
+    return path.join(parentDirectory, SSH_ASKPASS_DIR_NAME);
+  },
+);
 
 const getDefaultSshAskpassDirectory = Effect.fn("ssh/auth.getDefaultSshAskpassDirectory")(
   function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const parentDirectory = yield* fs.makeTempDirectory({ prefix: "t3code-ssh-runtime-" });
-    return path.join(parentDirectory, SSH_ASKPASS_DIR_NAME);
+    const platform = yield* HostProcess.Platform;
+    if (
+      cachedDefaultAskpassDirectory !== null &&
+      (yield* fs.exists(cachedDefaultAskpassDirectory))
+    ) {
+      return cachedDefaultAskpassDirectory;
+    }
+    const parentDirectory = yield* fs.makeTempDirectory({ prefix: SSH_ASKPASS_RUNTIME_PREFIX });
+    if (platform !== "win32") {
+      yield* fs.chmod(parentDirectory, 0o700);
+    }
+    const directory = path.join(parentDirectory, SSH_ASKPASS_DIR_NAME);
+    yield* fs.makeDirectory(directory, { recursive: true });
+    cachedDefaultAskpassDirectory = directory;
+    return directory;
   },
 );
 
@@ -197,8 +233,8 @@ export const buildSshChildEnvironment = Effect.fn("ssh/auth.buildSshChildEnviron
     ...baseEnv,
     SSH_ASKPASS: sshAskpass,
     SSH_ASKPASS_REQUIRE: "force",
-    ...(input.authSecret === undefined ? {} : { T3_SSH_AUTH_SECRET: input.authSecret ?? "" }),
-    ...(platform === "win32" || baseEnv.DISPLAY || hostDisplay ? {} : { DISPLAY: "t3code" }),
+    ...(input.authSecret === undefined ? {} : { ALSTEAD_SSH_AUTH_SECRET: input.authSecret ?? "" }),
+    ...(platform === "win32" || baseEnv.DISPLAY || hostDisplay ? {} : { DISPLAY: "alstead" }),
   };
 });
 

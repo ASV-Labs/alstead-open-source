@@ -1,12 +1,19 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeOS from "node:os";
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodePath from "node:path";
+
 import { it as effectIt } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER } from "@t3tools/contracts";
+import { DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER } from "@alstead/contracts";
 import type {
   DesktopPreviewRecordingFrame,
   DesktopPreviewRecordingInputEvent,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { parseKeybindingShortcut } from "@t3tools/shared/keybindings";
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { parseKeybindingShortcut } from "@alstead/shared/keybindings";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -47,10 +54,12 @@ describe("fitPictureInPictureContentSize", () => {
 });
 
 describe("recordingFileExtension", () => {
-  it("derives the artifact extension from the recorder's actual mime type", () => {
+  it("derives the artifact extension from allowlisted video mime types only", () => {
     expect(PreviewManager.recordingFileExtension("video/mp4;codecs=avc1.640028")).toBe("mp4");
     expect(PreviewManager.recordingFileExtension("video/webm;codecs=vp9")).toBe("webm");
     expect(PreviewManager.recordingFileExtension("video/x-matroska")).toBe("matroska");
+    expect(PreviewManager.recordingFileExtension("text/html")).toBe("video");
+    expect(PreviewManager.recordingFileExtension("application/x-sh")).toBe("video");
   });
 });
 
@@ -179,17 +188,21 @@ describe("previewWindowOpenAction", () => {
     ).toBe("navigate");
   });
 
-  it("does not hand a window to schemes that cannot be hardened", () => {
-    // A popup skips the `will-attach-webview` hardening, so it only gets a window
-    // when its preferences can be overridden. Chromium copies the guest's
-    // preferences for `about:blank` and forbids overriding them.
+  it("denies schemes that are not http or https instead of navigating", () => {
+    // Disallowed schemes must never reach main-process wc.loadURL or spawn a popup.
     for (const url of [
       "javascript:alert(1)",
       "file:///etc/passwd",
+      "alstead://app/",
+      "haven://app/",
+      "data:text/html,<script>alert(1)</script>",
+      "chrome://settings",
       "vscode://vscode-remote/ssh-remote+box/tmp",
       "not a url",
     ]) {
-      expect(PreviewManager.previewWindowOpenAction(details({ url }))).toBe("navigate");
+      for (const disposition of ["new-window", "foreground-tab", "default"] as const) {
+        expect(PreviewManager.previewWindowOpenAction(details({ url, disposition }))).toBe("deny");
+      }
     }
   });
 
@@ -261,24 +274,25 @@ vi.mock("electron", () => ({
 const layerBrowserSession = Layer.succeed(
   BrowserSession.BrowserSession,
   BrowserSession.BrowserSession.of({
-    getPartition: () => Effect.succeed("persist:t3code-preview-test"),
-    isPartition: (partition) => partition.startsWith("persist:t3code-preview-"),
+    getPartition: () => Effect.succeed("persist:alstead-preview-test"),
+    isPartition: (partition) => partition.startsWith("persist:alstead-preview-"),
     getSession: () => Effect.succeed(previewSession as unknown as Electron.Session),
     clearCookies: () => Effect.void,
     clearCache: () => Effect.void,
   }),
 );
 
-const layerEnvironment = Layer.succeed(
-  DesktopEnvironment.DesktopEnvironment,
-  DesktopEnvironment.DesktopEnvironment.of({
-    browserArtifactsDir: "/tmp/t3/dev/browser-artifacts",
-    dirname: "/tmp/t3/desktop",
-    path: {
-      join: (...parts: ReadonlyArray<string>) => parts.join("/"),
-    },
-  } as DesktopEnvironment.DesktopEnvironment["Service"]),
-);
+const makeLayerEnvironment = (browserArtifactsDir = "/tmp/t3/dev/browser-artifacts") =>
+  Layer.succeed(
+    DesktopEnvironment.DesktopEnvironment,
+    DesktopEnvironment.DesktopEnvironment.of({
+      browserArtifactsDir,
+      dirname: "/tmp/t3/desktop",
+      path: {
+        join: (...parts: ReadonlyArray<string>) => parts.join("/"),
+      },
+    } as DesktopEnvironment.DesktopEnvironment["Service"]),
+  );
 
 const layerFileSystem = FileSystem.layerNoop({
   makeDirectory: (path) =>
@@ -291,7 +305,10 @@ const layerFileSystem = FileSystem.layerNoop({
     }),
 });
 
-const managerLayer = (platform: NodeJS.Platform = "darwin") =>
+const managerLayer = (
+  platform: NodeJS.Platform = "darwin",
+  browserArtifactsDir = "/tmp/t3/dev/browser-artifacts",
+) =>
   PreviewManager.layer.pipe(
     Layer.provideMerge(
       Layer.succeed(DesktopRendererHistory.DesktopRendererHistory, {
@@ -309,7 +326,7 @@ const managerLayer = (platform: NodeJS.Platform = "darwin") =>
         attachGuest: () => () => {},
       }),
     ),
-    Layer.provideMerge(layerEnvironment),
+    Layer.provideMerge(makeLayerEnvironment(browserArtifactsDir)),
     Layer.provideMerge(layerFileSystem),
     Layer.provideMerge(Path.layer),
     Layer.provideMerge(NodeCrypto.layer),
@@ -321,11 +338,12 @@ const withManager = <A>(
     manager: PreviewManager.PreviewManager["Service"],
   ) => Effect.Effect<A, PreviewManager.PreviewManagerError, Scope.Scope>,
   platform: NodeJS.Platform = "darwin",
+  browserArtifactsDir = "/tmp/t3/dev/browser-artifacts",
 ) =>
   Effect.gen(function* () {
     const manager = yield* PreviewManager.PreviewManager;
     return yield* use(manager);
-  }).pipe(Effect.provide(managerLayer(platform)), Effect.scoped);
+  }).pipe(Effect.provide(managerLayer(platform, browserArtifactsDir)), Effect.scoped);
 
 interface TestCapturedPreviewImage {
   readonly toJPEG: () => Buffer;
@@ -630,6 +648,81 @@ describe("PreviewManager", () => {
           { tabId: "tab_links", url: "https://github.com/issues/1", background: false },
           { tabId: "tab_links", url: "https://github.com/issues/2", background: true },
         ]);
+      }),
+    ),
+  );
+
+  effectIt.effect(
+    "blocks disallowed schemes in window.open and will-navigate on guests and popups",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const preview = makeFaviconWebContents();
+          fromId.mockReturnValue(preview.webContents);
+          yield* manager.createTab("tab_nav_guard");
+          yield* manager.registerWebview("tab_nav_guard", 42);
+
+          const openHandler = (preview.webContents as Electron.WebContents).setWindowOpenHandler as
+            | ReturnType<typeof vi.fn>
+            | undefined;
+          const handler = openHandler?.mock.lastCall?.[0] as (
+            details: Partial<Electron.HandlerDetails>,
+          ) => { action: string };
+          for (const url of [
+            "file:///etc/passwd",
+            "alstead://app/",
+            "haven://app/",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "chrome://settings",
+          ]) {
+            expect(handler({ url, disposition: "new-window" })).toEqual({ action: "deny" });
+          }
+          expect(preview.loadURL).not.toHaveBeenCalled();
+
+          const popup = makeFaviconWebContents({ id: 44 });
+          preview.listeners.get("did-create-window")!({ webContents: popup.webContents } as never);
+          for (const browser of [preview, popup]) {
+            const willNavigate = browser.listeners.get("will-navigate") as
+              | ((event: { preventDefault: () => void }, url: string) => void)
+              | undefined;
+            expect(willNavigate).toBeDefined();
+            const allowedEvent = { preventDefault: vi.fn() };
+            willNavigate!(allowedEvent, "https://example.com/ok");
+            expect(allowedEvent.preventDefault).not.toHaveBeenCalled();
+
+            for (const blockedUrl of [
+              "file:///etc/passwd",
+              "alstead://app/",
+              "javascript:alert(1)",
+              "data:text/html,hi",
+              "chrome://settings",
+            ]) {
+              const blockedEvent = { preventDefault: vi.fn() };
+              willNavigate!(blockedEvent, blockedUrl);
+              expect(blockedEvent.preventDefault).toHaveBeenCalledTimes(1);
+            }
+          }
+        }),
+      ),
+  );
+
+  effectIt.effect("rejects saveRecording for disallowed MIME types and oversized payloads", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const badMime = yield* Effect.result(
+          manager.saveRecording("tab_rec", "text/html", new Uint8Array([1, 2, 3])),
+        );
+        expect(badMime._tag).toBe("Failure");
+        expect(writeFile).not.toHaveBeenCalled();
+
+        const hugeData = new Uint8Array(0);
+        Object.defineProperty(hugeData, "byteLength", { value: 512 * 1024 * 1024 + 1 });
+        const tooLarge = yield* Effect.result(
+          manager.saveRecording("tab_rec", "video/webm", hugeData),
+        );
+        expect(tooLarge._tag).toBe("Failure");
+        expect(writeFile).not.toHaveBeenCalled();
       }),
     ),
   );
@@ -4455,77 +4548,111 @@ describe("PreviewManager", () => {
   );
 
   effectIt.effect("reveals only files inside the configured browser artifact directory", () =>
-    withManager((manager) =>
-      Effect.gen(function* () {
-        yield* manager.revealArtifact("/tmp/t3/dev/browser-artifacts/browser-screenshot-test.png");
+    Effect.gen(function* () {
+      const artifactDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "alstead-preview-artifacts-")),
+      );
+      const artifactPath = NodePath.join(artifactDir, "browser-screenshot-test.png");
+      const outsidePath = NodePath.join(NodePath.dirname(artifactDir), "settings.json");
+      try {
+        yield* Effect.promise(() => NodeFSP.writeFile(artifactPath, "png-bytes"));
+        const canonicalArtifactPath = yield* Effect.promise(() => NodeFSP.realpath(artifactPath));
+        yield* withManager(
+          (manager) =>
+            Effect.gen(function* () {
+              yield* manager.revealArtifact(artifactPath);
 
-        expect(showItemInFolder).toHaveBeenCalledWith(
-          "/tmp/t3/dev/browser-artifacts/browser-screenshot-test.png",
+              expect(showItemInFolder).toHaveBeenCalledWith(canonicalArtifactPath);
+              const exit = yield* Effect.exit(manager.revealArtifact(outsidePath));
+              expect(Exit.isFailure(exit)).toBe(true);
+              if (Exit.isSuccess(exit)) return;
+              const error = Option.getOrThrow(Cause.findErrorOption(exit.cause));
+              expect(error).toMatchObject({
+                _tag: "PreviewArtifactPathOutsideDirectoryError",
+                artifactPath: outsidePath,
+                artifactDirectory: artifactDir,
+              });
+              expect("cause" in error).toBe(false);
+            }),
+          "darwin",
+          artifactDir,
         );
-        const exit = yield* Effect.exit(manager.revealArtifact("/tmp/t3/dev/settings.json"));
-        expect(Exit.isFailure(exit)).toBe(true);
-        if (Exit.isSuccess(exit)) return;
-        const error = Option.getOrThrow(Cause.findErrorOption(exit.cause));
-        expect(error).toMatchObject({
-          _tag: "PreviewArtifactPathOutsideDirectoryError",
-          artifactPath: "/tmp/t3/dev/settings.json",
-          artifactDirectory: "/tmp/t3/dev/browser-artifacts",
-        });
-        expect("cause" in error).toBe(false);
-      }),
-    ),
+      } finally {
+        yield* Effect.promise(() =>
+          NodeFSP.rm(artifactDir, { recursive: true, force: true }).catch(() => {}),
+        );
+      }
+    }),
   );
 
   effectIt.effect("copies screenshot artifacts to the system clipboard", () =>
-    withManager((manager) =>
-      Effect.gen(function* () {
-        const artifactPath = "/tmp/t3/dev/browser-artifacts/browser-screenshot-test.png";
+    Effect.gen(function* () {
+      const artifactDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "alstead-preview-artifacts-")),
+      );
+      const artifactPath = NodePath.join(artifactDir, "browser-screenshot-test.png");
+      const outsidePath = NodePath.join(NodePath.dirname(artifactDir), "settings.json");
+      try {
+        yield* Effect.promise(() => NodeFSP.writeFile(artifactPath, "png-bytes"));
+        const canonicalArtifactPath = yield* Effect.promise(() => NodeFSP.realpath(artifactPath));
+        yield* withManager(
+          (manager) =>
+            Effect.gen(function* () {
+              yield* manager.copyArtifactToClipboard(artifactPath);
 
-        yield* manager.copyArtifactToClipboard(artifactPath);
+              expect(createFromPath).toHaveBeenCalledWith(canonicalArtifactPath);
+              expect(clipboardItemConstructor).toHaveBeenCalledWith({
+                "image/png": expect.any(Blob),
+              });
+              expect(writeClipboard).toHaveBeenCalledOnce();
+              const exit = yield* Effect.exit(manager.copyArtifactToClipboard(outsidePath));
+              expect(Exit.isFailure(exit)).toBe(true);
+              if (Exit.isSuccess(exit)) return;
+              const error = Option.getOrThrow(Cause.findErrorOption(exit.cause));
+              expect(error).toMatchObject({
+                _tag: "PreviewArtifactPathOutsideDirectoryError",
+                artifactPath: outsidePath,
+                artifactDirectory: artifactDir,
+              });
+              expect("cause" in error).toBe(false);
 
-        expect(createFromPath).toHaveBeenCalledWith(artifactPath);
-        expect(clipboardItemConstructor).toHaveBeenCalledWith({
-          "image/png": expect.any(Blob),
-        });
-        expect(writeClipboard).toHaveBeenCalledOnce();
-        const exit = yield* Effect.exit(
-          manager.copyArtifactToClipboard("/tmp/t3/dev/settings.json"),
+              createFromPath.mockReturnValueOnce({
+                isEmpty: () => true,
+                toPNG: () => Buffer.from("invalid"),
+              });
+              const invalidImageExit = yield* Effect.exit(
+                manager.copyArtifactToClipboard(artifactPath),
+              );
+              expect(Exit.isFailure(invalidImageExit)).toBe(true);
+              if (Exit.isSuccess(invalidImageExit)) return;
+              expect(
+                Option.getOrThrow(Cause.findErrorOption(invalidImageExit.cause)),
+              ).toMatchObject({
+                _tag: "PreviewArtifactImageLoadError",
+                artifactPath: canonicalArtifactPath,
+              });
+
+              const writeCause = new Error("clipboard write failed");
+              writeClipboard.mockRejectedValueOnce(writeCause);
+              const writeExit = yield* Effect.exit(manager.copyArtifactToClipboard(artifactPath));
+              expect(Exit.isFailure(writeExit)).toBe(true);
+              if (Exit.isSuccess(writeExit)) return;
+              expect(Option.getOrThrow(Cause.findErrorOption(writeExit.cause))).toMatchObject({
+                _tag: "PreviewOperationError",
+                operation: "copyArtifactToClipboard.write",
+                artifactPath: canonicalArtifactPath,
+                cause: writeCause,
+              });
+            }),
+          "darwin",
+          artifactDir,
         );
-        expect(Exit.isFailure(exit)).toBe(true);
-        if (Exit.isSuccess(exit)) return;
-        const error = Option.getOrThrow(Cause.findErrorOption(exit.cause));
-        expect(error).toMatchObject({
-          _tag: "PreviewArtifactPathOutsideDirectoryError",
-          artifactPath: "/tmp/t3/dev/settings.json",
-          artifactDirectory: "/tmp/t3/dev/browser-artifacts",
-        });
-        expect("cause" in error).toBe(false);
-
-        createFromPath.mockReturnValueOnce({
-          isEmpty: () => true,
-          toPNG: () => Buffer.from("invalid"),
-        });
-        const invalidImageExit = yield* Effect.exit(manager.copyArtifactToClipboard(artifactPath));
-        expect(Exit.isFailure(invalidImageExit)).toBe(true);
-        if (Exit.isSuccess(invalidImageExit)) return;
-        expect(Option.getOrThrow(Cause.findErrorOption(invalidImageExit.cause))).toMatchObject({
-          _tag: "PreviewArtifactImageLoadError",
-          artifactPath,
-        });
-
-        const writeCause = new Error("clipboard write failed");
-        writeClipboard.mockRejectedValueOnce(writeCause);
-        const writeExit = yield* Effect.exit(manager.copyArtifactToClipboard(artifactPath));
-        expect(Exit.isFailure(writeExit)).toBe(true);
-        if (Exit.isSuccess(writeExit)) return;
-        expect(Option.getOrThrow(Cause.findErrorOption(writeExit.cause))).toMatchObject({
-          _tag: "PreviewOperationError",
-          operation: "copyArtifactToClipboard.write",
-          artifactPath,
-          cause: writeCause,
-        });
-      }),
-    ),
+      } finally {
+        yield* Effect.promise(() =>
+          NodeFSP.rm(artifactDir, { recursive: true, force: true }).catch(() => {}),
+        );
+      }
+    }),
   );
 });
 

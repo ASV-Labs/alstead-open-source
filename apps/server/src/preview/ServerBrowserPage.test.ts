@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import {
   chromium,
   type Browser,
@@ -37,7 +37,7 @@ const previewBrowserCandidates = (
   const executableName =
     platform === "win32" ? "chrome-headless-shell.exe" : "chrome-headless-shell";
   const baseDirs = [
-    env.T3CODE_HOME?.trim(),
+    env.ALSTEAD_HOME?.trim(),
     NodePath.join(homeDir, ".alstead"),
     NodePath.join(homeDir, ".haven"),
     NodePath.join(homeDir, ".t3"),
@@ -92,7 +92,7 @@ const resolveChromiumLaunchOptions = (deps?: {
   const exists = deps?.exists ?? isExecutableFile;
 
   const explicit =
-    env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim() || env.T3CODE_TEST_HEADLESS_SHELL?.trim();
+    env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim() || env.ALSTEAD_TEST_HEADLESS_SHELL?.trim();
   if (explicit) {
     return { headless: true, executablePath: explicit };
   }

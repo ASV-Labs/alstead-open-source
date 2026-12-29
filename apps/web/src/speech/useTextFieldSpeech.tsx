@@ -1,14 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@alstead/contracts";
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 
 import {
   ComposerSpeechButton,
   ComposerSpeechRecordingPill,
 } from "~/components/chat/ComposerSpeechButton";
+import { ComposerPromptModeToggle } from "~/components/chat/ComposerDictationButton";
 import { VoiceInputSetup } from "~/components/chat/VoiceInputSetup";
 import { primaryServerKeybindingsAtom } from "~/state/server";
-import { useDictationShortcut } from "./useDictationShortcut";
+import { promptModeShortcutLabelFor, useDictationShortcut } from "./useDictationShortcut";
 import { useEnvironmentSpeechInput } from "./useEnvironmentSpeechInput";
 
 /** Binds dictation to a plain textarea draft; the shortcut targets it only while it has focus. */
@@ -60,7 +61,8 @@ export function useTextFieldSpeech(input: {
     modelPickerOpen: false,
     targetRef: input.textareaRef,
   });
-  return { ...speech, shortcutLabel };
+  const promptModeShortcutLabel = promptModeShortcutLabelFor(keybindings, false);
+  return { ...speech, shortcutLabel, promptModeShortcutLabel };
 }
 
 export type TextFieldSpeech = ReturnType<typeof useTextFieldSpeech>;
@@ -81,9 +83,22 @@ export function TextFieldSpeechControls({
         </p>
       ) : null}
       <div className="flex min-w-0 items-center gap-1">
+        {speech.available ? (
+          <ComposerPromptModeToggle
+            active={speech.promptMode}
+            ready={speech.promptModeReady}
+            unavailableReason={speech.promptModeUnavailableReason}
+            disabled={disabled}
+            shortcutLabel={speech.promptModeShortcutLabel}
+            onToggle={() => {
+              speech.togglePromptMode();
+            }}
+          />
+        ) : null}
         <ComposerSpeechRecordingPill
           state={speech.state}
           progress={null}
+          promptMode={speech.promptMode}
           level={speech.level}
           finishShortcutLabel={speech.shortcutLabel}
           cancelShortcutLabel="Esc"

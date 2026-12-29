@@ -3,9 +3,10 @@ import type { DeltaChannel } from "./inferenceUsage.ts";
 /** Why the gateway stopped a reply: it repeated itself, only thought, went quiet, or hit the hard max-duration ceiling. */
 export type WatchdogReason = "loop" | "reasoning-limit" | "idle" | "max-duration";
 
-// A loop is an exact repeat: a unit of 64-1024 characters (a shorter one is counted as its
-// smallest multiple of 64) back to back at least 8 times and over at least 4 KiB, seen at two
-// checks in a row. Checks run each time a channel grows by 1 KiB, over its last 16 KiB.
+// A loop is either an exact repeat (a unit of 64-1024 characters back to back at least 8 times
+// over at least 4 KiB) or a drifting/numbered repetition loop (after normalizing counters/list
+// markers, a prose unit of >= 4 words repeated back to back over at least 3 KiB), seen at two
+// checks in a row. Checks run each time a channel grows by 1 KiB (2 KiB for tool streams).
 const WINDOW_CHARS = 16 * 1024;
 const CHECK_EVERY_CHARS = 1024;
 const MIN_UNIT = 64;
@@ -13,6 +14,22 @@ const MAX_UNIT = 1024;
 const MIN_REPEATS = 8;
 const MIN_SPAN = 4 * 1024;
 const PROBE_CHARS = 64;
+
+const DRIFT_MIN_UNIT = 24;
+const DRIFT_MIN_REPEATS = 12;
+const DRIFT_MIN_SPAN = 3 * 1024;
+const DRIFT_PROBE_CHARS = 32;
+const DRIFT_MIN_WORDS = 4;
+const DRIFT_MIN_NON_PLACEHOLDER_CHARS = 28;
+const DRIFT_TRAILING_LINES = 24;
+const DRIFT_DOMINANT_LINE_COUNT = 20;
+
+// Tool argument streams can legitimately carry structured boilerplate (tables, fixtures), so they
+// use a larger window and span ceiling than prose while still catching runaway JSON/arg loops.
+const TOOL_WINDOW_CHARS = 48 * 1024;
+const TOOL_CHECK_EVERY_CHARS = 2048;
+const TOOL_MIN_REPEATS = 16;
+const TOOL_MIN_SPAN = 16 * 1024;
 // Without an answer or a tool call, this much reasoning is a model thinking in circles.
 const DEFAULT_REASONING_LIMIT_CHARS = 128 * 1024;
 // Ahead of the first generated text a long prompt may still be prefilling.
@@ -218,22 +235,145 @@ export function createStalledRunWatchdog(options: StalledRunWatchdogOptions): Ru
   };
 }
 
-/** Whether `text` ends in one unit repeated back to back over the loop thresholds. */
-export function endsInLoop(text: string): boolean {
+function endsInExactLoop(
+  text: string,
+  minSpan: number,
+  minRepeats: number,
+  minUnit: number = MIN_UNIT,
+  probeChars: number = PROBE_CHARS,
+): { readonly matched: boolean; readonly unit?: string } {
   const length = text.length;
-  if (length < MIN_SPAN) return false;
-  const probe = text.slice(length - PROBE_CHARS);
-  const previous = text.lastIndexOf(probe, length - PROBE_CHARS - 1);
-  if (previous < 0) return false;
-  const period = length - PROBE_CHARS - previous;
-  const unit = period < MIN_UNIT ? period * Math.ceil(MIN_UNIT / period) : period;
-  if (unit > MAX_UNIT) return false;
-  const span = Math.max(unit * MIN_REPEATS, MIN_SPAN);
-  if (span > length) return false;
+  if (length < minSpan || length <= probeChars) return { matched: false };
+  const probe = text.slice(length - probeChars);
+  const previous = text.lastIndexOf(probe, length - probeChars - 1);
+  if (previous < 0) return { matched: false };
+  const period = length - probeChars - previous;
+  const unit = period < minUnit ? period * Math.ceil(minUnit / period) : period;
+  if (unit > MAX_UNIT) return { matched: false };
+  const span = Math.max(unit * minRepeats, minSpan);
+  if (span > length) return { matched: false };
   for (let index = length - span + unit; index < length; index++) {
-    if (text.charCodeAt(index) !== text.charCodeAt(index - unit)) return false;
+    if (text.charCodeAt(index) !== text.charCodeAt(index - unit)) return { matched: false };
   }
-  return true;
+  return { matched: true, unit: text.slice(length - unit) };
+}
+
+const STRUCTURED_OUTPUT_LINE_PATTERN =
+  /^\s*(?:\|.*\|$|insert\s+into\b|values\s*\(|\(\s*['"#\d][^)]*\)\s*[,;]?$|(?:expect|assert\w*|it|test)\s*\(|case\s+[\w"'#]+\s*:)/i;
+
+function isStructuredOutputLine(line: string): boolean {
+  return STRUCTURED_OUTPUT_LINE_PATTERN.test(line.trim());
+}
+
+function isStructuredOutputUnit(unit: string): boolean {
+  const nonEmpty = unit
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (nonEmpty.length === 0) return false;
+  return nonEmpty.every(isStructuredOutputLine);
+}
+
+function isSubstantiveProseUnit(unit: string): boolean {
+  if (isStructuredOutputUnit(unit)) return false;
+  const nonPlaceholder = unit.replace(/[#\s]/g, "");
+  const cjkChars = unit.match(
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu,
+  );
+  if (cjkChars !== null && cjkChars.length >= 12 && nonPlaceholder.length >= 14) {
+    return true;
+  }
+  const words = unit.match(/\p{L}{2,}/gu);
+  if (words === null || words.length < DRIFT_MIN_WORDS) return false;
+  return nonPlaceholder.length >= DRIFT_MIN_NON_PLACEHOLDER_CHARS;
+}
+
+function normalizeDriftingText(text: string): string {
+  return text
+    .replace(/^\s*(?:\([a-zA-Z]\)|[a-zA-Z][.)])\s+/gm, "# ")
+    .replace(/(?<![A-Za-z_])\d+(?:\.\d+)?(?![A-Za-z_])/g, "#");
+}
+
+function normalizeLineSkeleton(line: string): string {
+  return line
+    .replace(
+      /^\s*(?:[-*•]+|(?:step|attempt|pass|try|item|option|part|phase|note|line|iteration|round|check|шаг|пункт|الخطوة)\s*#?\d*\s*[:.)-]?|第\s*\d+\s*[步项条]?\s*[:：.)-]?|\d+[.):-]|\([a-zA-Z0-9]+\)|[a-zA-Z][.)])\s*/iu,
+      "",
+    )
+    .replace(/(?<![A-Za-z_])\d+(?:\.\d+)?(?![A-Za-z_])/g, "#")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Detects drifting or numbered repetition loops where counters/bullets increment on every line
+ * (e.g. "Step 1: Let me verify... / Step 2: Let me verify..."), including non-Latin scripts
+ * (CJK, Cyrillic, Arabic), while avoiding false positives on Markdown tables, SQL INSERT batches,
+ * and structured test assertion blocks (`expect(...)` / `assert...`).
+ */
+export function endsInDriftingLoop(
+  text: string,
+  minSpan: number = DRIFT_MIN_SPAN,
+  minRepeats: number = DRIFT_MIN_REPEATS,
+): boolean {
+  if (text.length < minSpan) return false;
+
+  const normalized = normalizeDriftingText(text);
+  const periodic = endsInExactLoop(
+    normalized,
+    minSpan,
+    minRepeats,
+    DRIFT_MIN_UNIT,
+    DRIFT_PROBE_CHARS,
+  );
+  if (periodic.matched && periodic.unit !== undefined && isSubstantiveProseUnit(periodic.unit)) {
+    return true;
+  }
+
+  // Line-level near-duplicate skeleton check for slightly varying prefixes/numbering.
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length < DRIFT_TRAILING_LINES) return false;
+  // Take enough trailing lines (up to 80) to span at least minSpan characters.
+  const tail: string[] = [];
+  let tailChars = 0;
+  for (let i = lines.length - 1; i >= 0 && tail.length < 80; i -= 1) {
+    const line = lines[i]!;
+    tail.push(line);
+    tailChars += line.length + 1;
+    if (tail.length >= DRIFT_TRAILING_LINES && tailChars >= minSpan) break;
+  }
+  if (tail.length < DRIFT_TRAILING_LINES || tailChars < minSpan) return false;
+
+  // Exempt legitimate structured tabular/SQL/test-assertion output blocks from drifting-loop stops.
+  const structuredCount = tail.filter(isStructuredOutputLine).length;
+  if (structuredCount >= Math.ceil(tail.length * 0.8)) {
+    return false;
+  }
+
+  const counts = new Map<string, number>();
+  let topSkeleton = "";
+  let topCount = 0;
+  for (const line of tail) {
+    const skeleton = normalizeLineSkeleton(line);
+    if (skeleton.length === 0) continue;
+    const nextCount = (counts.get(skeleton) ?? 0) + 1;
+    counts.set(skeleton, nextCount);
+    if (nextCount > topCount) {
+      topCount = nextCount;
+      topSkeleton = skeleton;
+    }
+  }
+  const minDominant = Math.max(DRIFT_DOMINANT_LINE_COUNT, Math.ceil(tail.length * 0.8));
+  return topCount >= minDominant && isSubstantiveProseUnit(topSkeleton);
+}
+
+/** Whether `text` ends in an exact or drifting/numbered repetition loop over the loop thresholds. */
+export function endsInLoop(text: string): boolean {
+  return endsInExactLoop(text, MIN_SPAN, MIN_REPEATS).matched || endsInDriftingLoop(text);
 }
 
 export interface InferenceWatchdog {
@@ -241,24 +381,34 @@ export interface InferenceWatchdog {
   readonly onDelta: (channel: DeltaChannel, text: string) => WatchdogReason | undefined;
 }
 
-/** Tool arguments are never checked for loops: generated files may legitimately repeat text. */
+/**
+ * Monitors `answer`, `reasoning`, and `tool` streams for exact or drifting repetition loops and
+ * runaway reasoning. Tool streams use higher span thresholds so legitimate repetitive boilerplate
+ * in generated files passes while infinite tool-argument loops are still terminated.
+ */
 export function makeInferenceWatchdog(options?: {
   readonly reasoningLimitChars?: number;
 }): InferenceWatchdog {
   const reasoningLimit = options?.reasoningLimitChars ?? DEFAULT_REASONING_LIMIT_CHARS;
-  const windows = { answer: "", reasoning: "" };
-  const grown = { answer: 0, reasoning: 0 };
-  const suspected = { answer: false, reasoning: false };
+  const windows: Record<DeltaChannel, string> = { answer: "", reasoning: "", tool: "" };
+  const grown: Record<DeltaChannel, number> = { answer: 0, reasoning: 0, tool: 0 };
+  const suspected: Record<DeltaChannel, boolean> = { answer: false, reasoning: false, tool: false };
   let reasoningChars = 0;
   let answered = false;
 
-  const check = (channel: "answer" | "reasoning", text: string): boolean => {
+  const check = (channel: DeltaChannel, text: string): boolean => {
+    const maxWindow = channel === "tool" ? TOOL_WINDOW_CHARS : WINDOW_CHARS;
+    const checkEvery = channel === "tool" ? TOOL_CHECK_EVERY_CHARS : CHECK_EVERY_CHARS;
     const next = windows[channel] + text;
-    windows[channel] = next.length > WINDOW_CHARS ? next.slice(next.length - WINDOW_CHARS) : next;
+    windows[channel] = next.length > maxWindow ? next.slice(next.length - maxWindow) : next;
     grown[channel] += text.length;
-    if (grown[channel] < CHECK_EVERY_CHARS) return false;
+    if (grown[channel] < checkEvery) return false;
     grown[channel] = 0;
-    const looping = endsInLoop(windows[channel]);
+    const looping =
+      channel === "tool"
+        ? endsInExactLoop(windows.tool, TOOL_MIN_SPAN, TOOL_MIN_REPEATS).matched ||
+          endsInDriftingLoop(windows.tool, TOOL_MIN_SPAN, TOOL_MIN_REPEATS)
+        : endsInLoop(windows[channel]);
     const confirmed = looping && suspected[channel];
     suspected[channel] = looping;
     return confirmed;
@@ -268,7 +418,7 @@ export function makeInferenceWatchdog(options?: {
     onDelta: (channel, text) => {
       if (channel === "tool") {
         answered = true;
-        return undefined;
+        return check("tool", text) ? "loop" : undefined;
       }
       if (channel === "answer") answered = true;
       else reasoningChars += text.length;

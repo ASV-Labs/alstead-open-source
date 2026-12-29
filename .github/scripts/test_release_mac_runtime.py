@@ -61,7 +61,7 @@ def sign_runtime(root, key=SIGNING_KEY, expected=SIGNING_PUBLIC_KEY):
 def runtime_build(root, version=VERSION, platforms=release_mac_runtime.RUNTIME_PLATFORMS):
     """A runtime folder as the release workflow leaves it before SHA256SUMS is written."""
     for platform in platforms:
-        with open(os.path.join(root, "t3-%s-%s.tar.gz" % (version, platform)), "wb") as handle:
+        with open(os.path.join(root, "alstead-%s-%s.tar.gz" % (version, platform)), "wb") as handle:
             handle.write(("archive for %s" % platform).encode("ascii"))
 
 
@@ -81,7 +81,7 @@ class RuntimeSumsTest(unittest.TestCase):
         runtime_build(self.root)
         self.assertEqual(quiet(runtime_sums.main, [self.root, VERSION]), 0)
         expected = "".join(
-            "%s  t3-%s-%s.tar.gz\n"
+            "%s  alstead-%s-%s.tar.gz\n"
             % (hashlib.sha256(("archive for %s" % platform).encode("ascii")).hexdigest(), VERSION, platform)
             for platform in sorted(release_mac_runtime.RUNTIME_PLATFORMS)
         )
@@ -100,10 +100,10 @@ class RuntimeSumsTest(unittest.TestCase):
     def test_verify_refuses_archives_changed_after_the_sums_were_written(self):
         runtime_build(self.root)
         quiet(runtime_sums.main, [self.root, VERSION])
-        with open(os.path.join(self.root, "t3-%s-linux-arm64.tar.gz" % VERSION), "ab") as handle:
+        with open(os.path.join(self.root, "alstead-%s-linux-arm64.tar.gz" % VERSION), "ab") as handle:
             handle.write(b"tampered")
         problems = release_mac_runtime.verify_sums(self.root, VERSION)
-        self.assertEqual(problems, ["t3-%s-linux-arm64.tar.gz does not match its SHA256SUMS entry" % VERSION])
+        self.assertEqual(problems, ["alstead-%s-linux-arm64.tar.gz does not match its SHA256SUMS entry" % VERSION])
 
     def test_verify_refuses_missing_or_partial_sums(self):
         runtime_build(self.root)
@@ -122,9 +122,9 @@ class RuntimeSumsTest(unittest.TestCase):
         self.assertEqual(
             names,
             [
-                "t3-%s-darwin-arm64.tar.gz" % VERSION,
-                "t3-%s-linux-arm64.tar.gz" % VERSION,
-                "t3-%s-linux-x64.tar.gz" % VERSION,
+                "alstead-%s-darwin-arm64.tar.gz" % VERSION,
+                "alstead-%s-linux-arm64.tar.gz" % VERSION,
+                "alstead-%s-linux-x64.tar.gz" % VERSION,
                 "SHA256SUMS",
                 "SHA256SUMS.sig",
             ],

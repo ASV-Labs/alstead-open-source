@@ -8,8 +8,8 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceInference,
   type ServerSettings,
-} from "@t3tools/contracts";
-import type { TimestampFormat } from "@t3tools/contracts/settings";
+} from "@alstead/contracts";
+import type { TimestampFormat } from "@alstead/contracts/settings";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";

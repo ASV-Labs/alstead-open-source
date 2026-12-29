@@ -6,7 +6,7 @@ import {
   searchOfflineGuides,
   type OfflineGuideCategory,
   type OfflineGuideEntry,
-} from "@t3tools/shared/offlineGuides";
+} from "@alstead/shared/offlineGuides";
 import Constants from "expo-constants";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView as RNScrollView, View } from "react-native";
@@ -55,6 +55,13 @@ function AppSettingsSection() {
   // Fall back to "production" to match resolveAppVariant in app.config.ts, so a
   // missing variant never mislabels a production build as development.
   const variant = (Constants.expoConfig?.extra?.appVariant as string | undefined) ?? "production";
+  const buildStamp = Constants.expoConfig?.extra?.buildStamp as
+    | { readonly gitSha?: string; readonly dirty?: boolean }
+    | undefined;
+  const buildStampLabel =
+    buildStamp?.gitSha && buildStamp.gitSha !== "unknown"
+      ? `${buildStamp.gitSha}${buildStamp.dirty ? "-dirty" : ""}`
+      : null;
   const variantLabel = variant === "production" ? "" : capitalize(variant);
   const versionLabel = variantLabel ? `${version} · ${variantLabel}` : version;
   const updateCheckAvailable = isAppUpdateCheckAvailable();
@@ -123,6 +130,11 @@ function AppSettingsSection() {
       <Text className="flex-1 text-lg text-foreground">Version</Text>
       <View className="items-end">
         <Text className="text-lg text-foreground-muted">{versionLabel}</Text>
+        {buildStampLabel ? (
+          <Text className="font-mono text-2xs text-foreground-muted/70">
+            Build {buildStampLabel}
+          </Text>
+        ) : null}
         {statusLabel ? (
           <Text className="text-xs text-foreground-muted/70">{statusLabel}</Text>
         ) : null}

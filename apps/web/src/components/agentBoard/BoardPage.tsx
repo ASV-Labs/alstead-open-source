@@ -7,7 +7,7 @@ import type {
   BoardCard,
   EnvironmentId,
   ProjectId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ExternalLinkIcon,
@@ -43,6 +43,7 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { AgentFace } from "./AgentFace";
 import { ASV_LABS_AI_URL } from "./agentTemplates";
 import {
@@ -86,8 +87,8 @@ function BoardShell({
   actions?: React.ReactNode;
 }) {
   return (
-    <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
-      <div className="flex min-h-0 flex-1 flex-col">
+    <SidebarInset className="h-dvh min-h-0 min-w-0 overflow-hidden overscroll-y-none">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <WorkspacePageHeader electron={isElectron} className="bg-background">
           <WorkspaceBackButton />
           <WorkspaceBreadcrumb ariaLabel="Board" className="min-w-0 flex-1 overflow-hidden">
@@ -171,7 +172,7 @@ function BoardForEnvironment({ environmentId }: { readonly environmentId: Enviro
             value={projectId ?? ""}
             onValueChange={(value) => setPickedProjectId(value as ProjectId)}
           >
-            <SelectTrigger size="sm" className="w-56" aria-label="Project">
+            <SelectTrigger size="sm" className="w-full max-w-full sm:w-56" aria-label="Project">
               <SelectValue>
                 {projects.find((p) => p.id === projectId)?.title ?? "Pick a project"}
               </SelectValue>
@@ -197,7 +198,11 @@ function BoardForEnvironment({ environmentId }: { readonly environmentId: Enviro
                 })
               }
             >
-              <SelectTrigger size="sm" className="w-52" aria-label="Asking for this project">
+              <SelectTrigger
+                size="sm"
+                className="w-full max-w-full sm:w-52"
+                aria-label="Asking for this project"
+              >
                 <SelectValue>
                   {projectMode === null
                     ? "Asking: each agent's default"
@@ -214,57 +219,90 @@ function BoardForEnvironment({ environmentId }: { readonly environmentId: Enviro
               </SelectPopup>
             </Select>
           ) : null}
-          {query.isPending ? <span className="text-xs text-muted-foreground">Loading…</span> : null}
+          {query.isPending && query.data === null && query.error === null ? (
+            <span className="text-xs text-muted-foreground" role="status">
+              Loading…
+            </span>
+          ) : null}
         </div>
 
-        <AgentStrip
-          agents={activeAgents}
-          snapshot={snapshot}
-          filter={agentFilter}
-          onFilter={(id) => setAgentFilter((cur) => (cur === id ? null : id))}
-          onTogglePaused={(agent) =>
-            void mutate({ type: "setAgentPaused", input: { id: agent.id, paused: !agent.paused } })
-          }
-          chatProjectId={projectId}
-          onChat={(agent, chatProjectId) => void openChat(agent, chatProjectId)}
-          onHire={() => setHireOpen(true)}
-        />
+        {query.error !== null && query.data !== null ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            <span>Could not refresh the board: {query.error}</span>
+            <Button size="xs" variant="outline" onClick={() => query.refresh()}>
+              Retry
+            </Button>
+          </div>
+        ) : null}
 
-        {projectId === null ? (
-          <p className="text-sm text-muted-foreground">
-            Add a project in Workshop first; cards belong to a project.
-          </p>
+        {query.error !== null && query.data === null ? (
+          <div
+            role="alert"
+            className="flex flex-col items-start gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-sm"
+          >
+            <p className="text-destructive">Could not load the board: {query.error}</p>
+            <Button size="sm" variant="outline" onClick={() => query.refresh()}>
+              Retry
+            </Button>
+          </div>
         ) : (
-          <Composer
-            agents={activeAgents}
-            onSubmit={(card) => mutate({ type: "createCard", input: { projectId, ...card } })}
-          />
-        )}
+          <>
+            <AgentStrip
+              agents={activeAgents}
+              snapshot={snapshot}
+              filter={agentFilter}
+              onFilter={(id) => setAgentFilter((cur) => (cur === id ? null : id))}
+              onTogglePaused={(agent) =>
+                void mutate({
+                  type: "setAgentPaused",
+                  input: { id: agent.id, paused: !agent.paused },
+                })
+              }
+              chatProjectId={projectId}
+              onChat={(agent, chatProjectId) => void openChat(agent, chatProjectId)}
+              onHire={() => setHireOpen(true)}
+            />
 
-        <div className="grid min-h-0 grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-          {BOARD_COLUMNS.map((column) => {
-            const cards = columns[column.key].filter(visible);
-            return (
-              <section
-                key={column.key}
-                className="flex min-h-40 flex-col gap-2 rounded-xl bg-muted/40 p-2.5 backdrop-blur-sm"
-              >
-                <h2 className="flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  {column.title}
-                  <span>{cards.length}</span>
-                </h2>
-                {cards.map((card) => (
-                  <CardTile
-                    key={card.id}
-                    card={card}
-                    snapshot={snapshot}
-                    onOpen={() => setOpenCardId(card.id)}
-                  />
-                ))}
-              </section>
-            );
-          })}
-        </div>
+            {projectId === null ? (
+              <p className="text-sm text-muted-foreground">
+                Add a project in Workshop first; cards belong to a project.
+              </p>
+            ) : (
+              <Composer
+                agents={activeAgents}
+                onSubmit={(card) => mutate({ type: "createCard", input: { projectId, ...card } })}
+              />
+            )}
+
+            <div className="grid min-h-0 grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+              {BOARD_COLUMNS.map((column) => {
+                const cards = columns[column.key].filter(visible);
+                return (
+                  <section
+                    key={column.key}
+                    className="flex min-h-40 flex-col gap-2 rounded-xl bg-muted/40 p-2.5 backdrop-blur-sm"
+                  >
+                    <h2 className="flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      {column.title}
+                      <span>{cards.length}</span>
+                    </h2>
+                    {cards.map((card) => (
+                      <CardTile
+                        key={card.id}
+                        card={card}
+                        snapshot={snapshot}
+                        onOpen={() => setOpenCardId(card.id)}
+                      />
+                    ))}
+                  </section>
+                );
+              })}
+            </div>
+          </>
+        )}
 
         <AlsteadOnlineCards environmentId={environmentId} />
       </div>
@@ -370,15 +408,21 @@ function AgentStrip({
               </span>
             </button>
             {chatProjectId !== null && agent.projectIds.includes(chatProjectId) ? (
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label={`Chat with ${agent.name}`}
-                title={`Chat with ${agent.name}`}
-                onClick={() => onChat(agent, chatProjectId)}
-              >
-                <MessageCircleIcon />
-              </Button>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={`Chat with ${agent.name}`}
+                      onClick={() => onChat(agent, chatProjectId)}
+                    />
+                  }
+                >
+                  <MessageCircleIcon />
+                </TooltipTrigger>
+                <TooltipPopup side="top">{`Chat with ${agent.name}`}</TooltipPopup>
+              </Tooltip>
             ) : null}
             <Button
               size="icon-xs"
@@ -542,9 +586,20 @@ function CardDialog({
   readonly onOpenThread: (threadId: NonNullable<BoardCard["threadId"]>) => void;
 }) {
   const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
   const agents = snapshot.agents.filter((a) => !a.retired);
   const waitingReason = card.waitingOn?.type === "you" ? card.waitingOn.reason : null;
   const parent = snapshot.cards.find((c) => c.id === card.parentCardId);
+
+  const runAction = async (input: AgentBoardMutation) => {
+    if (busy) return;
+    setBusy(true);
+    const ok = await mutate(input);
+    setBusy(false);
+    if (ok) {
+      onClose();
+    }
+  };
 
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
@@ -616,6 +671,7 @@ function CardDialog({
 
             {waitingReason === "review" ? (
               <Textarea
+                aria-label="What should change"
                 placeholder="What should change? (only needed to send it back)"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
@@ -626,17 +682,16 @@ function CardDialog({
         </DialogPanel>
         <DialogFooter>
           {card.threadId !== null ? (
-            <Button variant="outline" onClick={() => onOpenThread(card.threadId!)}>
+            <Button variant="outline" disabled={busy} onClick={() => onOpenThread(card.threadId!)}>
               Open thread
             </Button>
           ) : null}
           {card.status === "today" || card.status === "waiting" ? (
             <Button
               variant="ghost"
+              disabled={busy}
               onClick={() =>
-                void mutate({ type: "moveCard", input: { id: card.id, status: "archived" } }).then(
-                  onClose,
-                )
+                void runAction({ type: "moveCard", input: { id: card.id, status: "archived" } })
               }
             >
               Archive
@@ -645,10 +700,9 @@ function CardDialog({
           {card.status === "done" ? (
             <Button
               variant="ghost"
+              disabled={busy}
               onClick={() =>
-                void mutate({ type: "moveCard", input: { id: card.id, status: "archived" } }).then(
-                  onClose,
-                )
+                void runAction({ type: "moveCard", input: { id: card.id, status: "archived" } })
               }
             >
               Archive
@@ -656,9 +710,8 @@ function CardDialog({
           ) : null}
           {waitingReason === "start" ? (
             <Button
-              onClick={() =>
-                void mutate({ type: "startCard", input: { id: card.id } }).then(onClose)
-              }
+              disabled={busy}
+              onClick={() => void runAction({ type: "startCard", input: { id: card.id } })}
             >
               <PlayIcon /> Start
             </Button>
@@ -667,22 +720,23 @@ function CardDialog({
             <>
               <Button
                 variant="outline"
-                disabled={note.trim().length === 0}
+                disabled={busy || note.trim().length === 0}
                 onClick={() =>
-                  void mutate({
+                  void runAction({
                     type: "reviewCard",
                     input: { id: card.id, decision: "send_back", note: note.trim() },
-                  }).then(onClose)
+                  })
                 }
               >
                 Send back
               </Button>
               <Button
+                disabled={busy}
                 onClick={() =>
-                  void mutate({
+                  void runAction({
                     type: "reviewCard",
                     input: { id: card.id, decision: "accept" },
-                  }).then(onClose)
+                  })
                 }
               >
                 Accept
@@ -691,10 +745,9 @@ function CardDialog({
           ) : null}
           {waitingReason === "failed" || waitingReason === "blocked" ? (
             <Button
+              disabled={busy}
               onClick={() =>
-                void mutate({ type: "moveCard", input: { id: card.id, status: "today" } }).then(
-                  onClose,
-                )
+                void runAction({ type: "moveCard", input: { id: card.id, status: "today" } })
               }
             >
               Try again

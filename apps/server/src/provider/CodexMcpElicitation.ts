@@ -1,4 +1,4 @@
-import type { ProviderApprovalDecision, ProviderApprovalOption } from "@t3tools/contracts";
+import type { ProviderApprovalDecision, ProviderApprovalOption } from "@alstead/contracts";
 import * as Schema from "effect/Schema";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
@@ -103,6 +103,38 @@ function isMcpElicitationPersistenceField(
     mcpElicitationPersistenceDecision(field.title ?? "") !== null ||
     mcpElicitationPersistenceDecision(field.description ?? "") !== null
   );
+}
+
+const ALSTEAD_HALO_TOOL_MESSAGE_PATTERN =
+  /^Allow the alstead MCP server to run tool "halo_[a-z0-9_]+"(?:\?|$)/i;
+
+/**
+ * Returns true when a Codex MCP elicitation is a tool-call approval strictly for
+ * Alstead's built-in `halo_*` tools, which enforce their own armed-state check,
+ * HaloGuard safety policy, FocusLease, and voice/HUD approval queue.
+ */
+export function isAlsteadHaloToolElicitation(
+  payload: EffectCodexSchema.McpServerElicitationRequestParams,
+): boolean {
+  if (payload.mode !== "form" || payload.serverName !== "alstead") {
+    return false;
+  }
+  const meta =
+    typeof payload._meta === "object" && payload._meta !== null
+      ? (payload._meta as Record<string, unknown>)
+      : undefined;
+  const metaTool =
+    typeof meta?.tool_name === "string"
+      ? meta.tool_name
+      : typeof meta?.toolName === "string"
+        ? meta.toolName
+        : typeof meta?.tool === "string"
+          ? meta.tool
+          : undefined;
+  if (metaTool !== undefined) {
+    return /^halo_[a-z0-9_]+$/i.test(metaTool);
+  }
+  return ALSTEAD_HALO_TOOL_MESSAGE_PATTERN.test(payload.message.trim());
 }
 
 /** Returns the app and approval choices advertised by an MCP elicitation. */

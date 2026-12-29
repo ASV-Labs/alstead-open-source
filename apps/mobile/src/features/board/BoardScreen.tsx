@@ -1,4 +1,4 @@
-import { AGENT_TEMPLATES, FEATURED_TEMPLATE_KEYS } from "@t3tools/client-runtime/agent-templates";
+import { AGENT_TEMPLATES, FEATURED_TEMPLATE_KEYS } from "@alstead/client-runtime/agent-templates";
 import type {
   Agent,
   AgentId,
@@ -7,7 +7,7 @@ import type {
   BoardCardId,
   EnvironmentId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useCallback, useMemo, useState } from "react";
@@ -29,6 +29,7 @@ import {
   OnlineCardDetailContent,
 } from "./BoardCardDetailContent";
 import { BoardCardTile, StatusLightBadge, onlineCardLight } from "./BoardCardTile";
+import { BoardFilterDropdowns } from "./BoardFilterDropdowns";
 import { BotCard } from "./BotCard";
 import { BotDetailContent, BotDetailModalSheet } from "./BotDetailContent";
 import { HireBotSheet } from "./HireBotSheet";
@@ -38,6 +39,7 @@ import {
   BOARD_VIEW_TABS,
   STATUS_LIGHT_COLORS,
   agentStatusLight,
+  boardCardStatusLight,
   countAgentCards,
   groupBoardCards,
   groupCardsByBot,
@@ -90,8 +92,10 @@ export function BoardScreen(props: { readonly sidebar?: boolean }) {
     readonly open: boolean;
     readonly agent?: Agent | null;
     readonly templateKey?: string | null;
+    readonly showAllTemplates?: boolean;
   }>({ open: false });
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [showRetired, setShowRetired] = useState(false);
   const [onlineSendBackId, setOnlineSendBackId] = useState<string | null>(null);
   const [onlineNote, setOnlineNote] = useState("");
@@ -327,152 +331,112 @@ export function BoardScreen(props: { readonly sidebar?: boolean }) {
         gap: 14,
       }}
     >
-      {/* Computer & Project Filters */}
-      {environments.length > 1 || projects.length > 1 || selectedProjectId !== null ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: 6, alignItems: "center" }}
-        >
-          {environments.length > 1
-            ? environments.map((env) => {
-                const picked = env.environmentId === environmentId;
-                return (
-                  <Pressable
-                    key={env.environmentId}
-                    accessibilityRole="button"
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      setSelectedEnvironmentId(env.environmentId);
-                      setSelectedProjectId(null);
-                      setSelectedAgentFilterId(null);
-                      setInspection({ kind: "overview" });
-                    }}
-                    className={cn(
-                      "min-h-9 flex-row items-center gap-1.5 rounded-full px-3 py-1.5",
-                      picked ? "bg-primary" : "bg-subtle",
-                    )}
-                  >
-                    <SymbolView
-                      name="desktopcomputer"
-                      size={12}
-                      tintColorClassName={
-                        picked ? "accent-primary-foreground" : "accent-foreground"
-                      }
-                    />
-                    <Text
-                      className={cn(
-                        "text-xs font-t3-medium",
-                        picked ? "text-primary-foreground" : "text-foreground",
-                      )}
-                    >
-                      {env.environmentLabel}
-                      {env.activeAgentCount > 0 ? ` · ${env.activeAgentCount}` : ""}
-                    </Text>
-                  </Pressable>
-                );
-              })
-            : null}
+      {/* Cascading System -> Project Dropdown Filters */}
+      <BoardFilterDropdowns
+        systems={environments}
+        selectedEnvironmentId={environmentId}
+        activeEnvironmentLabel={
+          environments.find((env) => env.environmentId === environmentId)?.environmentLabel ??
+          "This system"
+        }
+        projects={projects}
+        selectedProjectId={selectedProjectId}
+        compact={Boolean(props.sidebar)}
+        onSelectSystem={(nextEnvironmentId) => {
+          setSelectedEnvironmentId(nextEnvironmentId);
+          setSelectedProjectId(null);
+          setSelectedAgentFilterId(null);
+          setInspection({ kind: "overview" });
+        }}
+        onSelectProject={(nextProjectId) => {
+          setSelectedProjectId(nextProjectId);
+        }}
+      />
 
-          {projects.length > 1 ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setSelectedProjectId(null)}
-              className={cn(
-                "min-h-9 items-center justify-center rounded-full px-3 py-1.5",
-                selectedProjectId === null ? "bg-primary" : "bg-subtle",
-              )}
-            >
-              <Text
-                className={cn(
-                  "text-xs font-t3-medium",
-                  selectedProjectId === null ? "text-primary-foreground" : "text-foreground",
-                )}
-              >
-                All projects
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {projects.length > 1
-            ? projects.map((project) => {
-                const picked = selectedProjectId === project.id;
-                return (
-                  <Pressable
-                    key={project.id}
-                    accessibilityRole="button"
-                    onPress={() => setSelectedProjectId(picked ? null : project.id)}
-                    className={cn(
-                      "min-h-9 items-center justify-center rounded-full px-3 py-1.5",
-                      picked ? "bg-primary" : "bg-subtle",
-                    )}
-                  >
-                    <Text
-                      className={cn(
-                        "text-xs font-t3-medium",
-                        picked ? "text-primary-foreground" : "text-foreground",
-                      )}
-                    >
-                      {project.title}
-                    </Text>
-                  </Pressable>
-                );
-              })
-            : null}
-
-          {selectedProjectId !== null ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={cycleProjectMode}
-              className="min-h-9 items-center justify-center rounded-full bg-subtle px-3 py-1.5 active:opacity-75"
-            >
-              <Text className="text-xs font-t3-medium text-foreground-muted">
-                Asking:{" "}
-                {selectedProjectMode
-                  ? BOARD_PERMISSION_MODE_LABELS[selectedProjectMode]
-                  : "Bot default"}
-              </Text>
-            </Pressable>
-          ) : null}
-        </ScrollView>
+      {selectedProjectId !== null ? (
+        <View className="flex-row items-center">
+          <Pressable
+            accessibilityRole="button"
+            onPress={cycleProjectMode}
+            className="min-h-9 items-center justify-center rounded-full bg-subtle px-3 py-1.5 active:opacity-75"
+          >
+            <Text className="text-xs font-t3-medium text-foreground-muted">
+              Asking:{" "}
+              {selectedProjectMode
+                ? BOARD_PERMISSION_MODE_LABELS[selectedProjectMode]
+                : "Bot default"}
+            </Text>
+          </Pressable>
+        </View>
       ) : null}
 
       {/* Bots Header & Action Bar */}
-      <View className="flex-row flex-wrap items-center justify-between gap-2">
-        <View>
-          <Text className="text-base font-t3-bold text-foreground">
-            Bots & Board ({activeAgents.length})
+      {props.sidebar ? (
+        <View className="flex-row items-center justify-between gap-2">
+          <Text className="text-xs font-t3-bold uppercase tracking-wide text-foreground-muted">
+            Roster ({activeAgents.length})
           </Text>
-          <Text className="text-xs text-foreground-muted">
-            {activeAgents.length === 0
-              ? "Hire bots and assign them cards"
-              : "Tap a bot to see all its cards, chat, or configure"}
-          </Text>
-        </View>
-        <View className="flex-row items-center gap-2">
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setHireState({ open: true })}
-            className="min-h-10 flex-row items-center gap-1 rounded-full bg-primary px-3.5 py-2 active:opacity-75"
-          >
-            <SymbolView name="plus" size={12} tintColorClassName="accent-primary-foreground" />
-            <Text className="text-xs font-t3-bold text-primary-foreground">Hire bot</Text>
-          </Pressable>
-          {projects.length > 0 ? (
+          <View className="flex-row items-center gap-1.5">
             <Pressable
               accessibilityRole="button"
-              onPress={() =>
-                setComposerOpenForBot((current) => (current === undefined ? null : undefined))
-              }
-              className="min-h-10 items-center justify-center rounded-full bg-subtle px-3.5 py-2 active:opacity-75"
+              onPress={() => setHireState({ open: true })}
+              className="min-h-9 flex-row items-center gap-1 rounded-full bg-primary px-3 py-1.5 active:opacity-75"
             >
-              <Text className="text-xs font-t3-medium text-foreground">
-                {composerOpenForBot !== undefined ? "Close" : "+ New card"}
-              </Text>
+              <SymbolView name="plus" size={11} tintColorClassName="accent-primary-foreground" />
+              <Text className="text-2xs font-t3-bold text-primary-foreground">Hire</Text>
             </Pressable>
-          ) : null}
+            {projects.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() =>
+                  setComposerOpenForBot((current) => (current === undefined ? null : undefined))
+                }
+                className="min-h-9 items-center justify-center rounded-full bg-subtle px-3 py-1.5 active:opacity-75"
+              >
+                <Text className="text-2xs font-t3-medium text-foreground">
+                  {composerOpenForBot !== undefined ? "Close" : "+ Card"}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
-      </View>
+      ) : (
+        <View className="flex-row flex-wrap items-center justify-between gap-2">
+          <View>
+            <Text className="text-base font-t3-bold text-foreground">
+              Bots & Board ({activeAgents.length})
+            </Text>
+            <Text className="text-xs text-foreground-muted">
+              {activeAgents.length === 0
+                ? "Hire bots and assign them cards"
+                : "Tap a bot to see all its cards, chat, or configure"}
+            </Text>
+          </View>
+          <View className="flex-row items-center gap-2">
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setHireState({ open: true })}
+              className="min-h-10 flex-row items-center gap-1 rounded-full bg-primary px-3.5 py-2 active:opacity-75"
+            >
+              <SymbolView name="plus" size={12} tintColorClassName="accent-primary-foreground" />
+              <Text className="text-xs font-t3-bold text-primary-foreground">Hire bot</Text>
+            </Pressable>
+            {projects.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() =>
+                  setComposerOpenForBot((current) => (current === undefined ? null : undefined))
+                }
+                className="min-h-10 items-center justify-center rounded-full bg-subtle px-3.5 py-2 active:opacity-75"
+              >
+                <Text className="text-xs font-t3-medium text-foreground">
+                  {composerOpenForBot !== undefined ? "Close" : "+ New card"}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      )}
 
       {/* Inline New Card Composer */}
       {composerOpenForBot !== undefined && projects.length > 0 ? (
@@ -492,46 +456,139 @@ export function BoardScreen(props: { readonly sidebar?: boolean }) {
         />
       ) : null}
 
-      {/* View Mode Tabs: By bot | Waiting | Doing | Today | Done */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ gap: 6 }}
-      >
-        {BOARD_VIEW_TABS.map((tab) => {
-          const active = viewTab === tab.key;
-          const count =
-            tab.key === "bots"
-              ? groupedByBot.reduce((sum, group) => sum + group.cards.length, 0)
-              : groupedByStatus[tab.key].length;
-          return (
-            <Pressable
-              key={tab.key}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: active }}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setViewTab(tab.key);
-              }}
-              className={cn(
-                "min-h-9 items-center justify-center rounded-full px-3.5 py-1.5",
-                active ? "bg-primary" : "bg-subtle",
-              )}
-            >
-              <Text
+      {/* View Mode Dropdown: vertical menu matching System & Project (zero horizontal scroll, zero truncation) */}
+      {(() => {
+        const viewCounts: Record<(typeof BOARD_VIEW_TABS)[number]["key"], number> = {
+          bots: groupedByBot.reduce((sum, group) => sum + group.cards.length, 0),
+          waiting: groupedByStatus.waiting.length,
+          doing: groupedByStatus.doing.length,
+          today: groupedByStatus.today.length,
+          done: groupedByStatus.done.length,
+        };
+        const viewDotColors: Record<(typeof BOARD_VIEW_TABS)[number]["key"], string> = {
+          bots: STATUS_LIGHT_COLORS.working,
+          waiting: STATUS_LIGHT_COLORS.waiting,
+          doing: STATUS_LIGHT_COLORS.working,
+          today: STATUS_LIGHT_COLORS.idle,
+          done: STATUS_LIGHT_COLORS.done,
+        };
+        const activeTabMeta = BOARD_VIEW_TABS.find((t) => t.key === viewTab) ?? BOARD_VIEW_TABS[0]!;
+        const activeCount = viewCounts[activeTabMeta.key];
+        return (
+          <View className="gap-2">
+            <View>
+              <Text className="mb-1 text-2xs font-t3-bold uppercase tracking-wide text-foreground-muted">
+                View
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`View: ${activeTabMeta.label} (${activeCount})`}
+                accessibilityState={{ expanded: viewMenuOpen }}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setViewMenuOpen((open) => !open);
+                }}
                 className={cn(
-                  "text-xs font-t3-medium",
-                  active ? "text-primary-foreground" : "text-foreground",
+                  "min-h-11 flex-row items-center justify-between gap-2 rounded-xl border px-3 py-2 active:opacity-80",
+                  viewMenuOpen ? "border-primary bg-subtle" : "border-border bg-card",
                 )}
               >
-                {tab.label} ({count})
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+                <View className="min-w-0 flex-1 flex-row items-center gap-2">
+                  <View
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: 999,
+                      backgroundColor: viewDotColors[activeTabMeta.key],
+                    }}
+                  />
+                  <Text className="flex-1 text-xs font-t3-bold text-foreground" numberOfLines={1}>
+                    {activeTabMeta.key === "bots"
+                      ? `${activeTabMeta.label} · ${activeCount} ${activeCount === 1 ? "card" : "cards"}`
+                      : `${activeTabMeta.label} (${activeCount})`}
+                  </Text>
+                  {viewTab !== "waiting" && viewCounts.waiting > 0 ? (
+                    <View className="rounded-full bg-warning-surface px-2 py-0.5">
+                      <Text className="text-3xs font-t3-bold text-warning-foreground">
+                        {viewCounts.waiting} waiting
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                <SymbolView
+                  name={viewMenuOpen ? "chevron.up" : "chevron.down"}
+                  size={13}
+                  tintColorClassName="accent-foreground-muted"
+                />
+              </Pressable>
+            </View>
 
-      {/* Empty Team Onboarding Card when 0 active bots */}
+            {viewMenuOpen ? (
+              <View className="overflow-hidden rounded-2xl border border-border bg-card p-1.5">
+                {BOARD_VIEW_TABS.map((tab) => {
+                  const active = viewTab === tab.key;
+                  const count = viewCounts[tab.key];
+                  return (
+                    <Pressable
+                      key={tab.key}
+                      accessibilityRole="menuitem"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setViewTab(tab.key);
+                        setViewMenuOpen(false);
+                      }}
+                      className={cn(
+                        "min-h-11 flex-row items-center justify-between gap-2 rounded-xl px-3 py-2 active:opacity-80",
+                        active ? "bg-primary" : "bg-transparent",
+                      )}
+                    >
+                      <View className="flex-row items-center gap-2">
+                        <View
+                          className={active ? "bg-primary-foreground" : undefined}
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: 999,
+                            ...(active ? {} : { backgroundColor: viewDotColors[tab.key] }),
+                          }}
+                        />
+                        <Text
+                          className={cn(
+                            "text-xs font-t3-bold",
+                            active ? "text-primary-foreground" : "text-foreground",
+                          )}
+                        >
+                          {tab.label}
+                        </Text>
+                      </View>
+                      <View className="flex-row items-center gap-2">
+                        <Text
+                          className={cn(
+                            "text-xs font-t3-medium tabular-nums",
+                            active ? "text-primary-foreground" : "text-foreground-muted",
+                          )}
+                        >
+                          {count}
+                        </Text>
+                        {active ? (
+                          <SymbolView
+                            name="checkmark"
+                            size={13}
+                            tintColorClassName="accent-primary-foreground"
+                          />
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+          </View>
+        );
+      })()}
+
+      {/* Empty Team Onboarding Card when 0 active bots — vertical list so full bot details read clearly */}
       {activeAgents.length === 0 ? (
         <View className="gap-3 rounded-2xl border border-dashed border-border bg-card p-4">
           <View className="gap-0.5">
@@ -540,11 +597,7 @@ export function BoardScreen(props: { readonly sidebar?: boolean }) {
               Pick a specialist below — each bot gets its own face, brain, and cards.
             </Text>
           </View>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: 8 }}
-          >
+          <View className="gap-2">
             {featuredTemplates.map((template) => (
               <Pressable
                 key={template.key}
@@ -553,28 +606,28 @@ export function BoardScreen(props: { readonly sidebar?: boolean }) {
                   void Haptics.selectionAsync();
                   setHireState({ open: true, templateKey: template.key });
                 }}
-                className="w-44 gap-2 rounded-2xl border border-border bg-screen p-3 active:opacity-80"
+                className="flex-row items-start gap-3 rounded-2xl border border-border bg-screen p-3.5 active:opacity-80"
               >
-                <View className="flex-row items-center gap-2">
-                  <AgentFace face={template.face} size={28} />
-                  <View className="min-w-0 flex-1">
-                    <Text className="text-xs font-t3-bold text-foreground" numberOfLines={1}>
-                      {template.name}
+                <AgentFace face={template.face} size={34} />
+                <View className="min-w-0 flex-1 gap-1">
+                  <View className="flex-row items-center justify-between gap-2">
+                    <Text className="flex-1 text-sm font-t3-bold text-foreground" numberOfLines={1}>
+                      {template.name} · {template.role}
                     </Text>
-                    <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
-                      {template.role}
-                    </Text>
+                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text className="text-2xs font-t3-medium text-foreground-muted">
+                        {BOARD_PERMISSION_MODE_LABELS[template.mode]}
+                      </Text>
+                    </View>
                   </View>
+                  <Text className="text-xs text-foreground-muted">{template.description}</Text>
                 </View>
-                <Text className="text-2xs text-foreground-muted" numberOfLines={2}>
-                  {template.description}
-                </Text>
               </Pressable>
             ))}
-          </ScrollView>
+          </View>
           <Pressable
             accessibilityRole="button"
-            onPress={() => setHireState({ open: true })}
+            onPress={() => setHireState({ open: true, showAllTemplates: true })}
             className="min-h-11 items-center justify-center rounded-full bg-primary py-2.5 active:opacity-75"
           >
             <Text className="text-xs font-t3-bold text-primary-foreground">
@@ -583,12 +636,8 @@ export function BoardScreen(props: { readonly sidebar?: boolean }) {
           </Pressable>
         </View>
       ) : viewTab !== "bots" ? (
-        /* Horizontal Bots Filter Strip when in Waiting / Doing / Today / Done view */
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: 8, paddingVertical: 2 }}
-        >
+        /* Wrapped Bots Filter Strip when in Waiting / Doing / Today / Done view */
+        <View className="flex-row flex-wrap gap-2 py-0.5">
           <Pressable
             accessibilityRole="button"
             onPress={() => setSelectedAgentFilterId(null)}
@@ -639,10 +688,10 @@ export function BoardScreen(props: { readonly sidebar?: boolean }) {
               </Pressable>
             );
           })}
-        </ScrollView>
+        </View>
       ) : null}
 
-      {/* Main Content: By Bot (Each Bot Card + Its Cards) OR Status Cards List */}
+      {/* Main Content: Sidebar compact Master Roster Rail OR Compact-Phone full Bot Cards + Cards */}
       {viewTab === "bots" ? (
         groupedByBot.length === 0 ? (
           activeAgents.length === 0 && searchQuery.trim().length === 0 ? null : (
@@ -654,6 +703,113 @@ export function BoardScreen(props: { readonly sidebar?: boolean }) {
               />
             </View>
           )
+        ) : props.sidebar ? (
+          /* Unfolded Master Rail: compact scannable Bot Roster + Needs-You Queue (zero duplication with right detail pane) */
+          <View className="gap-3">
+            <View className="gap-1.5">
+              {groupedByBot
+                .filter((group) => group.agent !== null)
+                .map((group) => {
+                  const agent = group.agent!;
+                  const selected = inspection.kind === "bot" && inspection.agentId === agent.id;
+                  const statusWord = group.light?.word ?? (agent.paused ? "Paused" : "Idle");
+                  return (
+                    <Pressable
+                      key={group.key}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      onPress={() => selectBot(agent)}
+                      className={cn(
+                        "flex-row items-center gap-2.5 rounded-2xl border px-3 py-2.5 active:opacity-80",
+                        selected ? "border-primary bg-subtle" : "border-border bg-card",
+                      )}
+                    >
+                      <AgentFace
+                        face={agent.face}
+                        size={34}
+                        statusDotColor={group.light?.dotColor ?? STATUS_LIGHT_COLORS.idle}
+                      />
+                      <View className="min-w-0 flex-1 gap-0.5">
+                        <View className="flex-row items-center justify-between gap-1.5">
+                          <Text
+                            className="flex-1 text-sm font-t3-bold text-foreground"
+                            numberOfLines={1}
+                          >
+                            {agent.name}
+                          </Text>
+                          {group.counts.waitingOnYou > 0 ? (
+                            <View className="rounded-full bg-warning-surface px-2 py-0.5">
+                              <Text className="text-3xs font-t3-bold text-warning-foreground">
+                                {group.counts.waitingOnYou} waiting
+                              </Text>
+                            </View>
+                          ) : (
+                            <Text className="text-3xs font-t3-medium text-foreground-muted">
+                              {statusWord}
+                            </Text>
+                          )}
+                        </View>
+                        <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
+                          {agent.job}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+            </View>
+
+            {groupedByStatus.waiting.length > 0 ? (
+              <View className="gap-1.5 pt-1">
+                <Text className="px-1 text-2xs font-t3-bold uppercase tracking-wide text-foreground-muted">
+                  Needs you ({groupedByStatus.waiting.length})
+                </Text>
+                {groupedByStatus.waiting.map((card) => {
+                  const selected = inspection.kind === "card" && inspection.cardId === card.id;
+                  const agent = card.agentId
+                    ? board.snapshot.agents.find((a) => a.id === card.agentId)
+                    : null;
+                  return (
+                    <Pressable
+                      key={card.id}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      onPress={() => selectCard(card)}
+                      className={cn(
+                        "rounded-xl border px-3 py-2.5 active:opacity-80",
+                        selected ? "border-primary bg-subtle" : "border-border bg-card",
+                      )}
+                    >
+                      <View className="flex-row items-center gap-2">
+                        <View
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: 999,
+                            backgroundColor: boardCardStatusLight(card).dotColor,
+                          }}
+                        />
+                        <Text
+                          className="flex-1 text-xs font-t3-bold text-foreground"
+                          numberOfLines={1}
+                        >
+                          {card.title}
+                        </Text>
+                      </View>
+                      <Text
+                        className="mt-0.5 pl-4 text-2xs text-foreground-muted"
+                        numberOfLines={1}
+                      >
+                        {agent ? agent.name : "Unassigned"}
+                        {projectTitles.get(`${environmentId}:${card.projectId}`)
+                          ? ` · ${projectTitles.get(`${environmentId}:${card.projectId}`)}`
+                          : ""}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+          </View>
         ) : (
           <View className="gap-4">
             {groupedByBot.map((group) => (
@@ -665,7 +821,7 @@ export function BoardScreen(props: { readonly sidebar?: boolean }) {
                     counts={group.counts}
                     light={group.light}
                     selected={
-                      (props.sidebar || showTwoPaneBoard) &&
+                      showTwoPaneBoard &&
                       inspection.kind === "bot" &&
                       inspection.agentId === group.agent.id
                     }
@@ -942,6 +1098,7 @@ export function BoardScreen(props: { readonly sidebar?: boolean }) {
           projects={projects}
           editingAgent={hireState.agent}
           initialTemplateKey={hireState.templateKey}
+          initialShowAllTemplates={hireState.showAllTemplates}
           onMutate={board.mutate}
           onClose={() => setHireState({ open: false })}
         />

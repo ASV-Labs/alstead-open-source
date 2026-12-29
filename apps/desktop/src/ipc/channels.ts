@@ -143,3 +143,23 @@ export const HERD_PANEL_SHOWN_CHANNEL = "desktop:herd-panel-shown";
 // pushes the same state on PHONE_ACCESS_STATE_CHANNEL when the power source changes.
 export const PHONE_ACCESS_CONFIGURE_CHANNEL = "desktop:phone-access-configure";
 export const PHONE_ACCESS_STATE_CHANNEL = "desktop:phone-access-state";
+
+// HALO (High Altitude Low Opening): click-through overlay, permission settings, emergency kill.
+export const HALO_SET_OVERLAY_ENABLED_CHANNEL = "desktop:halo-set-overlay-enabled";
+export const HALO_SET_KILL_SHORTCUT_ENABLED_CHANNEL = "desktop:halo-set-kill-shortcut-enabled";
+export const HALO_PUSH_OVERLAY_EVENT_CHANNEL = "desktop:halo-push-overlay-event";
+export const HALO_CLEAR_OVERLAY_CHANNEL = "desktop:halo-clear-overlay";
+export const HALO_OPEN_PERMISSION_SETTINGS_CHANNEL = "desktop:halo-open-permission-settings";
+export const HALO_GET_VOICE_STATUS_CHANNEL = "desktop:halo-get-voice-status";
+export const HALO_WARMUP_VOICE_CHANNEL = "desktop:halo-warmup-voice";
+export const HALO_SYNTHESIZE_SPEECH_CHANNEL = "desktop:halo-synthesize-speech";
+export const HALO_EMERGENCY_KILL_CHANNEL = "desktop:halo-emergency-kill";
+export const HALO_APPROVAL_DECISION_CHANNEL = "desktop:halo-approval-decision";
+export const HALO_HUD_ACTION_CHANNEL = "desktop:halo-hud-action";
+
+// Internal channels between main process and the sandboxed HALO overlay window.
+export const HALO_OVERLAY_EVENT_CHANNEL = "desktop:halo-overlay-event";
+export const HALO_OVERLAY_INTERACTIVE_CHANNEL = "desktop:halo-overlay-interactive";
+export const HALO_OVERLAY_APPROVAL_DECISION_CHANNEL = "desktop:halo-overlay-approval-decision";
+export const HALO_OVERLAY_EMERGENCY_KILL_CHANNEL = "desktop:halo-overlay-emergency-kill";
+export const HALO_OVERLAY_HUD_ACTION_CHANNEL = "desktop:halo-overlay-hud-action";

@@ -14,7 +14,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   StorageCleanupReport,
   type WorktreeKeepWhen,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
@@ -34,7 +34,7 @@ import {
   RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as DateTime from "effect/DateTime";
 import {
   storageCleanupActivityAt,
@@ -243,7 +243,7 @@ const cleanupFixture = Effect.gen(function* () {
   yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
   const worktree = `${config.worktreesDir}/feature`;
   yield* command(repo, ["worktree", "add", "-b", "feature", worktree]);
-  let settings: import("@t3tools/contracts").ServerSettings = {
+  let settings: import("@alstead/contracts").ServerSettings = {
     ...DEFAULT_SERVER_SETTINGS,
     storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeAfterDays: 8 },
   };
@@ -650,23 +650,63 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
-  it.live("preserves tracked edits written after the final status check", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const fixture = yield* cleanupFixture;
-        fixture.setPolicy("tracked-changes");
-        fixture.editBeforeRemoval();
-        yield* fixture.fs.writeFileString(`${fixture.worktree}/notes.txt`, "untracked\n");
-        const report = yield* fixture.service.runNow;
-        expect(report.entries[0]).toMatchObject({ outcome: "failed", bytes: null, files: null });
-        expect(report.bytesFreed).toBe(0);
-        expect(report.entries[0]?.reason).toContain("contains modified or untracked files");
-        expect(yield* fixture.fs.readFileString(`${fixture.worktree}/tracked.txt`)).toBe(
-          "late edit\n",
-        );
-        expect(yield* fixture.fs.exists(`${fixture.worktree}/notes.txt`)).toBe(false);
-      }),
-    ),
+  it.live(
+    "preserves tracked edits, untracked files, ignored files, and nested repos when removal fails",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const fixture = yield* cleanupFixture;
+          fixture.setPolicy("tracked-changes");
+          fixture.editBeforeRemoval();
+          yield* fixture.fs.writeFileString(`${fixture.worktree}/notes.txt`, "untracked\n");
+          yield* fixture.fs.writeFileString(`${fixture.worktree}/.env`, "SECRET=1\n");
+          yield* fixture.fs.makeDirectory(`${fixture.worktree}/nested-repo`, { recursive: true });
+          yield* fixture.command(`${fixture.worktree}/nested-repo`, ["init"]);
+          yield* fixture.fs.writeFileString(`${fixture.worktree}/nested-repo/data.txt`, "keep\n");
+          const report = yield* fixture.service.runNow;
+          expect(report.entries[0]).toMatchObject({ outcome: "failed", bytes: null, files: null });
+          expect(report.bytesFreed).toBe(0);
+          expect(report.entries[0]?.reason).toContain("contains modified or untracked files");
+          expect(yield* fixture.fs.readFileString(`${fixture.worktree}/tracked.txt`)).toBe(
+            "late edit\n",
+          );
+          expect(yield* fixture.fs.readFileString(`${fixture.worktree}/notes.txt`)).toBe(
+            "untracked\n",
+          );
+          expect(yield* fixture.fs.readFileString(`${fixture.worktree}/.env`)).toBe("SECRET=1\n");
+          expect(yield* fixture.fs.readFileString(`${fixture.worktree}/nested-repo/data.txt`)).toBe(
+            "keep\n",
+          );
+          expect(yield* fixture.fs.exists(`${fixture.worktree}/nested-repo/.git`)).toBe(true);
+        }),
+      ),
+  );
+  it.live(
+    "preserves untracked files, .env, and nested repos when a tracked-changes worktree is locked",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const fixture = yield* cleanupFixture;
+          fixture.setPolicy("tracked-changes");
+          yield* fixture.fs.writeFileString(`${fixture.worktree}/notes.txt`, "untracked\n");
+          yield* fixture.fs.writeFileString(`${fixture.worktree}/.env`, "SECRET=1\n");
+          yield* fixture.fs.makeDirectory(`${fixture.worktree}/nested-repo`, { recursive: true });
+          yield* fixture.command(`${fixture.worktree}/nested-repo`, ["init"]);
+          yield* fixture.fs.writeFileString(`${fixture.worktree}/nested-repo/data.txt`, "keep\n");
+          yield* fixture.command(fixture.worktree, ["worktree", "lock", fixture.worktree]);
+          const report = yield* fixture.service.runNow;
+          expect(report.entries[0]).toMatchObject({ outcome: "failed" });
+          expect(report.entries[0]?.reason).toContain("git worktree remove: fatal:");
+          expect(yield* fixture.fs.readFileString(`${fixture.worktree}/notes.txt`)).toBe(
+            "untracked\n",
+          );
+          expect(yield* fixture.fs.readFileString(`${fixture.worktree}/.env`)).toBe("SECRET=1\n");
+          expect(yield* fixture.fs.readFileString(`${fixture.worktree}/nested-repo/data.txt`)).toBe(
+            "keep\n",
+          );
+          expect(yield* fixture.fs.exists(`${fixture.worktree}/nested-repo/.git`)).toBe(true);
+        }),
+      ),
   );
   it.live("streams the current report and subsequent runs", () =>
     runCleanupTest(
@@ -829,6 +869,47 @@ describe("storage cleanup reports and local file policies", () => {
           reason: "No expired files",
         });
         expect(yield* fs.exists(`${outside}/one.png`)).toBe(true);
+      }),
+    ),
+  );
+  it.live("skips dangling symlinks when cleaning logs and browser artifacts", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, config, enableFiles, disable } = yield* cleanupFixture;
+        disable();
+        enableFiles();
+        yield* fs.makeDirectory(config.logsDir, { recursive: true });
+        yield* fs.makeDirectory(config.browserArtifactsDir, { recursive: true });
+        yield* fs.symlink("/nonexistent/target.log", `${config.logsDir}/dangling.log.2`);
+        yield* fs.symlink("/nonexistent/shot.png", `${config.browserArtifactsDir}/dangling.png`);
+        const expiredLog = `${config.logsDir}/server.log.1`;
+        const expiredArtifact = `${config.browserArtifactsDir}/one.png`;
+        yield* fs.writeFileString(expiredLog, "log");
+        yield* fs.utimes(expiredLog, 1, 1);
+        yield* fs.writeFileString(expiredArtifact, "capture");
+        yield* fs.utimes(expiredArtifact, 1, 1);
+
+        const report = yield* service.runNow;
+        expect(report.entries.filter((entry) => entry.kind !== "worktree")).toMatchObject([
+          {
+            kind: "browser-artifacts",
+            outcome: "removed",
+            files: 1,
+          },
+          {
+            kind: "logs",
+            outcome: "removed",
+            files: 1,
+          },
+        ]);
+        expect(yield* fs.exists(expiredLog)).toBe(false);
+        expect(yield* fs.exists(expiredArtifact)).toBe(false);
+        expect(yield* fs.readLink(`${config.logsDir}/dangling.log.2`)).toBe(
+          "/nonexistent/target.log",
+        );
+        expect(yield* fs.readLink(`${config.browserArtifactsDir}/dangling.png`)).toBe(
+          "/nonexistent/shot.png",
+        );
       }),
     ),
   );

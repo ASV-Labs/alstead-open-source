@@ -39,17 +39,18 @@ import {
   ClaudeSettings,
   CodexSettings,
   ProviderInstanceId,
-} from "@t3tools/contracts";
-import { makeKeyedCoalescingWorker } from "@t3tools/shared/KeyedCoalescingWorker";
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { AgentScope } from "@t3tools/shared/AgentScope";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { mergePathEntries } from "@t3tools/shared/shell";
+} from "@alstead/contracts";
+import { makeKeyedCoalescingWorker } from "@alstead/shared/KeyedCoalescingWorker";
+import * as KeyedLock from "@alstead/shared/KeyedLock";
+import { AgentScope } from "@alstead/shared/AgentScope";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { mergePathEntries } from "@alstead/shared/shell";
 
-import { acpRegistryManagedBinaryDirectories } from "@t3tools/provider-acp-registry/server";
-import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
+import { acpRegistryManagedBinaryDirectories } from "@alstead/provider-acp-registry/server";
+import { getTerminalLabel } from "@alstead/shared/terminalLabels";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Equal from "effect/Equal";
@@ -64,7 +65,11 @@ import * as Scope from "effect/Scope";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as ServerConfig from "../config.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import { mergeProviderInstanceEnvironment } from "@alstead/provider-core/server/instanceEnvironment";
+import {
+  signalProcessGroup,
+  terminateSpawnedProcessGroup,
+} from "@alstead/provider-core/server/processGroup";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { makeClaudeEnvironment } from "../provider/Drivers/ClaudeHome.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
@@ -74,11 +79,11 @@ import {
   terminalRestartsTotal,
   terminalSessionsTotal,
 } from "../observability/Metrics.ts";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { expandHomePath } from "@alstead/provider-core/server/pathExpansion";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
-import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
+import * as PtyAdapter from "@alstead/shared/PtyAdapter";
 
 export {
   TerminalCwdError,
@@ -103,6 +108,9 @@ const DEFAULT_SUBPROCESS_POLL_INTERVAL_MS = 1_000;
 const MAX_SUBPROCESS_POLL_INTERVAL_MS = 60_000;
 const DEFAULT_PROCESS_KILL_GRACE_MS = 1_000;
 const DEFAULT_MAX_RETAINED_INACTIVE_SESSIONS = 128;
+const MAX_PENDING_PROCESS_BYTES = 1 * 1024 * 1024;
+const MAX_PENDING_PROCESS_EVENTS = 1_024;
+const MAX_COALESCED_OUTPUT_CHARS = 64 * 1024;
 const DEFAULT_OPEN_COLS = 120;
 const DEFAULT_OPEN_ROWS = 30;
 const TERMINAL_ENV_BLOCKLIST = new Set(["PORT", "ELECTRON_RENDERER_PORT", "ELECTRON_RUN_AS_NODE"]);
@@ -238,7 +246,7 @@ export class TerminalManager extends Context.Service<
       listener: (event: TerminalMetadataStreamEvent) => Effect.Effect<void>,
     ) => Effect.Effect<() => void>;
   }
->()("t3/terminal/Manager/TerminalManager") {}
+>()("@alstead/server/terminal/Manager/TerminalManager") {}
 
 interface TerminalSubprocessInspectResult {
   readonly hasRunningSubprocess: boolean;
@@ -292,6 +300,7 @@ interface TerminalSessionState {
   pendingHistoryControlSequence: string;
   pendingProcessEvents: Array<PendingProcessEvent>;
   pendingProcessEventIndex: number;
+  pendingProcessBytes: number;
   processEventDrainRunning: boolean;
   exitCode: number | null;
   exitSignal: number | null;
@@ -472,6 +481,13 @@ function cleanupProcessHandles(session: TerminalSessionState): void {
   session.unsubscribeExit = null;
 }
 
+function resetPendingProcessEvents(session: TerminalSessionState): void {
+  session.pendingProcessEvents = [];
+  session.pendingProcessEventIndex = 0;
+  session.pendingProcessBytes = 0;
+  session.processEventDrainRunning = false;
+}
+
 function enqueueProcessEvent(
   session: TerminalSessionState,
   expectedPid: number,
@@ -481,7 +497,38 @@ function enqueueProcessEvent(
     return false;
   }
 
-  session.pendingProcessEvents.push(event);
+  if (event.type === "output") {
+    const queue = session.pendingProcessEvents;
+    const lastIndex = queue.length - 1;
+    const last = lastIndex >= session.pendingProcessEventIndex ? queue[lastIndex] : undefined;
+    if (
+      last?.type === "output" &&
+      last.data.length + event.data.length <= MAX_COALESCED_OUTPUT_CHARS
+    ) {
+      queue[lastIndex] = { type: "output", data: last.data + event.data };
+      session.pendingProcessBytes += event.data.length;
+    } else {
+      queue.push(event);
+      session.pendingProcessBytes += event.data.length;
+    }
+    // Drop oldest buffered output chunks under extreme flood so heap stays bounded.
+    while (
+      session.pendingProcessEventIndex < queue.length &&
+      (session.pendingProcessBytes > MAX_PENDING_PROCESS_BYTES ||
+        queue.length - session.pendingProcessEventIndex > MAX_PENDING_PROCESS_EVENTS)
+    ) {
+      const head = queue[session.pendingProcessEventIndex];
+      if (!head || head.type !== "output") break;
+      session.pendingProcessBytes = Math.max(0, session.pendingProcessBytes - head.data.length);
+      session.pendingProcessEventIndex += 1;
+    }
+    if (session.pendingProcessEventIndex > 256) {
+      session.pendingProcessEvents = queue.slice(session.pendingProcessEventIndex);
+      session.pendingProcessEventIndex = 0;
+    }
+  } else {
+    session.pendingProcessEvents.push(event);
+  }
   if (session.processEventDrainRunning) {
     return false;
   }
@@ -1258,7 +1305,7 @@ function toSessionKey(threadId: string, terminalId: string): string {
 
 function shouldExcludeTerminalEnvKey(key: string): boolean {
   const normalizedKey = key.toUpperCase();
-  if (normalizedKey.startsWith("T3CODE_")) {
+  if (normalizedKey.startsWith("ALSTEAD_")) {
     return true;
   }
   if (normalizedKey.startsWith("VITE_")) {
@@ -1594,11 +1641,11 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   yield* Effect.addFinalizer(() => Scope.close(workerScope, Exit.void));
 
   const publishEvent = (event: TerminalEvent) =>
-    Effect.gen(function* () {
-      for (const listener of terminalEventListeners) {
-        yield* listener(event).pipe(Effect.ignoreCause({ log: true }));
-      }
-    });
+    Effect.forEach(
+      [...terminalEventListeners],
+      (listener) => listener(event).pipe(Effect.ignoreCause({ log: true })),
+      { concurrency: "unbounded", discard: true },
+    );
 
   const historyPath = (threadId: string, terminalId: string) => {
     const threadPart = toSafeThreadId(threadId);
@@ -1655,54 +1702,94 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     });
   });
 
+  interface ProcessExitTracker {
+    exited: boolean;
+    readonly exit: Deferred.Deferred<void>;
+    unsubscribe: (() => void) | null;
+  }
+  const processExitTrackers = new WeakMap<PtyAdapter.PtyProcess, ProcessExitTracker>();
+  const ensureProcessExitTracker = (process: PtyAdapter.PtyProcess): ProcessExitTracker => {
+    const existing = processExitTrackers.get(process);
+    if (existing) return existing;
+    const tracker: ProcessExitTracker = {
+      exited: false,
+      exit: Deferred.makeUnsafe<void>(),
+      unsubscribe: null,
+    };
+    processExitTrackers.set(process, tracker);
+    tracker.unsubscribe = process.onExit(() => {
+      tracker.exited = true;
+      Deferred.doneUnsafe(tracker.exit, Exit.void);
+      tracker.unsubscribe?.();
+      tracker.unsubscribe = null;
+    });
+    return tracker;
+  };
+
   const runKillEscalation = Effect.fn("terminal.runKillEscalation")(function* (
     process: PtyAdapter.PtyProcess,
     threadId: string,
     terminalId: string,
   ) {
-    const terminated = yield* Effect.try({
-      try: () => process.kill("SIGTERM"),
-      catch: (cause) =>
-        new TerminalProcessSignalError({
-          cause,
-          signal: "SIGTERM",
-          terminalPid: process.pid,
-        }),
-    }).pipe(
-      Effect.as(true),
-      Effect.catch((error) =>
-        Effect.logWarning("failed to kill terminal process", {
-          threadId,
-          terminalId,
-          signal: "SIGTERM",
-          cause: error,
-        }).pipe(Effect.as(false)),
-      ),
-    );
-    if (!terminated) {
-      return;
-    }
+    const tracker = ensureProcessExitTracker(process);
+    const signalGroup = (pid: number, signal: NodeJS.Signals | 0): void => {
+      if (signal === 0) {
+        signalProcessGroup(pid, 0);
+        return;
+      }
+      try {
+        process.kill(signal);
+      } catch (cause) {
+        runFork(
+          Effect.logWarning(
+            signal === "SIGKILL"
+              ? "failed to force-kill terminal process"
+              : "failed to kill terminal process",
+            {
+              threadId,
+              terminalId,
+              signal,
+              cause: new TerminalProcessSignalError({
+                cause,
+                signal: signal === "SIGKILL" ? "SIGKILL" : "SIGTERM",
+                terminalPid: pid,
+              }),
+            },
+          ),
+        );
+        throw cause;
+      }
+    };
 
-    yield* Effect.sleep(processKillGraceMs);
-
-    yield* Effect.try({
-      try: () => process.kill("SIGKILL"),
-      catch: (cause) =>
-        new TerminalProcessSignalError({
-          cause,
-          signal: "SIGKILL",
-          terminalPid: process.pid,
-        }),
-    }).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("failed to force-kill terminal process", {
-          threadId,
-          terminalId,
-          signal: "SIGKILL",
-          cause: error,
-        }),
-      ),
-    );
+    yield* terminateSpawnedProcessGroup({
+      pid: process.pid,
+      platform,
+      hasExited: () => Effect.sync(() => tracker.exited),
+      waitForExit: Deferred.await(tracker.exit),
+      grace: processKillGraceMs,
+      reapOrphanedGroup: true,
+      useWallClock: false,
+      signalGroup,
+      fallbackKill: (signal) =>
+        Effect.try({
+          try: () => process.kill(signal),
+          catch: (cause) =>
+            new TerminalProcessSignalError({
+              cause,
+              signal: signal === "SIGKILL" ? "SIGKILL" : "SIGTERM",
+              terminalPid: process.pid,
+            }),
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("failed to kill terminal process", {
+              threadId,
+              terminalId,
+              signal: signal ?? "SIGTERM",
+              cause: error,
+            }),
+          ),
+        ),
+    });
   });
 
   const startKillEscalation = Effect.fn("terminal.startKillEscalation")(function* (
@@ -2025,24 +2112,27 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     while (true) {
       const action: DrainProcessEventAction = yield* Effect.sync(() => {
         if (session.pid !== expectedPid || !session.process || session.status !== "running") {
-          session.pendingProcessEvents = [];
-          session.pendingProcessEventIndex = 0;
-          session.processEventDrainRunning = false;
+          resetPendingProcessEvents(session);
           return { type: "idle" } as const;
         }
 
         const nextEvent = session.pendingProcessEvents[session.pendingProcessEventIndex];
         if (!nextEvent) {
-          session.pendingProcessEvents = [];
-          session.pendingProcessEventIndex = 0;
-          session.processEventDrainRunning = false;
+          resetPendingProcessEvents(session);
           return { type: "idle" } as const;
         }
 
         session.pendingProcessEventIndex += 1;
+        if (nextEvent.type === "output") {
+          session.pendingProcessBytes = Math.max(
+            0,
+            session.pendingProcessBytes - nextEvent.data.length,
+          );
+        }
         if (session.pendingProcessEventIndex >= session.pendingProcessEvents.length) {
           session.pendingProcessEvents = [];
           session.pendingProcessEventIndex = 0;
+          session.pendingProcessBytes = 0;
         }
 
         if (nextEvent.type === "output") {
@@ -2074,9 +2164,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         session.childCommandLabel = null;
         session.status = "exited";
         session.pendingHistoryControlSequence = "";
-        session.pendingProcessEvents = [];
-        session.pendingProcessEventIndex = 0;
-        session.processEventDrainRunning = false;
+        resetPendingProcessEvents(session);
         session.exitCode = Number.isInteger(nextEvent.event.exitCode)
           ? nextEvent.event.exitCode
           : null;
@@ -2146,9 +2234,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       session.childCommandLabel = null;
       session.status = "exited";
       session.pendingHistoryControlSequence = "";
-      session.pendingProcessEvents = [];
-      session.pendingProcessEventIndex = 0;
-      session.processEventDrainRunning = false;
+      resetPendingProcessEvents(session);
       session.updatedAt = updatedAt;
       return [undefined, state] as const;
     });
@@ -2184,10 +2270,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     if (!candidate) {
       return yield* (
         lastError ??
-          new PtyAdapter.PtySpawnError({
-            adapter: "terminal-manager",
-            attemptedShells: [],
-          })
+        new PtyAdapter.PtySpawnError({
+          adapter: "terminal-manager",
+          attemptedShells: [],
+        })
       );
     }
 
@@ -2247,9 +2333,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       session.exitSignal = null;
       session.hasRunningSubprocess = false;
       session.childCommandLabel = null;
-      session.pendingProcessEvents = [];
-      session.pendingProcessEventIndex = 0;
-      session.processEventDrainRunning = false;
+      resetPendingProcessEvents(session);
       session.updatedAt = startingAt;
       return [undefined, state] as const;
     });
@@ -2317,6 +2401,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               session.process = ptyProcess;
               session.pid = processPid;
               session.status = "running";
+              ensureProcessExitTracker(spawnResult.process);
               // onExit may replay an exit immediately; accept it before subscribing.
               session.unsubscribeData = spawnResult.process.onData((data) => {
                 if (!enqueueProcessEvent(session, processPid, { type: "output", data })) {
@@ -2366,9 +2451,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         session.process = null;
         session.hasRunningSubprocess = false;
         session.childCommandLabel = null;
-        session.pendingProcessEvents = [];
-        session.pendingProcessEventIndex = 0;
-        session.processEventDrainRunning = false;
+        resetPendingProcessEvents(session);
         advanceEventSequence(session);
         return [undefined, state] as const;
       });
@@ -2622,6 +2705,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         pendingHistoryControlSequence: "",
         pendingProcessEvents: [],
         pendingProcessEventIndex: 0,
+        pendingProcessBytes: 0,
         processEventDrainRunning: false,
         exitCode: null,
         exitSignal: null,
@@ -2682,18 +2766,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       liveSession.runtimeEnv = nextRuntimeEnv;
       liveSession.history.clear();
       liveSession.pendingHistoryControlSequence = "";
-      liveSession.pendingProcessEvents = [];
-      liveSession.pendingProcessEventIndex = 0;
-      liveSession.processEventDrainRunning = false;
+      resetPendingProcessEvents(liveSession);
       yield* persistHistory(liveSession.threadId, liveSession.terminalId, liveSession.history);
     } else if (liveSession.status === "exited" || liveSession.status === "error") {
       liveSession.runtimeEnv = nextRuntimeEnv;
       liveSession.worktreePath = nextWorktreePath;
       liveSession.history.clear();
       liveSession.pendingHistoryControlSequence = "";
-      liveSession.pendingProcessEvents = [];
-      liveSession.pendingProcessEventIndex = 0;
-      liveSession.processEventDrainRunning = false;
+      resetPendingProcessEvents(liveSession);
       yield* persistHistory(liveSession.threadId, liveSession.terminalId, liveSession.history);
     }
 
@@ -3025,9 +3105,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         const session = yield* requireSession(input.threadId, terminalId);
         session.history.clear();
         session.pendingHistoryControlSequence = "";
-        session.pendingProcessEvents = [];
-        session.pendingProcessEventIndex = 0;
-        session.processEventDrainRunning = false;
+        resetPendingProcessEvents(session);
         const eventStamp = advanceEventSequence(session);
         yield* persistHistory(input.threadId, terminalId, session.history);
         yield* publishEvent({
@@ -3062,6 +3140,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           pendingHistoryControlSequence: "",
           pendingProcessEvents: [],
           pendingProcessEventIndex: 0,
+          pendingProcessBytes: 0,
           processEventDrainRunning: false,
           exitCode: null,
           exitSignal: null,
@@ -3097,9 +3176,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
       session.history.clear();
       session.pendingHistoryControlSequence = "";
-      session.pendingProcessEvents = [];
-      session.pendingProcessEventIndex = 0;
-      session.processEventDrainRunning = false;
+      resetPendingProcessEvents(session);
       yield* persistHistory(input.threadId, terminalId, session.history);
       yield* startSession(
         session,

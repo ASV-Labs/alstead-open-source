@@ -5,7 +5,7 @@ import {
   OrchestratorMcpFailure,
   ServerSettings,
   ServerSettingsPatch,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
@@ -37,7 +37,7 @@ const shared = {
     ThreadCommandExecutor.ThreadCommandExecutor,
   ],
 };
-const EnvironmentReadTool = Tool.make("t3_environment_read", {
+const EnvironmentReadTool = Tool.make("alstead_environment_read", {
   ...shared,
   description:
     "Read this server's identity and selected environment preferences. Provider/model availability is exposed by orchestrator_capabilities. Writing instructions are limited to 4,000 characters.",
@@ -51,7 +51,7 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
-const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update", {
+const EnvironmentPreferencesTool = Tool.make("alstead_environment_preferences_update", {
   ...shared,
   description:
     "Update selected environment-wide preferences. Requires full access in default interaction mode. Omitted fields are preserved; empty customInstructions clears them.",

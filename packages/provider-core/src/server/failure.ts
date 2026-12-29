@@ -9,7 +9,7 @@ import type {
   ProviderTurnId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
 
@@ -472,6 +472,12 @@ function redactProviderFailureText(value: string): string {
       "$1[REDACTED]",
     )
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/gu, "[REDACTED]")
+    .replace(/\b(?:ghp|gho)_[A-Za-z0-9]{16,}\b/gu, "[REDACTED]")
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{16,}\b/gu, "[REDACTED]")
+    .replace(/\bglpat-[A-Za-z0-9_-]{16,}\b/gu, "[REDACTED]")
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/gu, "[REDACTED]")
+    .replace(/\bAKIA[0-9A-Z]{16}\b/gu, "[REDACTED]")
+    .replace(/\bxai-[A-Za-z0-9_-]{16,}\b/gu, "[REDACTED]")
     .trim();
 }
 
@@ -484,6 +490,473 @@ function boundedText(value: string, maxLength: number): string {
     end -= 1;
   }
   return `${redacted.slice(0, end)}…`;
+}
+
+export type ProviderFailureCategory =
+  | "rate_limit"
+  | "auth_required"
+  | "validation"
+  | "timeout"
+  | "transport"
+  | "provider_error"
+  | "unknown";
+
+export interface ClassifyProviderFailureDefaults {
+  readonly message?: string | undefined;
+  readonly code?: string | null | undefined;
+  readonly class?: OrchestrationV2ProviderFailureClass | undefined;
+  readonly retryable?: boolean | null | undefined;
+  readonly resetAt?: string | null | undefined;
+  /** Override current epoch ms for deterministic `Retry-After` computation in tests. */
+  readonly nowMs?: number | undefined;
+}
+
+export interface ClassifiedProviderFailure {
+  readonly category: ProviderFailureCategory;
+  readonly failureClass: OrchestrationV2ProviderFailureClass;
+  readonly authRequired: boolean;
+  readonly retryable: boolean;
+  readonly message: string;
+  readonly code: string | null;
+  readonly resetAt: string | null;
+  readonly failure: OrchestrationV2ProviderFailure;
+}
+
+const TRANSIENT_SYSTEM_ERROR_CODES = new Set<string>([
+  "ECONNRESET",
+  "EPIPE",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ECONNABORTED",
+  "UND_ERR_SOCKET",
+]);
+
+const TIMEOUT_SYSTEM_ERROR_CODES = new Set<string>([
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+
+const VALIDATION_ACP_ERROR_CODES = new Set<number>([-32600, -32601, -32602, -32002]);
+const RATE_LIMIT_ACP_ERROR_CODES = new Set<number>([-31001]);
+
+const RATE_LIMIT_TEXT_PATTERNS: ReadonlyArray<RegExp> = [
+  /\brate[_\s-]?limit(?:ed|ing|\s+exceeded)?\b/iu,
+  /\busage[_\s-]?limit\b/iu,
+  /\btoo\s+many\s+requests\b/iu,
+  /\bquota\s+exceeded\b/iu,
+  /\bresource[_\s-]?exhausted\b/iu,
+  /\bcredits?\s+(?:exhausted|depleted)\b/iu,
+  /\b(?:http|status)\s*[:=]?\s*429\b/iu,
+];
+
+const AUTH_FAILURE_TEXT_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:http|status)\s*[:=]?\s*(?:401|403)\b/iu,
+  /\b(?:401\s+unauthorized|403\s+forbidden)\b/iu,
+  /\b(?:unauthorized|forbidden)\b/iu,
+  /\binvalid[_\s-]?api[_\s-]?key\b/iu,
+  /\bapi[_\s-]?key\b[^.\n]{0,40}\b(?:invalid|missing|expired|revoked|not\s+set|required)\b/iu,
+  /\bmissing\s+api[_\s-]?key\b/iu,
+  /\bauthentication\s+(?:failed|required|error)\b/iu,
+  /\b(?:not\s+authenticated|not\s+logged\s+in|login\s+required|invalid\s+credentials|expired\s+token|invalid\s+token)\b/iu,
+  /\b(?:api|http|auth(?:entication|orization)?|credential|token|account|login|oauth)\b[^.\n]{0,40}\b(?:permission[_\s-]?denied|access\s+denied)\b/iu,
+  /\b(?:permission[_\s-]?denied|access\s+denied)\b[^.\n]{0,40}\b(?:api|http|auth(?:entication|orization)?|credential|token|account|login|oauth)\b/iu,
+  /did not advertise configured authentication method/iu,
+];
+
+const ECONNREFUSED_TEXT_PATTERN = /\bECONNREFUSED\b|connection\s+refused/iu;
+
+const VALIDATION_TEXT_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:http|status)\s*[:=]?\s*(?:400|404|405|422)\b/iu,
+  /\b(?:400\s+bad\s+request|404\s+not\s+found|422\s+unprocessable)\b/iu,
+  /\b(?:invalid|unknown|unsupported|unavailable|unrecognized)\s+model\b/iu,
+  /\bmodel\b[^.\n]{0,80}\b(?:not found|does not exist|is not available|is not supported|not supported|unavailable|rejected|invalid)\b/iu,
+  /invalid value\b[^.\n]{0,120}\bfor session config option\b/iu,
+  /\b(?:session\/set_config_option|set_config_option|config option)\b[^.\n]{0,80}\b(?:rejected|invalid|unsupported|not found|failed)\b/iu,
+  /\b(?:invalid[_\s-]?request[_\s-]?error|context[_\s-]?length[_\s-]?exceeded|maximum\s+context\s+length|validation[_\s-]?error)\b/iu,
+  /\b(?:ENOENT|EACCES|ENOEXEC)\b|no such file or directory|command not found/iu,
+];
+
+const TIMEOUT_TEXT_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:http|status)\s*[:=]?\s*(?:408|504)\b/iu,
+  /\btimed?\s*out\b/iu,
+  /\btimeout\b/iu,
+  /\bdeadline\s+exceeded\b/iu,
+];
+
+const TRANSPORT_TEXT_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:http|status)\s*[:=]?\s*5\d{2}\b/iu,
+  /\b(?:500\s+internal\s+server\s+error|502\s+bad\s+gateway|503\s+service\s+unavailable)\b/iu,
+  /\bconnection\s+(?:closed|reset|lost|dropped|terminated|refused)\b/iu,
+  /\bsocket\s+hang\s+up\b/iu,
+  /\b(?:broken\s+pipe|network\s+error|fetch\s+failed|unexpected\s+eof|stream\s+closed)\b/iu,
+  /\b(?:ECONNRESET|ECONNREFUSED|EPIPE|ENOTFOUND|EAI_AGAIN)\b/u,
+];
+
+function parseIsoTimestamp(value: unknown, nowMs: number): string | null {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    // Treat small numbers (< 1e11) as epoch seconds, larger numbers as epoch ms.
+    const ms = value < 1e11 ? value * 1_000 : value;
+    if (Number.isFinite(ms)) {
+      return DateTime.formatIso(DateTime.makeUnsafe(ms));
+    }
+    return null;
+  }
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (/^\d+(?:\.\d+)?$/u.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (!Number.isFinite(numeric) || numeric < 0) return null;
+    // Epoch timestamp if >= 1e9, otherwise relative seconds (HTTP Retry-After).
+    const ms =
+      numeric >= 1e9 ? (numeric < 1e11 ? numeric * 1_000 : numeric) : nowMs + numeric * 1_000;
+    return DateTime.formatIso(DateTime.makeUnsafe(ms));
+  }
+  const parsed = Date.parse(trimmed);
+  if (Number.isFinite(parsed)) {
+    return DateTime.formatIso(DateTime.makeUnsafe(parsed));
+  }
+  return null;
+}
+
+function readHeaderValue(headers: unknown, targetLower: string): string | undefined {
+  if (headers == null || typeof headers !== "object") {
+    return undefined;
+  }
+  if ("get" in headers && typeof (headers as { get?: unknown }).get === "function") {
+    try {
+      const value = (headers as { get(name: string): unknown }).get(targetLower);
+      return trimmedString(value);
+    } catch {
+      return undefined;
+    }
+  }
+  try {
+    for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+      if (key.toLowerCase() === targetLower) {
+        if (Array.isArray(value)) {
+          return trimmedString(value[0]);
+        }
+        return trimmedString(value);
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function extractRetryAfterFromText(text: string, nowMs: number): string | null {
+  const isoMatch =
+    /\b(?:resets?\s+at|retry\s+after|try\s+again\s+at)\s*[:=]?\s*(\d{4}-\d{2}-\d{2}T[^\s,;)]+)/iu.exec(
+      text,
+    );
+  if (isoMatch?.[1]) {
+    const parsed = parseIsoTimestamp(isoMatch[1], nowMs);
+    if (parsed !== null) return parsed;
+  }
+  const relativeMatch =
+    /\b(?:retry[- ]?after|try\s+again\s+in|wait)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|secs|seconds?|m|min|mins|minutes?)\b/iu.exec(
+      text,
+    );
+  if (relativeMatch?.[1] && relativeMatch[2]) {
+    const amount = Number(relativeMatch[1]);
+    const unit = relativeMatch[2].toLowerCase();
+    if (Number.isFinite(amount) && amount >= 0) {
+      const multiplier =
+        unit.startsWith("ms") || unit.startsWith("millisecond")
+          ? 1
+          : unit.startsWith("m")
+            ? 60_000
+            : 1_000;
+      return DateTime.formatIso(DateTime.makeUnsafe(nowMs + Math.round(amount * multiplier)));
+    }
+  }
+  return null;
+}
+
+function readPositiveIntegerStatus(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599) {
+    return value;
+  }
+  if (typeof value === "string" && /^\d{3}$/u.test(value.trim())) {
+    const parsed = Number(value.trim());
+    if (parsed >= 100 && parsed <= 599) return parsed;
+  }
+  return undefined;
+}
+
+/**
+ * Classifies an arbitrary provider error/cause into a canonical taxonomy
+ * (rate limit, auth required, validation/invalid model, timeout, transport,
+ * or provider error) while preserving contract-compatible `OrchestrationV2ProviderFailure`.
+ */
+export function classifyProviderFailure(
+  cause: unknown,
+  defaults?: ClassifyProviderFailureDefaults,
+): ClassifiedProviderFailure {
+  const nowMs = defaults?.nowMs ?? DateTime.toEpochMillis(DateTime.nowUnsafe());
+  const seen = new Set<unknown>();
+  const queue: Array<unknown> = cause === undefined ? [] : [cause];
+
+  let httpStatus: number | undefined;
+  let acpCode: number | undefined;
+  let systemCode: string | undefined;
+  let extractedCode: string | undefined;
+  let resetAt: string | null =
+    defaults?.resetAt != null ? parseIsoTimestamp(defaults.resetAt, nowMs) : null;
+  let hasTimeoutTag = false;
+  let hasTransportTag = false;
+  let hasValidationTag = false;
+  const textFragments: Array<string> = [];
+
+  const pushText = (value: unknown) => {
+    const text = trimmedString(value);
+    if (text !== undefined) {
+      textFragments.push(text);
+    }
+  };
+
+  if (defaults?.message) {
+    pushText(defaults.message);
+  }
+  const unwrappedDetail = extractProviderFailureDetail(cause);
+  if (unwrappedDetail) {
+    pushText(unwrappedDetail);
+  }
+
+  for (let steps = 0; steps < 32 && queue.length > 0; steps += 1) {
+    const current = queue.shift();
+    if (current == null) continue;
+    if (typeof current === "string") {
+      pushText(current);
+      continue;
+    }
+    if (typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+
+    try {
+      if (Cause.isCause(current)) {
+        queue.push(Cause.squash(current));
+        continue;
+      }
+
+      const tag = trimmedString(readProperty(current, "_tag"));
+      if (tag === "TimeoutException" || tag === "TimeoutError" || tag === "ProcessTimeoutError") {
+        hasTimeoutTag = true;
+      }
+      if (
+        tag === "AcpTransportError" ||
+        tag === "AcpProcessExitedError" ||
+        tag === "ProviderAdapterEventStreamError"
+      ) {
+        hasTransportTag = true;
+      }
+      if (
+        tag === "ContextHandoffBudgetError" ||
+        tag === "ProviderSetupError" ||
+        tag === "ProviderAdapterProtocolError"
+      ) {
+        hasValidationTag = true;
+      }
+
+      for (const statusKey of ["http_status", "httpStatus", "status", "statusCode"]) {
+        if (httpStatus === undefined) {
+          httpStatus = readPositiveIntegerStatus(readProperty(current, statusKey));
+        }
+      }
+
+      const rawCode = readProperty(current, "code");
+      if (typeof rawCode === "number" && Number.isInteger(rawCode)) {
+        if (tag === "AcpRequestError" || rawCode < 0) {
+          acpCode ??= rawCode;
+        }
+        extractedCode ??= String(rawCode);
+      } else if (typeof rawCode === "string" && rawCode.trim().length > 0) {
+        const trimmedCode = rawCode.trim();
+        if (
+          TIMEOUT_SYSTEM_ERROR_CODES.has(trimmedCode) ||
+          TRANSIENT_SYSTEM_ERROR_CODES.has(trimmedCode) ||
+          NON_RETRYABLE_SYSTEM_ERROR_CODES.has(trimmedCode)
+        ) {
+          systemCode ??= trimmedCode;
+        }
+        extractedCode ??= trimmedCode;
+      }
+
+      if (resetAt === null) {
+        for (const resetKey of ["resetAt", "reset_at", "retryAt", "retry_at"]) {
+          const parsed = parseIsoTimestamp(readProperty(current, resetKey), nowMs);
+          if (parsed !== null) {
+            resetAt = parsed;
+            break;
+          }
+        }
+      }
+      if (resetAt === null) {
+        const retryAfterMs =
+          readProperty(current, "retryAfterMs") ?? readProperty(current, "retry_after_ms");
+        if (
+          typeof retryAfterMs === "number" &&
+          Number.isFinite(retryAfterMs) &&
+          retryAfterMs >= 0
+        ) {
+          resetAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs + Math.round(retryAfterMs)));
+        }
+      }
+      if (resetAt === null) {
+        const retryAfter =
+          readProperty(current, "retryAfter") ?? readProperty(current, "retry_after");
+        if (retryAfter !== undefined) {
+          resetAt = parseIsoTimestamp(retryAfter, nowMs);
+        }
+      }
+      if (resetAt === null) {
+        const headers = readProperty(current, "headers");
+        const retryAfterHeader =
+          readHeaderValue(headers, "retry-after") ??
+          readHeaderValue(headers, "x-ratelimit-reset") ??
+          readHeaderValue(headers, "anthropic-ratelimit-requests-reset");
+        if (retryAfterHeader !== undefined) {
+          resetAt = parseIsoTimestamp(retryAfterHeader, nowMs);
+        }
+      }
+
+      pushText(readProperty(current, "errorMessage"));
+      pushText(readProperty(current, "detail"));
+      pushText(readProperty(current, "stderr"));
+      if (tag === undefined || !WRAPPER_ERROR_TAGS.has(tag)) {
+        pushText(readProperty(current, "message"));
+      }
+
+      for (const nestedKey of ["cause", "reason", "response", "data", "error", "body"]) {
+        const nested = readProperty(current, nestedKey);
+        if (nested !== undefined && nested !== current) {
+          queue.push(nested);
+        }
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  const combinedText = textFragments.join("\n");
+  if (httpStatus === undefined && combinedText.length > 0) {
+    const statusMatch = /\b(?:http|status)\s*[:=]?\s*(\d{3})\b/iu.exec(combinedText);
+    if (statusMatch?.[1]) {
+      httpStatus = readPositiveIntegerStatus(statusMatch[1]);
+    }
+  }
+  if (resetAt === null && combinedText.length > 0) {
+    resetAt = extractRetryAfterFromText(combinedText, nowMs);
+  }
+
+  const matchesAny = (patterns: ReadonlyArray<RegExp>) =>
+    combinedText.length > 0 && patterns.some((pattern) => pattern.test(combinedText));
+
+  let category: ProviderFailureCategory;
+  let failureClass: OrchestrationV2ProviderFailureClass;
+  let authRequired = false;
+  let retryable: boolean;
+
+  if (
+    defaults?.class === "usage_limit" ||
+    httpStatus === 429 ||
+    (acpCode !== undefined && RATE_LIMIT_ACP_ERROR_CODES.has(acpCode)) ||
+    matchesAny(RATE_LIMIT_TEXT_PATTERNS)
+  ) {
+    category = "rate_limit";
+    failureClass = "usage_limit";
+    retryable = defaults?.retryable ?? true;
+  } else if (
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    acpCode === -32000 ||
+    defaults?.class === "permission_error" ||
+    matchesAny(AUTH_FAILURE_TEXT_PATTERNS)
+  ) {
+    category = "auth_required";
+    failureClass = "permission_error";
+    authRequired = true;
+    retryable = defaults?.retryable ?? false;
+  } else if (
+    hasValidationTag ||
+    defaults?.class === "validation_error" ||
+    (httpStatus !== undefined && isNonRetryableHttp4xxStatus(httpStatus)) ||
+    (acpCode !== undefined && VALIDATION_ACP_ERROR_CODES.has(acpCode)) ||
+    (systemCode !== undefined &&
+      NON_RETRYABLE_SYSTEM_ERROR_CODES.has(systemCode) &&
+      systemCode !== "ECONNREFUSED") ||
+    matchesAny(VALIDATION_TEXT_PATTERNS)
+  ) {
+    category = "validation";
+    failureClass = "validation_error";
+    retryable = defaults?.retryable ?? false;
+  } else if (
+    hasTimeoutTag ||
+    httpStatus === 408 ||
+    httpStatus === 504 ||
+    (systemCode !== undefined && TIMEOUT_SYSTEM_ERROR_CODES.has(systemCode)) ||
+    matchesAny(TIMEOUT_TEXT_PATTERNS)
+  ) {
+    category = "timeout";
+    failureClass = "transport_error";
+    retryable = defaults?.retryable ?? true;
+  } else if (
+    hasTransportTag ||
+    defaults?.class === "transport_error" ||
+    (httpStatus !== undefined && httpStatus >= 500 && httpStatus <= 599) ||
+    systemCode === "ECONNREFUSED" ||
+    (systemCode !== undefined && TRANSIENT_SYSTEM_ERROR_CODES.has(systemCode)) ||
+    matchesAny(TRANSPORT_TEXT_PATTERNS)
+  ) {
+    category = "transport";
+    failureClass = "transport_error";
+    const isConnectionRefused =
+      systemCode === "ECONNREFUSED" || ECONNREFUSED_TEXT_PATTERN.test(combinedText);
+    retryable = defaults?.retryable ?? (isConnectionRefused ? false : true);
+  } else {
+    failureClass = defaults?.class ?? "provider_error";
+    category = failureClass === "unknown" ? "unknown" : "provider_error";
+    retryable = defaults?.retryable ?? false;
+  }
+
+  const resolvedCode =
+    defaults?.code !== undefined
+      ? defaults.code
+      : (extractedCode ??
+        (httpStatus !== undefined ? String(httpStatus) : authRequired ? "auth_required" : null));
+
+  const resolvedMessage =
+    defaults?.message ?? unwrappedDetail ?? causeMessage(cause) ?? DEFAULT_PROVIDER_FAILURE_MESSAGE;
+
+  const failure = makeProviderFailure({
+    cause,
+    message: resolvedMessage,
+    code: resolvedCode,
+    class: failureClass,
+    retryable,
+    ...(failureClass === "usage_limit" && resetAt !== null ? { resetAt } : {}),
+  });
+
+  return {
+    category,
+    failureClass: failure.class,
+    authRequired,
+    retryable: failure.retryable ?? retryable,
+    message: failure.message,
+    code: failure.code,
+    resetAt: failure.resetAt ?? resetAt,
+    failure,
+  };
 }
 
 export function makeProviderFailure(input: {

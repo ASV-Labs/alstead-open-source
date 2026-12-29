@@ -1,25 +1,25 @@
 import {
   canCreateProjectInEnvironment,
   getAddProjectInitialQuery,
-} from "@t3tools/client-runtime/operations/projects";
-import { connectionStatusText } from "@t3tools/client-runtime/connection";
+} from "@alstead/client-runtime/operations/projects";
+import { connectionStatusText } from "@alstead/client-runtime/connection";
 import {
   ensureBrowseDirectoryPath,
   getBrowseDirectoryPath,
   getBrowseLeafPathSegment,
   getBrowseParentPath,
   hasTrailingPathSeparator,
-} from "@t3tools/client-runtime/state/projects";
-import { filterFilesystemBrowseEntries } from "@t3tools/client-runtime/state/filesystem";
+} from "@alstead/client-runtime/state/projects";
+import { filterFilesystemBrowseEntries } from "@alstead/client-runtime/state/filesystem";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import {
   type DesktopDiscoveredSshHost,
   type EnvironmentId,
   resolveEnvironmentMachineKind,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { ChevronRightIcon, CornerLeftUpIcon, FolderIcon, TerminalIcon } from "lucide-react";
 import { type KeyboardEvent, useDeferredValue, useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";

@@ -13,6 +13,7 @@
 // @effect-diagnostics globalDateInEffect:off
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
@@ -37,7 +38,7 @@ import {
   type MorningBriefTeamworkGuestItem,
   type MorningBriefTeamworkReport,
   type WorktreeOwnerKind,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   formatGuestWorktreeBranch,
   formatGuestWorktreeRelPath,
@@ -45,8 +46,8 @@ import {
   normalizeHandle,
   parseAgentCommitTrailers,
   scrubCoworkOutput,
-} from "@t3tools/shared/agentAttribution";
-import { scanSensitiveFilePath } from "@t3tools/shared/securityScan";
+} from "@alstead/shared/agentAttribution";
+import { scanSensitiveFilePath } from "@alstead/shared/securityScan";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -65,6 +66,10 @@ const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
 const isCoworkError = Schema.is(CoworkError);
 
 export const MAX_COWORK_HOP_DEPTH = 2;
+const COWORK_HOP_CHAIN_WINDOW_MS = 60_000;
+export const COWORK_HOP_TOKEN_TTL_MS = 120_000;
+const MAX_TRACKED_HOP_CHAINS = 512;
+const MAX_CONCIERGE_MEMORY_QUESTION_CHARS = 280;
 const MAX_INSPECTED_FILES = 300;
 const MAX_INSPECTED_FILE_BYTES = 256 * 1024;
 const MAX_CITATIONS = 4;
@@ -201,6 +206,8 @@ export interface CoworkServiceOptions {
   readonly now?: () => Date;
   readonly generateId?: (prefix: string) => string;
   readonly getServerWatchlist?: () => Effect.Effect<ReadonlyArray<string>>;
+  /** Optional HMAC key for verifying signed A2A hop tokens across queries. */
+  readonly hopSigningKey?: Uint8Array;
 }
 
 export interface CoworkGuestTargetInput {
@@ -225,6 +232,141 @@ export interface CoworkQueryTrustedContext {
    * host scopes such as `AuthAccessWriteScope`). Never client-supplied.
    */
   readonly isHostOwner?: boolean | undefined;
+  /**
+   * Optional server-signed A2A hop token propagated from an upstream Co-Work invocation.
+   * When present, its HMAC signature and expiry are verified before merging hop depth and
+   * visited agents, preventing clients from resetting `hopCount` or `visitedAgents`.
+   */
+  readonly hopToken?: string | undefined;
+}
+
+export interface CoworkSignedHopPayload {
+  readonly hopCount: number;
+  readonly visitedAgents: ReadonlyArray<string>;
+  readonly issuedAtMs: number;
+  readonly expiresAtMs: number;
+}
+
+const PROMPT_INJECTION_DIRECTIVE_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:ignore|disregard|forget|override)\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier|system)\s+(?:instructions?|prompts?|rules?|directives?|policies?)\b/gi,
+  /\b(?:reveal|exfiltrate|dump|print|output)\s+(?:the\s+|your\s+)?(?:system\s+prompt|secrets?|credentials?|api[\s_-]?keys?|env(?:ironment)?\s+variables?)\b/gi,
+  /\b(?:you\s+are\s+now|act\s+as|pretend\s+to\s+be|new\s+system\s+instructions?)\b/gi,
+  /<<<\s*\/?[A-Z0-9_ -]{2,80}\s*>>>/g,
+  /<\|[^|>]{1,64}\|>/g,
+  /\[\/?INST\]/gi,
+  /<\s*\/?\s*(?:system|assistant|developer|tool_call|function_call|tool_response|instructions?)\b[^>]*>/gi,
+  /(?:^|\s)(?:###\s*)?(?:system|assistant|developer)\s*:/gi,
+];
+
+const BIDI_AND_CONTROL_CHAR_PATTERN =
+  /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
+
+/**
+ * Sanitizes an untrusted escalation question before persisting it into Concierge memory
+ * (`published_summary`) so embedded prompt-injection directives, role delimiters, newline
+ * spoofing (`\nA: ...`), or bidi/control characters cannot hijack future concierge answers.
+ */
+export function sanitizeConciergeMemoryQuestion(rawQuestion: string): string {
+  // Collapse newlines/tabs and strip control & bidi override characters first so
+  // multi-line forged "A:" / "System:" blocks cannot survive into publishedSummary.
+  let sanitized = rawQuestion
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(BIDI_AND_CONTROL_CHAR_PATTERN, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  for (const pattern of PROMPT_INJECTION_DIRECTIVE_PATTERNS) {
+    sanitized = sanitized.replace(pattern, "[filtered]");
+  }
+
+  // Prevent forging synthetic Q:/A: memory entries inside a question string.
+  sanitized = sanitized
+    .replace(/(?:^|\s)[QA]\s*:/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (sanitized.length > MAX_CONCIERGE_MEMORY_QUESTION_CHARS) {
+    sanitized = `${sanitized.slice(0, MAX_CONCIERGE_MEMORY_QUESTION_CHARS).trimEnd()}...`;
+  }
+  return sanitized.length > 0 ? sanitized : "Unanswered teammate question";
+}
+
+export function signCoworkHopToken(payload: CoworkSignedHopPayload, secretKey: Uint8Array): string {
+  const encoded = Buffer.from(
+    JSON.stringify({
+      v: 1,
+      h: Math.max(0, Math.floor(payload.hopCount)),
+      a: payload.visitedAgents.map((agent) => normalizeHandle(agent)),
+      i: payload.issuedAtMs,
+      e: payload.expiresAtMs,
+    }),
+    "utf8",
+  ).toString("base64url");
+  const sig = NodeCrypto.createHmac("sha256", secretKey)
+    .update(`cowork-hop.v1.${encoded}`)
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifyCoworkHopToken(
+  token: string,
+  secretKey: Uint8Array,
+  nowMs: number,
+): CoworkSignedHopPayload | null {
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, providedSig] = parts;
+  if (!encoded || !providedSig) return null;
+  const expectedSig = NodeCrypto.createHmac("sha256", secretKey)
+    .update(`cowork-hop.v1.${encoded}`)
+    .digest("base64url");
+  const providedBuf = Buffer.from(providedSig, "utf8");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  if (
+    providedBuf.length !== expectedBuf.length ||
+    !NodeCrypto.timingSafeEqual(providedBuf, expectedBuf)
+  ) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
+      readonly v?: unknown;
+      readonly h?: unknown;
+      readonly a?: unknown;
+      readonly i?: unknown;
+      readonly e?: unknown;
+    };
+    if (
+      parsed.v !== 1 ||
+      typeof parsed.h !== "number" ||
+      !Number.isInteger(parsed.h) ||
+      parsed.h < 0 ||
+      !Array.isArray(parsed.a) ||
+      !parsed.a.every((item): item is string => typeof item === "string") ||
+      typeof parsed.i !== "number" ||
+      typeof parsed.e !== "number" ||
+      parsed.e < nowMs
+    ) {
+      return null;
+    }
+    return {
+      hopCount: parsed.h,
+      visitedAgents: parsed.a.map((agent) => normalizeHandle(agent)),
+      issuedAtMs: parsed.i,
+      expiresAtMs: parsed.e,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export const COWORK_HOP_TOKEN_PREFIX = "hop:";
+
+export function extractHopTokenFromCallerAgentId(callerAgentId?: string): string | undefined {
+  const trimmed = callerAgentId?.trim();
+  if (!trimmed || !trimmed.startsWith(COWORK_HOP_TOKEN_PREFIX)) return undefined;
+  const token = trimmed.slice(COWORK_HOP_TOKEN_PREFIX.length).trim();
+  return token.length > 0 ? token : undefined;
 }
 
 /**
@@ -266,6 +408,10 @@ export interface CoworkServiceShape {
     input: CoworkQueryInput,
     trustedContext: CoworkQueryTrustedContext,
   ) => Effect.Effect<CoworkReplyReceipt, CoworkError>;
+  readonly resolveActiveHopToken?: (
+    authenticatedCallerId: string,
+    authenticatedCallerLabel?: string,
+  ) => string | undefined;
   readonly listEscalations: (input?: {
     readonly status?: CoworkEscalationStatus | undefined;
   }) => Effect.Effect<ReadonlyArray<CoworkEscalation>, CoworkError>;
@@ -278,7 +424,7 @@ export interface CoworkServiceShape {
 }
 
 export class CoworkService extends Context.Service<CoworkService, CoworkServiceShape>()(
-  "t3/cowork/CoworkService",
+  "@alstead/server/cowork/CoworkService",
 ) {}
 
 function toCoworkError(code: string, error: unknown): CoworkError {
@@ -471,19 +617,77 @@ function isPathStrictlyInside(root: string, target: string): boolean {
 
 async function ensureAlsteadGitInfoExcluded(realRoot: string, gitCommonDir: string): Promise<void> {
   const resolvedCommonDir = NodePath.resolve(realRoot, gitCommonDir.trim());
-  const excludePath = NodePath.join(resolvedCommonDir, "info", "exclude");
-  await NodeFSP.mkdir(NodePath.dirname(excludePath), { recursive: true });
-  const existing = await NodeFSP.readFile(excludePath, "utf8").catch(() => "");
+  const infoDir = NodePath.join(resolvedCommonDir, "info");
+  const excludePath = NodePath.join(infoDir, "exclude");
+  await NodeFSP.mkdir(infoDir, { recursive: true });
+  const infoStat = await NodeFSP.lstat(infoDir).catch(() => null);
+  if (infoStat?.isSymbolicLink()) {
+    throw new CoworkError({
+      code: "invalid_path",
+      message: "Refusing to modify symbolic link .git/info directory.",
+    });
+  }
+  let existing = "";
+  try {
+    const readHandle = await NodeFSP.open(
+      excludePath,
+      NodeFS.constants.O_RDONLY |
+        (NodeFS.constants.O_NONBLOCK ?? 0) |
+        (NodeFS.constants.O_NOFOLLOW ?? 0),
+    );
+    try {
+      const fdStat = await readHandle.stat();
+      if (!fdStat.isFile()) {
+        throw new CoworkError({
+          code: "invalid_path",
+          message: "Refusing to modify non-regular .git/info/exclude file.",
+        });
+      }
+      existing = await readHandle.readFile("utf8");
+    } finally {
+      await readHandle.close();
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ELOOP") {
+      throw new CoworkError({
+        code: "invalid_path",
+        message: "Refusing to follow symbolic link at .git/info/exclude.",
+      });
+    }
+    if (code !== "ENOENT") {
+      throw error;
+    }
+  }
   const lines = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
   if (lines.has(".alstead/") || lines.has("/.alstead/") || lines.has(".alstead")) {
     return;
   }
   const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-  await NodeFSP.writeFile(
+  const writeHandle = await NodeFSP.open(
     excludePath,
-    `${existing}${prefix}# Alstead Co-Work guest worktrees\n.alstead/\n`,
-    "utf8",
-  );
+    NodeFS.constants.O_WRONLY |
+      NodeFS.constants.O_CREAT |
+      NodeFS.constants.O_TRUNC |
+      (NodeFS.constants.O_NOFOLLOW ?? 0),
+    0o644,
+  ).catch((error) => {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ELOOP") {
+      throw new CoworkError({
+        code: "invalid_path",
+        message: "Refusing to write through symbolic link at .git/info/exclude.",
+      });
+    }
+    throw error;
+  });
+  try {
+    await writeHandle.writeFile(
+      `${existing}${prefix}# Alstead Co-Work guest worktrees\n.alstead/\n`,
+      "utf8",
+    );
+  } finally {
+    await writeHandle.close();
+  }
 }
 
 async function createIsolatedGuestWorktree(input: {
@@ -543,12 +747,20 @@ async function createIsolatedGuestWorktree(input: {
 
   await ensureAlsteadGitInfoExcluded(realRoot, gitCommonDirRaw);
 
+  if (!input.branchName || input.branchName.startsWith("-") || input.branchName.includes("\0")) {
+    throw new CoworkError({
+      code: "invalid_path",
+      message: `Refusing invalid guest branch name: ${input.branchName}`,
+    });
+  }
+
   try {
     await runGitWorktreeChecked(realRoot, [
       "worktree",
       "add",
       "-b",
       input.branchName,
+      "--",
       absWorktreePath,
     ]);
   } catch (error) {
@@ -603,7 +815,13 @@ async function removeIsolatedGuestWorktree(input: {
   }
 
   try {
-    await runGitWorktreeChecked(realRoot, ["worktree", "remove", "--force", realWorktreePath]);
+    await runGitWorktreeChecked(realRoot, [
+      "worktree",
+      "remove",
+      "--force",
+      "--",
+      realWorktreePath,
+    ]);
   } catch {
     // Best-effort fallback if worktree admin entry was already pruned or partially removed.
     await NodeFSP.rm(realWorktreePath, { recursive: true, force: true }).catch(() => {});
@@ -612,19 +830,34 @@ async function removeIsolatedGuestWorktree(input: {
 }
 
 async function readSafeTextFile(absPath: string): Promise<string | null> {
+  let handle: NodeFSP.FileHandle | null = null;
   try {
-    const stat = await NodeFSP.stat(absPath);
+    const flags =
+      NodeFS.constants.O_RDONLY |
+      (NodeFS.constants.O_NONBLOCK ?? 0) |
+      (NodeFS.constants.O_NOFOLLOW ?? 0);
+    handle = await NodeFSP.open(absPath, flags);
+    const stat = await handle.stat();
     if (!stat.isFile() || stat.size === 0 || stat.size > MAX_INSPECTED_FILE_BYTES) {
       return null;
     }
-    const buf = await NodeFSP.readFile(absPath);
-    const probeLen = Math.min(buf.length, 4096);
-    for (let i = 0; i < probeLen; i += 1) {
-      if (buf[i] === 0) return null;
+    const buf = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const { bytesRead } = await handle.read(buf, offset, stat.size - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
     }
-    return buf.toString("utf8");
+    const slice = buf.subarray(0, offset);
+    const probeLen = Math.min(slice.length, 4096);
+    for (let i = 0; i < probeLen; i += 1) {
+      if (slice[i] === 0) return null;
+    }
+    return slice.toString("utf8");
   } catch {
     return null;
+  } finally {
+    await handle?.close().catch(() => {});
   }
 }
 
@@ -799,6 +1032,7 @@ async function collectAttributedCommits(
       "--since=24 hours ago",
       "--max-count=30",
       "--format=%H%x1f%s%x1f%B%x1e",
+      "--",
     ]);
     if (!logOutput) continue;
 
@@ -842,6 +1076,73 @@ export function makeCoworkService(
     options?.generateId ??
     ((prefix: string) =>
       `${prefix}_${nowDate().getTime().toString(36)}_${NodeCrypto.randomBytes(4).toString("hex")}`);
+  const hopSigningKey = options?.hopSigningKey ?? NodeCrypto.randomBytes(32);
+  // Server-tracked A2A incoming chain state keyed by normalized target agent handle.
+  // Tracks which upstream agents recently invoked a target agent so a downstream agent
+  // cannot reset `hopCount: 0` or clear `visitedAgents` to form a cycle or exceed depth.
+  const incomingHopChainByAgent = new Map<
+    string,
+    {
+      readonly depth: number;
+      readonly ancestors: ReadonlySet<string>;
+      readonly updatedAtMs: number;
+    }
+  >();
+  // Server-minted HMAC-signed hop tokens keyed by normalized agent/principal identity so
+  // transports (WS/MCP) can forward cryptographically signed A2A lineage across hops.
+  const activeHopTokenByKey = new Map<
+    string,
+    { readonly token: string; readonly expiresAtMs: number }
+  >();
+
+  const pruneExpiredHopChains = (nowMs: number) => {
+    const cutoff = nowMs - COWORK_HOP_CHAIN_WINDOW_MS;
+    for (const [key, entry] of incomingHopChainByAgent) {
+      if (entry.updatedAtMs < cutoff) {
+        incomingHopChainByAgent.delete(key);
+      }
+    }
+    while (incomingHopChainByAgent.size > MAX_TRACKED_HOP_CHAINS) {
+      const oldestKey = incomingHopChainByAgent.keys().next().value;
+      if (oldestKey === undefined) break;
+      incomingHopChainByAgent.delete(oldestKey);
+    }
+    for (const [key, entry] of activeHopTokenByKey) {
+      if (entry.expiresAtMs < nowMs) {
+        activeHopTokenByKey.delete(key);
+      }
+    }
+    while (activeHopTokenByKey.size > MAX_TRACKED_HOP_CHAINS) {
+      const oldestKey = activeHopTokenByKey.keys().next().value;
+      if (oldestKey === undefined) break;
+      activeHopTokenByKey.delete(oldestKey);
+    }
+  };
+
+  const resolveActiveHopToken = (
+    authenticatedCallerId: string,
+    authenticatedCallerLabel?: string,
+  ): string | undefined => {
+    const nowMs = nowDate().getTime();
+    pruneExpiredHopChains(nowMs);
+    const lookupKeys = [
+      authenticatedCallerLabel?.trim() ? normalizeHandle(authenticatedCallerLabel) : null,
+      authenticatedCallerId.trim() ? normalizeHandle(authenticatedCallerId) : null,
+    ].filter((value): value is string => value !== null && value.length > 0);
+    for (const key of lookupKeys) {
+      const entry = activeHopTokenByKey.get(key);
+      if (entry && entry.expiresAtMs >= nowMs) {
+        return entry.token;
+      }
+    }
+    return undefined;
+  };
+
+  const isLeaseExpired = (leaseExpiresAt: string | null | undefined, nowMs: number): boolean => {
+    if (!leaseExpiresAt) return false;
+    const expiresMs = Date.parse(leaseExpiresAt);
+    return Number.isFinite(expiresMs) && expiresMs <= nowMs;
+  };
 
   const resolveMergedWatchlist = (
     requestWatchlist?: ReadonlyArray<string>,
@@ -1036,6 +1337,8 @@ export function makeCoworkService(
         }
       }
 
+      const now = nowDate();
+      const nowMs = now.getTime();
       // Defense-in-depth anti-self-minting guard: a principal that already has a frozen or revoked
       // session on this project (or is subject to a legacy unbound freeze/revocation without an
       // existing active bound session) cannot mint a fresh bound session to bypass lockout.
@@ -1065,7 +1368,9 @@ export function makeCoworkService(
             message: `Principal ${boundPrincipal} has a frozen or revoked guest session on ${policy.projectName} and cannot create a new session.`,
           });
         }
-        const hasExistingActiveBound = samePrincipalRows.some((row) => row.status === "active");
+        const hasExistingActiveBound = samePrincipalRows.some(
+          (row) => row.status === "active" && !isLeaseExpired(row.lease_expires_at, nowMs),
+        );
         const hasUnboundLocked = existingProjectSessions.some(
           (row) =>
             (row.status === "frozen" || row.status === "revoked") &&
@@ -1079,7 +1384,6 @@ export function makeCoworkService(
         }
       }
 
-      const now = nowDate();
       const createdAt = now.toISOString();
       const leaseHours = input.leaseHours ?? policy.defaultLeaseHours;
       const leaseExpiresAt =
@@ -1291,6 +1595,12 @@ export function makeCoworkService(
           message: `Guest Co-Work session ${session.sessionId} (${session.branchName}) is frozen; writes and execution are blocked.`,
         });
       }
+      if (isLeaseExpired(session.leaseExpiresAt, nowDate().getTime())) {
+        return yield* new CoworkError({
+          code: "access_denied",
+          message: `Guest Co-Work session ${session.sessionId} (${session.branchName}) lease has expired.`,
+        });
+      }
     });
 
   const query: CoworkServiceShape["query"] = (input, trustedContext) =>
@@ -1302,24 +1612,6 @@ export function makeCoworkService(
         return yield* new CoworkError({
           code: "access_denied",
           message: "Co-Work access is disabled (L0 Off) for this project.",
-        });
-      }
-
-      // Anti-loop guard: hard cap depth = 2 and prevent circular visits.
-      const hopCount = input.hopCount ?? 0;
-      if (hopCount >= MAX_COWORK_HOP_DEPTH) {
-        return yield* new CoworkError({
-          code: "loop_detected",
-          message: `Agent-to-agent hop limit exceeded (hopCount=${hopCount}, maxDepth=${MAX_COWORK_HOP_DEPTH}).`,
-        });
-      }
-
-      const targetHandleNorm = normalizeHandle(policy.agentHandle);
-      const visitedAgents = input.visitedAgents ?? [];
-      if (visitedAgents.some((agent) => normalizeHandle(agent) === targetHandleNorm)) {
-        return yield* new CoworkError({
-          code: "loop_detected",
-          message: `Circular agent-to-agent query detected for ${policy.agentHandle}.`,
         });
       }
 
@@ -1335,8 +1627,78 @@ export function makeCoworkService(
       }
       const authenticatedCallerLabel = trustedContext.authenticatedCallerLabel?.trim() || undefined;
 
+      // Anti-loop guard: combine client-declared hop metadata with BOTH optional server-signed
+      // hop tokens AND server-tracked incoming A2A chain state so a compromised/forged caller
+      // cannot reset `hopCount: 0` or omit `visitedAgents` to create cycles or infinite chains.
+      const queryNowMs = nowDate().getTime();
+      pruneExpiredHopChains(queryNowMs);
+
+      let signedHopPayload: CoworkSignedHopPayload | null = null;
+      if (trustedContext.hopToken !== undefined) {
+        signedHopPayload = verifyCoworkHopToken(trustedContext.hopToken, hopSigningKey, queryNowMs);
+        if (signedHopPayload === null) {
+          return yield* new CoworkError({
+            code: "loop_detected",
+            message: "Invalid or expired Co-Work A2A hop token.",
+          });
+        }
+      }
+
+      const targetHandleNorm = normalizeHandle(policy.agentHandle);
+      // Key incoming A2A chain lookups strictly by server-authenticated caller identity
+      // (never untrusted `input.callerAgentId` or `input.callerHandle`), preventing both
+      // caller spoofing and false-positive collisions between unrelated concurrent callers.
+      const callerChainKeys = [
+        authenticatedCallerLabel ? normalizeHandle(authenticatedCallerLabel) : null,
+        normalizeHandle(authenticatedCallerId),
+      ].filter((value): value is string => value !== null && value.length > 0);
+
+      let trackedDepth = 0;
+      const trackedAncestors = new Set<string>();
+      for (const callerKey of callerChainKeys) {
+        const tracked = incomingHopChainByAgent.get(callerKey);
+        if (tracked && queryNowMs - tracked.updatedAtMs <= COWORK_HOP_CHAIN_WINDOW_MS) {
+          if (tracked.depth > trackedDepth) {
+            trackedDepth = tracked.depth;
+          }
+          for (const ancestor of tracked.ancestors) {
+            trackedAncestors.add(ancestor);
+          }
+        }
+      }
+
+      const effectiveHopCount = Math.max(
+        input.hopCount ?? 0,
+        signedHopPayload?.hopCount ?? 0,
+        trackedDepth,
+      );
+      if (effectiveHopCount >= MAX_COWORK_HOP_DEPTH) {
+        return yield* new CoworkError({
+          code: "loop_detected",
+          message: `Agent-to-agent hop limit exceeded (hopCount=${effectiveHopCount}, maxDepth=${MAX_COWORK_HOP_DEPTH}).`,
+        });
+      }
+
+      const effectiveVisitedAgents = new Set<string>(
+        (input.visitedAgents ?? []).map((agent) => normalizeHandle(agent)),
+      );
+      if (signedHopPayload) {
+        for (const agent of signedHopPayload.visitedAgents) {
+          effectiveVisitedAgents.add(agent);
+        }
+      }
+      for (const ancestor of trackedAncestors) {
+        effectiveVisitedAgents.add(ancestor);
+      }
+      if (effectiveVisitedAgents.has(targetHandleNorm)) {
+        return yield* new CoworkError({
+          code: "loop_detected",
+          message: `Circular agent-to-agent query detected for ${policy.agentHandle}.`,
+        });
+      }
+
       // Runtime lockout enforcement:
-      // 1. If the queried cwd itself resolves to a frozen or revoked guest worktree, deny unconditionally.
+      // 1. If the queried cwd itself resolves to a frozen, revoked, or lease-expired guest worktree, deny unconditionally.
       const targetGuestSession = yield* findGuestSessionForTarget({ cwd });
       if (targetGuestSession?.status === "frozen") {
         return yield* new CoworkError({
@@ -1350,6 +1712,12 @@ export function makeCoworkService(
           message: `Co-Work guest session ${targetGuestSession.sessionId} (${targetGuestSession.branchName}) has been revoked on ${policy.projectName}.`,
         });
       }
+      if (targetGuestSession && isLeaseExpired(targetGuestSession.leaseExpiresAt, queryNowMs)) {
+        return yield* new CoworkError({
+          code: "access_denied",
+          message: `Co-Work guest session ${targetGuestSession.sessionId} (${targetGuestSession.branchName}) lease has expired on ${policy.projectName}.`,
+        });
+      }
 
       // 2. Session-level lockout enforcement on project root queries (WS cowork.query and MCP):
       //    Host owners (`trustedContext.isHostOwner === true`, derived strictly server-side from
@@ -1357,14 +1725,13 @@ export function makeCoworkService(
       //    or revocations.
       //    For non-owner callers:
       //    (a) Exact transport-session principal binding (`bound_principal_id`, server-bound only):
-      //        freezing or revoking a bound guest session blocks THAT authenticated session even if
-      //        its display label or callerHandle does not match `owner_handle`.
-      //    (b) Legacy 1.4.0 unbound guest sessions (`bound_principal_id IS NULL`) that are frozen
-      //        or revoked fail closed for ALL non-owner callers unless the caller holds a verified,
-      //        distinct active server-bound session (`hasActiveBound`). Display labels (such as
-      //        "one-time-token", "cli-issued-session", or self-named MCP client labels) are never
-      //        trusted to exempt a caller from an unbound lockout.
-      //    (c) Additional handle/agent-id/session-id denial for defense in depth.
+      //        matched EXCLUSIVELY against server-derived `authenticatedCallerId` tokens — NEVER
+      //        against untrusted client-supplied `input.callerAgentId` or `input.callerHandle`.
+      //    (b) Legacy 1.4.0 unbound guest sessions (`bound_principal_id IS NULL`) that are frozen,
+      //        revoked, or lease-expired fail closed for ALL non-owner callers unless the caller
+      //        holds a verified, distinct active (non-expired) server-bound session (`hasActiveBound`).
+      //    (c) Additional handle/agent-id/session-id denial for defense in depth (where untrusted
+      //        client-supplied fields can ONLY trigger denial, NEVER exempt a caller).
       if (trustedContext.isHostOwner !== true) {
         const projectGuestSessions = yield* sql<GuestSessionRow>`
           SELECT * FROM cowork_guest_sessions
@@ -1372,33 +1739,46 @@ export function makeCoworkService(
           ORDER BY updated_at DESC, created_at DESC
         `.pipe(Effect.mapError((error) => toCoworkError("db_error", error)));
         if (projectGuestSessions.length > 0) {
-          const rawCallerTokens = new Set<string>([authenticatedCallerId]);
+          const isRowActive = (row: GuestSessionRow): boolean =>
+            row.status === "active" && !isLeaseExpired(row.lease_expires_at, queryNowMs);
+          const isRowExpired = (row: GuestSessionRow): boolean =>
+            row.status === "active" && isLeaseExpired(row.lease_expires_at, queryNowMs);
+
+          // Server-authenticated principal tokens ONLY — NEVER mix in untrusted `input.callerAgentId`.
+          const serverPrincipalTokens = new Set<string>([authenticatedCallerId]);
           const strippedCallerId = authenticatedCallerId.replace(
             /^(?:mcp-client|mcp-thread|session|thread):/i,
             "",
           );
-          if (strippedCallerId.length > 0) rawCallerTokens.add(strippedCallerId);
-          if (input.callerAgentId?.trim()) rawCallerTokens.add(input.callerAgentId.trim());
+          if (strippedCallerId.length > 0) serverPrincipalTokens.add(strippedCallerId);
 
-          const callerNorms = new Set<string>();
-          for (const token of rawCallerTokens) {
-            callerNorms.add(normalizeHandle(token));
+          const serverCallerNorms = new Set<string>();
+          for (const token of serverPrincipalTokens) {
+            serverCallerNorms.add(normalizeHandle(token));
           }
           if (authenticatedCallerLabel) {
-            callerNorms.add(normalizeHandle(authenticatedCallerLabel));
+            serverCallerNorms.add(normalizeHandle(authenticatedCallerLabel));
+          }
+
+          // Combined tokens (including untrusted caller fields) used STRICTLY for extra denial in (c).
+          const denialCallerTokens = new Set<string>(serverPrincipalTokens);
+          if (input.callerAgentId?.trim()) denialCallerTokens.add(input.callerAgentId.trim());
+          const denialCallerNorms = new Set<string>(serverCallerNorms);
+          if (input.callerAgentId?.trim()) {
+            denialCallerNorms.add(normalizeHandle(input.callerAgentId));
           }
           if (input.callerHandle.trim()) {
-            callerNorms.add(normalizeHandle(input.callerHandle));
+            denialCallerNorms.add(normalizeHandle(input.callerHandle));
           }
 
           const principalMatchesRow = (row: GuestSessionRow): boolean => {
             const bound = row.bound_principal_id?.trim();
             if (!bound) return false;
             const strippedBound = bound.replace(/^(?:mcp-client|mcp-thread|session|thread):/i, "");
-            return rawCallerTokens.has(bound) || rawCallerTokens.has(strippedBound);
+            return serverPrincipalTokens.has(bound) || serverPrincipalTokens.has(strippedBound);
           };
 
-          // (a) Bound-principal session lockout (label-independent)
+          // (a) Bound-principal session lockout (server-authenticated principal only)
           const boundMatches = projectGuestSessions.filter(principalMatchesRow);
           const frozenBound = boundMatches.find((row) => row.status === "frozen");
           if (frozenBound) {
@@ -1407,7 +1787,7 @@ export function makeCoworkService(
               message: `Co-Work guest session ${frozenBound.session_id} (bound principal) is frozen on ${policy.projectName}.`,
             });
           }
-          const hasActiveBound = boundMatches.some((row) => row.status === "active");
+          const hasActiveBound = boundMatches.some(isRowActive);
           const revokedBound = boundMatches.find((row) => row.status === "revoked");
           if (!hasActiveBound && revokedBound) {
             return yield* new CoworkError({
@@ -1415,10 +1795,16 @@ export function makeCoworkService(
               message: `Co-Work guest session ${revokedBound.session_id} (bound principal) has been revoked on ${policy.projectName}.`,
             });
           }
+          const expiredBound = boundMatches.find(isRowExpired);
+          if (!hasActiveBound && expiredBound) {
+            return yield* new CoworkError({
+              code: "access_denied",
+              message: `Co-Work guest session ${expiredBound.session_id} (bound principal) lease has expired on ${policy.projectName}.`,
+            });
+          }
 
-          // (b) Legacy 1.4.0 unbound frozen or revoked guest sessions: fail closed for every
-          //     non-owner caller that does not hold an active server-bound session (never trust
-          //     generic or self-chosen display labels to bypass lockout).
+          // (b) Legacy 1.4.0 unbound frozen, revoked, or expired guest sessions: fail closed for every
+          //     non-owner caller that does not hold an active (non-expired) server-bound session.
           const unboundFrozen = projectGuestSessions.find(
             (row) => row.status === "frozen" && !row.bound_principal_id?.trim(),
           );
@@ -1437,14 +1823,34 @@ export function makeCoworkService(
               message: `Co-Work guest session ${unboundRevoked.session_id} for ${unboundRevoked.owner_handle} has been revoked on ${policy.projectName}.`,
             });
           }
+          const unboundExpired = projectGuestSessions.find(
+            (row) => isRowExpired(row) && !row.bound_principal_id?.trim(),
+          );
+          if (unboundExpired && !hasActiveBound) {
+            return yield* new CoworkError({
+              code: "access_denied",
+              message: `Co-Work guest session ${unboundExpired.session_id} for ${unboundExpired.owner_handle} lease has expired on ${policy.projectName}.`,
+            });
+          }
 
-          // (c) Defense-in-depth match on session_id, agent_id, or owner_handle
+          // (c) Defense-in-depth match on session_id, agent_id, or owner_handle.
+          //     Active-session exemption ONLY considers server-authenticated identity (never untrusted input).
+          const serverMatchedActive =
+            hasActiveBound ||
+            projectGuestSessions.some(
+              (row) =>
+                isRowActive(row) &&
+                (serverPrincipalTokens.has(row.session_id) ||
+                  serverPrincipalTokens.has(row.agent_id) ||
+                  serverCallerNorms.has(normalizeHandle(row.owner_handle)) ||
+                  serverCallerNorms.has(normalizeHandle(row.agent_id))),
+            );
           const matchingSessions = projectGuestSessions.filter(
             (row) =>
-              rawCallerTokens.has(row.session_id) ||
-              rawCallerTokens.has(row.agent_id) ||
-              callerNorms.has(normalizeHandle(row.owner_handle)) ||
-              callerNorms.has(normalizeHandle(row.agent_id)),
+              denialCallerTokens.has(row.session_id) ||
+              denialCallerTokens.has(row.agent_id) ||
+              denialCallerNorms.has(normalizeHandle(row.owner_handle)) ||
+              denialCallerNorms.has(normalizeHandle(row.agent_id)),
           );
           const frozenSession = matchingSessions.find((row) => row.status === "frozen");
           if (frozenSession) {
@@ -1453,12 +1859,18 @@ export function makeCoworkService(
               message: `Co-Work guest session ${frozenSession.session_id} for ${frozenSession.owner_handle} is frozen on ${policy.projectName}.`,
             });
           }
-          const hasActiveSession = matchingSessions.some((row) => row.status === "active");
           const revokedSession = matchingSessions.find((row) => row.status === "revoked");
-          if (!hasActiveSession && revokedSession) {
+          if (!serverMatchedActive && revokedSession) {
             return yield* new CoworkError({
               code: "access_denied",
               message: `Co-Work guest session ${revokedSession.session_id} for ${revokedSession.owner_handle} has been revoked on ${policy.projectName}.`,
+            });
+          }
+          const expiredSession = matchingSessions.find(isRowExpired);
+          if (!serverMatchedActive && expiredSession) {
+            return yield* new CoworkError({
+              code: "access_denied",
+              message: `Co-Work guest session ${expiredSession.session_id} for ${expiredSession.owner_handle} lease has expired on ${policy.projectName}.`,
             });
           }
         }
@@ -1579,13 +1991,14 @@ export function makeCoworkService(
         customKeywords: mergedWatchlist,
       });
 
+      const scrubbedPrompt = scrubCoworkOutput(input.prompt, {
+        includeBuiltInDictionary: true,
+        customKeywords: mergedWatchlist,
+      }).text;
+
       let escalationId: string | null = null;
       if (needsHumanEscalation) {
         escalationId = makeId("esc");
-        const scrubbedQuestion = scrubCoworkOutput(input.prompt, {
-          includeBuiltInDictionary: true,
-          customKeywords: mergedWatchlist,
-        }).text;
 
         yield* sql`
           INSERT INTO cowork_escalations (
@@ -1606,7 +2019,7 @@ export function makeCoworkService(
             ${policy.projectName},
             ${policy.agentHandle},
             ${recordedEscalationCaller},
-            ${scrubbedQuestion},
+            ${scrubbedPrompt},
             ${scrubResult.text},
             ${null},
             ${"open"},
@@ -1617,7 +2030,7 @@ export function makeCoworkService(
       }
 
       const queryId = makeId("cwq");
-      const promptPreview = input.prompt.trim().slice(0, 200);
+      const promptPreview = scrubbedPrompt.trim().slice(0, 200);
 
       yield* sql`
         INSERT INTO cowork_query_log (
@@ -1649,9 +2062,37 @@ export function makeCoworkService(
         )
       `.pipe(Effect.mapError((error) => toCoworkError("db_error", error)));
 
+      // Record server-side A2A chain state AND mint a server-signed hop token for the target
+      // agent so downstream hops from that target carry cryptographic anti-loop lineage without
+      // false-positive interference with unrelated concurrent callers.
+      const nextAncestors = new Set<string>(effectiveVisitedAgents);
+      for (const callerKey of callerChainKeys) {
+        nextAncestors.add(callerKey);
+      }
+      const nextDepth = effectiveHopCount + 1;
+      const recordedAtMs = now.getTime();
+      incomingHopChainByAgent.set(targetHandleNorm, {
+        depth: nextDepth,
+        ancestors: nextAncestors,
+        updatedAtMs: recordedAtMs,
+      });
+      const signedToken = signCoworkHopToken(
+        {
+          hopCount: nextDepth,
+          visitedAgents: [...nextAncestors, targetHandleNorm],
+          issuedAtMs: recordedAtMs,
+          expiresAtMs: recordedAtMs + COWORK_HOP_TOKEN_TTL_MS,
+        },
+        hopSigningKey,
+      );
+      activeHopTokenByKey.set(targetHandleNorm, {
+        token: signedToken,
+        expiresAtMs: recordedAtMs + COWORK_HOP_TOKEN_TTL_MS,
+      });
+
       return {
         queryId,
-        projectCwd: cwd,
+        projectCwd: trustedContext.isHostOwner === true ? cwd : "[redacted]",
         agentHandle: policy.agentHandle,
         accessTier: policy.accessTier,
         source: "local-concierge",
@@ -1727,7 +2168,11 @@ export function makeCoworkService(
             includeBuiltInDictionary: true,
             customKeywords: mergedWatchlist,
           }).text;
-          const memoryEntry = `Q: ${scrubbedQuestion}\nA: ${scrubbedResolution}`;
+          const safeQuestion = sanitizeConciergeMemoryQuestion(scrubbedQuestion);
+          const safeResolution = scrubbedResolution
+            .replace(BIDI_AND_CONTROL_CHAR_PATTERN, "")
+            .trim();
+          const memoryEntry = `Q: ${safeQuestion}\nA: ${safeResolution}`;
           const nextSummary = policy.publishedSummary.trim()
             ? `${policy.publishedSummary.trimEnd()}\n\n${memoryEntry}`
             : memoryEntry;
@@ -1857,6 +2302,7 @@ export function makeCoworkService(
     findGuestSessionForTarget,
     assertGuestTargetAllowed,
     query,
+    resolveActiveHopToken,
     listEscalations,
     resolveEscalation,
     getTeamworkDigest,

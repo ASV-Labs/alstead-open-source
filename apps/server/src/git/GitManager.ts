@@ -1,4 +1,4 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@alstead/contracts";
 import * as Arr from "effect/Array";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
@@ -42,17 +42,17 @@ import {
   type ThreadPullRequestKey,
   type VcsCreateWorktreeInput,
   type VcsCreateWorktreeResult,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   appendAgentCommitTrailers,
   isGuestWorktreeBranch,
   parseGuestBranchOwner,
   type AgentCommitAttributionInput,
-} from "@t3tools/shared/agentAttribution";
+} from "@alstead/shared/agentAttribution";
 import {
   hasProjectSettingsOverrides,
   resolveProjectSettings,
-} from "@t3tools/shared/projectSettings";
+} from "@alstead/shared/projectSettings";
 import {
   detectSourceControlProviderFromGitRemoteUrl,
   mergeGitStatusParts,
@@ -60,20 +60,20 @@ import {
   resolveAutoFeatureBranchName,
   sanitizeBranchFragment,
   sanitizeFeatureBranchName,
-} from "@t3tools/shared/git";
+} from "@alstead/shared/git";
 import {
   canonicalRepositoryKey,
   getChangeRequestTerminologyForKind,
   isSshRemoteUrl,
   type ChangeRequestTerminology,
-} from "@t3tools/shared/sourceControl";
-import { parseChangeRequestUrl } from "@t3tools/shared/changeRequestUrl";
+} from "@alstead/shared/sourceControl";
+import { parseChangeRequestUrl } from "@alstead/shared/changeRequestUrl";
 import {
   normalizeThreadPullRequestKey,
   threadPullRequestKeyOf,
-} from "@t3tools/shared/threadPullRequests";
+} from "@alstead/shared/threadPullRequests";
 
-import { GitManagerError, GitPullRequestMaterializationError } from "@t3tools/contracts";
+import { GitManagerError, GitPullRequestMaterializationError } from "@alstead/contracts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
   conventionalCommitsTextGenerationPolicy,
@@ -88,11 +88,12 @@ import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CoworkService from "../cowork/CoworkService.ts";
-import type { GitManagerServiceError } from "@t3tools/contracts";
+import type { GitManagerServiceError } from "@alstead/contracts";
+import { assertSafeGitRefOrRemote } from "../vcs/GitVcsDriverCore.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
+import * as SourceControlProvider from "@alstead/source-control-core/server/SourceControlProvider";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
-import type { ChangeRequest } from "@t3tools/contracts";
+import type { ChangeRequest } from "@alstead/contracts";
 
 export interface GitActionProgressReporter {
   readonly publish: (event: GitActionProgressEvent) => Effect.Effect<void, never>;
@@ -168,7 +169,7 @@ export class GitManager extends Context.Service<
       Scope.Scope
     >;
   }
->()("t3/git/GitManager") {}
+>()("@alstead/server/git/GitManager") {}
 
 const COMMIT_TIMEOUT_MS = 10 * 60_000;
 const MAX_PROGRESS_TEXT_LENGTH = 500;
@@ -321,7 +322,7 @@ function resolvePullRequestWorktreeLocalBranchName(
 
   const sanitizedHeadBranch = sanitizeBranchFragment(pullRequest.headBranch).trim();
   const suffix = sanitizedHeadBranch.length > 0 ? sanitizedHeadBranch : "head";
-  return `t3code/pr-${pullRequest.number}/${suffix}`;
+  return `alstead/pr-${pullRequest.number}/${suffix}`;
 }
 
 /** The repository's `owner/name` from a remote URL, as `provider` reads its remote paths. */
@@ -2732,53 +2733,55 @@ export const make = Effect.gen(function* () {
 
         yield* ensureExistingWorktreeUpstream(worktreePath);
 
-        const refreshed = yield* gitCore
-          // The pull request's own ref, because it is the only thing that certainly names its
-          // head. The branch's upstream does not: configuring it is best-effort, so a branch cut
-          // from `origin/main` whose head branch has since been deleted still resolves — and
-          // following it would move the checkout onto main and call that the pull request.
-          .fetchPullRequestHeadCommit({ cwd: worktreePath, prNumber: pullRequest.number })
-          .pipe(
-            // A host that publishes no `refs/pull/<n>/head` leaves the remote-tracking branch,
-            // taken only where it is the head branch's own rather than whatever the checkout
-            // happened to be cut from.
-            Effect.catch(() =>
-              Effect.gen(function* () {
-                const details = yield* gitCore.statusDetails(worktreePath);
-                if (
-                  details.upstreamRef === null ||
-                  !details.upstreamRef.endsWith(`/${pullRequest.headBranch}`)
-                ) {
-                  return yield* new GitManagerError({
-                    operation: "preparePullRequestThread",
+        const refreshed = yield* (
+          gitCore
+            // The pull request's own ref, because it is the only thing that certainly names its
+            // head. The branch's upstream does not: configuring it is best-effort, so a branch cut
+            // from `origin/main` whose head branch has since been deleted still resolves — and
+            // following it would move the checkout onto main and call that the pull request.
+            .fetchPullRequestHeadCommit({ cwd: worktreePath, prNumber: pullRequest.number })
+            .pipe(
+              // A host that publishes no `refs/pull/<n>/head` leaves the remote-tracking branch,
+              // taken only where it is the head branch's own rather than whatever the checkout
+              // happened to be cut from.
+              Effect.catch(() =>
+                Effect.gen(function* () {
+                  const details = yield* gitCore.statusDetails(worktreePath);
+                  if (
+                    details.upstreamRef === null ||
+                    !details.upstreamRef.endsWith(`/${pullRequest.headBranch}`)
+                  ) {
+                    return yield* new GitManagerError({
+                      operation: "preparePullRequestThread",
+                      cwd: worktreePath,
+                      detail: "The pull request head could not be resolved for this checkout.",
+                    });
+                  }
+                  return yield* gitCore.resolveCommit({
                     cwd: worktreePath,
-                    detail: "The pull request head could not be resolved for this checkout.",
+                    revision: details.upstreamRef,
                   });
-                }
-                return yield* gitCore.resolveCommit({
+                }),
+              ),
+              Effect.flatMap((target) =>
+                gitCore.refreshCheckedOutBranch({
                   cwd: worktreePath,
-                  revision: details.upstreamRef,
-                });
-              }),
-            ),
-            Effect.flatMap((target) =>
-              gitCore.refreshCheckedOutBranch({
-                cwd: worktreePath,
-                targetCommit: target.commitSha,
-                resetWhenHeadCommit: upstreamCommitBeforeFetch,
-              }),
-            ),
-            Effect.catch((error) =>
-              Effect.logWarning(
-                "GitManager.preparePullRequestThread reused worktree refresh failed",
-                {
-                  worktreePath,
-                  localBranch: localPullRequestBranch,
-                  cause: error,
-                },
-              ).pipe(Effect.as({ moved: false, onTarget: false })),
-            ),
-          );
+                  targetCommit: target.commitSha,
+                  resetWhenHeadCommit: upstreamCommitBeforeFetch,
+                }),
+              ),
+              Effect.catch((error) =>
+                Effect.logWarning(
+                  "GitManager.preparePullRequestThread reused worktree refresh failed",
+                  {
+                    worktreePath,
+                    localBranch: localPullRequestBranch,
+                    cause: error,
+                  },
+                ).pipe(Effect.as({ moved: false, onTarget: false })),
+              ),
+            )
+        );
 
         // Only when the checkout actually moved: another thread may be running in this worktree,
         // and re-running the setup script under it buys nothing when the code did not change.
@@ -2878,7 +2881,7 @@ export const make = Effect.gen(function* () {
         },
         {
           worktreesDirectory: yield* readWorktreesDirectory,
-          // Best effort: a settings read failure falls back to the checkout's t3.json.
+          // Best effort: a settings read failure falls back to the checkout's alstead.json.
           submodules: yield* projectSettingsFor(input).pipe(
             Effect.map(({ settings }) => settings.worktreeSubmodules),
             Effect.orElseSucceed(() => null),
@@ -2922,15 +2925,52 @@ export const make = Effect.gen(function* () {
 
     const preferredBranch = suggestion.branch ?? sanitizeFeatureBranchName(suggestion.subject);
     const existingBranchNames = yield* gitCore.listLocalBranchNames(cwd);
-    const resolvedBranch = resolveAutoFeatureBranchName(existingBranchNames, preferredBranch);
+    const resolvedBranch = yield* assertSafeGitRefOrRemote(
+      resolveAutoFeatureBranchName(existingBranchNames, preferredBranch),
+      "branch name",
+      "GitManager.runFeatureBranchStep",
+      cwd,
+    );
 
-    yield* gitCore.createRef({ cwd, refName: resolvedBranch });
-    yield* Effect.scoped(gitCore.switchRef({ cwd, refName: resolvedBranch }));
+    const headCheck = yield* gitCore.execute({
+      operation: "GitManager.runFeatureBranchStep.resolveHead",
+      cwd,
+      args: ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+      allowNonZeroExit: true,
+    });
+    const previousHeadSha = headCheck.exitCode === 0 ? headCheck.stdout.trim() || null : null;
+    const wasUnbornHead = previousHeadSha === null;
+
+    if (wasUnbornHead) {
+      // On an unborn HEAD (fresh repository with 0 commits), `git branch`
+      // fails because HEAD has no commit yet. Point symbolic HEAD directly to
+      // the new feature branch so the initial commit lands on it cleanly.
+      yield* gitCore.execute({
+        operation: "GitManager.runFeatureBranchStep.symbolicRef",
+        cwd,
+        args: ["symbolic-ref", "HEAD", `refs/heads/${resolvedBranch}`],
+      });
+    } else {
+      yield* gitCore.createRef({ cwd, refName: resolvedBranch });
+      yield* Effect.scoped(gitCore.switchRef({ cwd, refName: resolvedBranch })).pipe(
+        Effect.onError(() =>
+          gitCore
+            .deleteLocalBranch({ cwd, refName: resolvedBranch, force: false })
+            .pipe(Effect.ignore),
+        ),
+      );
+    }
 
     return {
       branchStep: { status: "created" as const, name: resolvedBranch },
       resolvedCommitMessage: suggestion.commitMessage,
       resolvedCommitSuggestion: suggestion,
+      rollback: {
+        createdBranch: resolvedBranch,
+        previousBranch: branch,
+        previousHeadSha,
+        wasUnbornHead,
+      },
     };
   });
 
@@ -2988,6 +3028,12 @@ export const make = Effect.gen(function* () {
         }
 
         let branchStep: { status: "created" | "skipped_not_requested"; name?: string };
+        let featureBranchRollback: {
+          readonly createdBranch: string;
+          readonly previousBranch: string | null;
+          readonly previousHeadSha: string | null;
+          readonly wasUnbornHead: boolean;
+        } | null = null;
         let commitMessageForStep = input.commitMessage;
         let preResolvedCommitSuggestion: CommitAndBranchSuggestion | undefined = undefined;
 
@@ -3037,11 +3083,64 @@ export const make = Effect.gen(function* () {
             input.filePaths,
           );
           branchStep = result.branchStep;
+          featureBranchRollback = result.rollback;
           commitMessageForStep = result.resolvedCommitMessage;
           preResolvedCommitSuggestion = result.resolvedCommitSuggestion;
         } else {
           branchStep = { status: "skipped_not_requested" as const };
         }
+
+        const rollbackCreatedFeatureBranch = (
+          rollback: NonNullable<typeof featureBranchRollback>,
+        ) =>
+          Effect.gen(function* () {
+            // For non-selective commit failures, unstage anything `runCommitStep`
+            // staged on the newly created branch without modifying working tree files.
+            if (!input.filePaths?.length) {
+              yield* gitCore
+                .execute({
+                  operation: "GitManager.runStackedAction.rollbackIndex",
+                  cwd: input.cwd,
+                  args: rollback.wasUnbornHead
+                    ? ["rm", "-r", "--cached", "--quiet", "--", "."]
+                    : ["reset", "--quiet", "HEAD", "--"],
+                  allowNonZeroExit: true,
+                })
+                .pipe(Effect.ignore);
+            }
+            if (rollback.wasUnbornHead) {
+              const targetBranch = yield* assertSafeGitRefOrRemote(
+                rollback.previousBranch ?? "main",
+                "branch name",
+                "GitManager.runStackedAction.rollbackUnbornFeatureBranch",
+                input.cwd,
+              );
+              yield* gitCore.execute({
+                operation: "GitManager.runStackedAction.rollbackUnbornFeatureBranch",
+                cwd: input.cwd,
+                args: ["symbolic-ref", "HEAD", `refs/heads/${targetBranch}`],
+              });
+              return;
+            }
+            const restoreTarget = rollback.previousBranch ?? rollback.previousHeadSha;
+            if (restoreTarget !== null) {
+              yield* Effect.scoped(gitCore.switchRef({ cwd: input.cwd, refName: restoreTarget }));
+            }
+            yield* gitCore.deleteLocalBranch({
+              cwd: input.cwd,
+              refName: rollback.createdBranch,
+              force: false,
+            });
+          }).pipe(
+            Effect.tapError((rollbackError) =>
+              Effect.logWarning("Failed to roll back newly created empty feature branch", {
+                cwd: input.cwd,
+                createdBranch: rollback.createdBranch,
+                rollbackError,
+              }),
+            ),
+            Effect.ignore,
+          );
 
         const currentBranch = branchStep.name ?? initialStatus.branch;
         const commitAction = isCommitAction(input.action) ? input.action : null;
@@ -3069,6 +3168,11 @@ export const make = Effect.gen(function* () {
                   progress.actionId,
                   input.commitAttribution,
                 ),
+              ),
+              Effect.tapError(() =>
+                featureBranchRollback !== null
+                  ? rollbackCreatedFeatureBranch(featureBranchRollback)
+                  : Effect.void,
               ),
             )
           : { status: "skipped_not_requested" as const };

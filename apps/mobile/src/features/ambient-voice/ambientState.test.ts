@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/shell";
+import type { EnvironmentId, ProjectId, ThreadId } from "@alstead/contracts";
 
 import {
   buildAmbientSyncPayload,

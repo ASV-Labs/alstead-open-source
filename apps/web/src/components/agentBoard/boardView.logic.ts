@@ -5,8 +5,8 @@ import type {
   AgentPermissionMode,
   BoardCard,
   ProjectId,
-} from "@t3tools/contracts";
-import { threadLightOf, type ThreadLight } from "@t3tools/client-runtime/state/thread-light";
+} from "@alstead/contracts";
+import { threadLightOf, type ThreadLight } from "@alstead/client-runtime/state/thread-light";
 
 export const PERMISSION_MODE_LABELS: Record<AgentPermissionMode, string> = {
   "approval-required": "Supervised",

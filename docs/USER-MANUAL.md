@@ -1,6 +1,6 @@
 # Alstead Complete End-to-End User Manual
 
-**Version:** 1.3.3 (Alstead Workshop OSS + Optional Alstead Anywhere; `main` source branch also previews `v1.4` Co-Work, `L0 Off` by default)  
+**Version:** 1.6.8 (`00bb8e596` — Alstead Workshop OSS + Optional Alstead Anywhere; Persistent Mode `ALPHA`, HALO + Kokoro-82M, Co-Work `L0–L4`, Windows 11 Native + WSL2, Foldable Mobile & Wear OS)  
 **Edition:** Beginner → Intermediate → Advanced → Power User  
 **License:** Apache-2.0 Open Source (Zero Mandatory Account · Zero Telemetry by Default)  
 **Publisher:** ASV Labs (`alstead.asv-labs.com`)
@@ -30,25 +30,28 @@
 Alstead consists of two clean halves (**Option 3 — "The Obsidian Playbook"**):
 
 1. **Alstead Workshop (100% Free, Apache-2.0 Open Source, Local-First):**
-   - Runs directly on your Mac (Apple Silicon Metal — Apple-notarized `.dmg` desktop release), Intel Mac, or Linux/Windows host (built from source today, with `nvidia-smi` CUDA VRAM telemetry support on CUDA-capable hosts).
-   - Orchestrates **local models** (Ollama, llama.cpp, MLX, LM Studio, vLLM) AND **9 Bring-Your-Own-Subscription (BYOS) frontier CLIs** (**Claude Code, Codex, Gemini, Grok, Cursor, OpenCode, Pi, Muse**, plus **Hermes** via Local ACP `hermes-acp`) side by side in one workspace.
-   - Features **JEV Task-Aware Local Model Auto-Switching** (`Quick` / `Code` / `Deep` / `Vision`), the **6-domain Stakes Guard**, a **1-click `$0` Local Model Benchmark & JEV Lane Auto-Tuner**, **live Unified RAM / VRAM telemetry with 1-click `Unload`**, **`$0` Local Nightly Dreaming & Morning Desk Brief**, **Ghostty WASM terminal**, **6 Git hosts**, **isolated worktrees**, **per-turn hidden-ref checkpoints**, and **self-hostable Cloudflare Relay (`infra/relay`)**.
+   - Live-verified on **macOS Apple Silicon (`arm64`)**, **Windows 11 (`X64`) Native + WSL2 (`Ubuntu-24.04`)**, **iOS Foldables (`iPhone Duo`, `iOS 27.3` 5-posture)**, **Android Foldables (`Pixel 9 Pro Fold`, `Galaxy Z Fold 7.6`, `Pixel 10 Pro`)**, and **Wear OS** (with Apple Developer ID signed & notarized macOS `v1.6.7` `.dmg` release feed and `v1.6.8` source builds across macOS, Linux, and Windows).
+   - Orchestrates **local models** (Ollama, llama.cpp, MLX, LM Studio, vLLM) AND **9 Bring-Your-Own-Subscription (BYOS) frontier CLIs** — 7 built-in drivers (**Claude Code, Codex, Grok, Cursor, OpenCode, Pi, Muse**), **Gemini CLI** via ACP Registry, and **Hermes** via Local ACP (`hermes-acp`) — side by side in one workspace.
+   - Features **Persistent Mode (`ALPHA`)** durable SQLite multi-iteration execution with `SIGKILL` crash recovery, **HALO Hands-Free Desktop Control & Kokoro-82M Neural Voice** on macOS (`alstead-halo-hands` + `qwen2.5vl:7b` Grounder + 8 Kokoro studio voices + Whisper/Silero VAD + Slop-to-Prompt), **Co-Work & Team Agents (`L0–L4`)** with isolated guest worktrees and unconditional outbound secret scrubbing, **JEV Task-Aware Local Model Auto-Switching** (`Quick` / `Code` / `Deep` / `Vision`), the **6-domain Stakes Guard** (heuristic high-stakes tripwire), a **1-click `$0` Local Model Benchmark & JEV Lane Auto-Tuner**, **live Unified RAM / VRAM telemetry with 1-click `Unload`**, **`$0` Local Nightly Dreaming & Morning Desk Brief**, **Ghostty WASM terminal**, **6 Git hosts**, **isolated worktrees**, **per-turn hidden-ref checkpoints**, and **self-hostable Apache-2.0 Cloudflare Relay (`infra/relay`)**.
    - **Zero mandatory account. Zero analytics or telemetry enabled by default.**
-2. **Alstead Anywhere (Strictly Optional Managed Companion):**
-   - For engineers and teams who do not want to run their own relay infrastructure: 1-click managed cellular Phone/Foldable & Galaxy Watch relay (`alstead-connect.com`), push notifications & Live Activities when agents need approval, cross-machine `pgvector` hybrid memory sync, an append-only Team Audit Ledger, and planned encrypted off-device `statev2.sqlite` backup.
+2. **Alstead Online (`https://alstead.asv-labs.com` / Alstead Anywhere — Strictly Optional Managed Companion):**
+   - For engineers and teams who want a browser-accessible hosted operating environment and capability plane beside their local machine: unified multi-computer desk, scoped `alst_` agent governance and `Needs you` human-in-the-loop approvals, durable shared Memory over Streamable HTTP MCP (`/api/plane/mcp` with 5-client selector), append-only **Ledger** (hiding idle ticks by default with raw audit toggleable), **Team Agents** (`RFC-001` `L0–L4` Cloud Shadow directory up to 16 KB, deterministic keyword lookup with no cloud AI inference), operator-lab **Board** sync (`board__sync` MCP tool on `/api/plane/mcp`) and bounded read-only **Work** lab, plus optional 1-click managed remote access (`alstead connect`), push notifications & Live Activities (standalone cellular watch push planned), and planned encrypted off-device `statev2.sqlite` backup.
+   - **Hard security boundary:** Alstead Online **never** runs local Workshop agents, **never** sees local files, repositories, threads, or provider sign-ins, and **cannot** stop a local Workshop process; for direct Workshop computers it stores only the computer's name and origin address while `#token=...` stays in your browser URL fragment. Invite-gated and **free while in alpha** (nothing on sale yet). See the [Alstead Online guide](./user/alstead-online.md).
 
 ---
 
 ## 2. Quickstart: Zero to First Agent Run in 5 Minutes
 
-### Option A — macOS Apple Silicon Desktop App (`.dmg`)
+### Option A — macOS Desktop App (Signed & Notarized `.dmg`)
 
-1. Download the Apple-notarized `Alstead-Workshop-1.3.3-arm64.dmg` from GitHub Releases (once published at the v1.3.3 public release).
+1. Download the signed & notarized macOS `.dmg` from GitHub Releases (`ASV-Labs/alstead-open-source`; current signed macOS release feed is `v1.6.7`, Apple Developer ID signed & notarized with stapled ticket `Team 6KZQK3A2B3` and live `latest-mac.yml` self-update feed, while `v1.6.8` is verified from source on Apple Silicon `arm64`, Windows 11 Native + WSL2, iOS, Android, and Wear OS; physical Intel Mac `x64` runtime QA remains queued).
 2. Double-click the `.dmg` and drag **Alstead Workshop** into **Applications**.
 3. Launch **Alstead Workshop** from Applications or Spotlight (`⌘ + Space` → `Alstead Workshop`).
-4. When the welcome screen appears, click **Start Locally** — no account, login, or API key is required to enter your workspace.
+4. When the welcome screen appears, click **Start Locally (No Account Required)** — or step through the Welcome Wizard to connect **Codex (ChatGPT)**, **Claude Code**, **Grok**, and **Gemini (Antigravity)** right away.
 
-### Option B — Build & Run from Source (macOS, Linux, Windows, NVIDIA CUDA)
+### Option B — Build & Run from Source (macOS, Linux, Windows)
+
+> **Platform Verification Status (`v1.6.8` / `00bb8e596`):** Verified live on macOS Apple Silicon (`arm64`), Windows 11 Native + WSL2 (`Ubuntu-24.04`), `iPhone Duo` (`iOS 27.3` 5-posture, carried forward from `a062a3a06`), Android Foldables (`Pixel 9 Pro Fold` & `Galaxy Z Fold 7.6`, carried forward from `a062a3a06`), and Wear OS (`a062a3a06`). Linux desktop installers, physical Intel Mac (`x64`) runtime, and physical NVIDIA `RTX 3080 Ti` CUDA hardware telemetry remain queued for physical hardware verification.
 
 **Prerequisites:** Node.js `24.13.1` (via `mise`, `nvm`, or official installer) and `pnpm 11.x`.
 
@@ -85,7 +88,7 @@ When you open the Workshop web URL (`http://127.0.0.1:3773` by default) from a n
 
 Once paired, you land directly in your **Alstead Workshop** workspace:
 
-![Alstead Workshop frosted-glass appearance studio](./images/18-settings-appearance-scenes.png)
+![Alstead Workshop main workspace](./images/18-settings-appearance-scenes.png)
 
 Every control on this screen is organized into **4 clear zones**:
 
@@ -94,7 +97,7 @@ Every control on this screen is organized into **4 clear zones**:
 | **1. Project & Thread Sidebar** | Left rail      | Switch between projects, create threads (`+`), search conversations (`/`), jump to **Settings** (gear icon bottom-left), **Git**, **Activity**, **Board**, and **Usage**.                                                                                                                                                  |
 | **2. Live Local Compute Bar**   | Top right pill | Always-visible hardware & model ownership bar: shows engine (`Apple Silicon` / `NVIDIA CUDA` / `Intel Mac`), active model, JEV routing mode (`Auto (JEV)` / `Auto · Quick` / `Auto · Deep`), live **Unified RAM or GPU VRAM bar**, live `tok/s`, and a **1-click `Unload` button** whenever a model is resident in memory. |
 | **3. Composer & Safety Bar**    | Bottom center  | Pick your active provider/model, set reasoning depth with **`QUICK \| THINK \| DEEP`** pills, check safety mode (**`Supervised`** / `approval-required` by default!), dictate with voice, attach screenshots/files, and send.                                                                                              |
-| **4. Host, IDE & Git Drawer**   | Top right card | Shows which computer owns this thread (e.g., `Your MacBook Pro`), **Open in Cursor / IDE**, **Actions**, current Git branch, **Push & create PR**, and live `+insertions / -deletions` diff badge.                                                                                                                         |
+| **4. Host, IDE & Git Drawer**   | Top right card | Shows which computer owns this thread (e.g., `MacBook Pro`), **Open in Cursor / IDE**, **Actions**, current Git branch, **Push & create PR**, and live `+insertions / -deletions` diff badge.                                                                                                                              |
 
 ---
 
@@ -120,7 +123,7 @@ Scroll down to the **Background** section on **Settings → Appearance**:
 
 ![Settings — Appearance Background gallery showing 13 bundled scenic photographs plus Midnight, custom Upload a photo, and Contrast / Glass opacity sliders](./images/18-settings-appearance-scenes.png)
 
-1. **13 Bundled Offline Photographs + Midnight:** Choose from _Lake & clouds_, _Forest mist_, _Quiet boardwalk_, _Moss garden_, _Forest path_, _Autumn reflections_, _Open sky_, _Golden evening_, _Above the clouds_, _Coastal blue_, _Quiet shore_, _Winter waterfront_, _Alpine_, _Midnight_, or _None_. The sidebar and main workspace panels automatically switch to translucent frosted glass over your chosen photograph.
+1. **13 Bundled Offline Photographs + Midnight:** Choose from _Lake & clouds_, _Forest mist_, _Quiet boardwalk_, _Moss garden_, _Forest path_, _Autumn reflections_, _Open sky_, _Golden evening_, _Above the clouds_, _Coastal blue_, _Quiet shore_, _Winter waterfront_, and _Alpine_, plus _Midnight_ or _None_. The sidebar and main workspace panels automatically switch to translucent frosted glass over your chosen photograph.
 2. **Upload Your Own Photo:** Click **`Upload a photo`** to use any local `.jpg`, `.png`, or `.webp` image (kept strictly inside your local browser storage — never uploaded or synced off-device).
 3. **Fine-Tune Readability:** Adjust **Contrast** and **Glass opacity** sliders in real time so text and buttons stay crisp at any translucency level.
 
@@ -149,13 +152,13 @@ Instead of guessing which local model is fastest or which model should handle qu
 **Click-by-Click:**
 
 1. On **Settings → Local models**, locate the **Local Model Benchmark & JEV Lane Auto-Tuner** card.
-2. Confirm the safety badge: **`$0 Local · Sequential 1-at-a-time · Auto-Unloads RAM`** (Workshop strictly blocks non-loopback endpoints, tests only one model at a time so models never collide in RAM, and unloads each model immediately via `keep_alive: 0` when its run finishes).
+2. Confirm the safety badge: **`$0 Local · Sequential 1-at-a-time · Auto-Unloads RAM`** (Workshop strictly blocks non-loopback endpoints with `redirect: "error"`, tests only one model at a time so models never collide in RAM, and unloads each model immediately via `keep_alive: 0` when its run finishes).
 3. Click **`Run $0 Local Benchmark`**.
 4. Wait ~15–25 seconds while Workshop measures real streaming **Time-To-First-Token (TTFT)** and **decode speed (`tok/s`)** across your installed loopback models.
 5. Inspect the results table and recommended `Quick`, `Code`, `Deep`, and `Vision` badges.
 6. Click **`Apply Optimal JEV Lanes`**.
 
-![Local models hardware detection and $0 local benchmark launcher](./images/08-settings-local-models-tuner.png)
+![Benchmarked local models and local inference readiness](./images/v1.6.8/v1.6.8-a062a3a06-macos-local-models-benchmark.png)
 
 7. Confirm the green banner: **`Optimal JEV lanes applied (Auto-JEV routing active).`**
    - Your lane assignments are atomically persisted to `~/.alstead/workshop/userdata/task-routing-policy.json` (`0600` permissions) so they survive restarts.
@@ -177,6 +180,25 @@ Return to the main workspace (click **`← Back`** in the bottom-left sidebar).
 3. Verify the lock icon shows **`Supervised`** (`approval-required`). In Supervised mode, **no agent can execute a shell command or mutate files outside your approval**. You will receive an inline approval card before any risky action runs.
 4. Press **Enter** (or click the **↑** Send button) to run your first task!
 
+### `v1.6.8` Highlights: Persistent Mode (`ALPHA`), HALO & Kokoro-82M, Co-Work (`L0–L4`)
+
+![v1.6.8 Streamlined Composer with Persistent ALPHA toggle, Morning Desk Brief, and Quick Runs](./images/v1.6.8/v1.6.8-a062a3a06-macos-welcome-composer-persistent.png)
+
+- **Persistent Mode (`ALPHA`):** Toggle **`Persistent ALPHA`** directly in the composer to launch durable, SQLite-backed multi-iteration runs with atomic worker leases, `SIGKILL` crash/restart recovery, `.revisions/` artifact backups, and isolated Git worktree verification.
+- **HALO Hands-Free Desktop Control & Kokoro-82M (macOS):** Open **HALO** (`Cmd+Shift+Esc` emergency stop) to check macOS Accessibility/Screen Recording/Input Monitoring permissions (`alstead-halo-hands`), inspect the local **`qwen2.5vl:7b`** Visual Grounder, or pick from **8 bundled offline Kokoro-82M studio voices** (`Heart`, `Bella`, `Nova`, `Sky`, `Michael`, `Fenrir`, `Emma`, `George`). On Windows 11 and Linux, HALO and Kokoro-82M stay explicitly disabled with platform-honest notices.
+
+![HALO Permissions, alstead-halo-hands Native Helper, and qwen2.5vl:7b Visual Grounder](./images/v1.6.8/v1.6.8-a062a3a06-macos-halo-control.png)
+
+![HALO Voice Output with 8 Bundled Kokoro-82M Neural Voices](./images/v1.6.8/v1.6.8-a062a3a06-macos-kokoro-voice.png)
+
+- **Local Whisper + Silero VAD & Slop-to-Prompt (`Settings → Voice`):** Configure local speech transcription, silence filtering, filler-word removal, and the **Slop-to-Prompt** post-processing model with sanitized XML boundaries.
+
+![Settings — Voice with Silence Filtering, Filler Removal, and Slop-to-Prompt Post-Processing](./images/v1.6.8/v1.6.8-a062a3a06-macos-voice-slop-to-prompt.png)
+
+- **Co-Work & Team Agents (`L0–L4` Opt-In in `Settings → Connections`):** Every project defaults to **`L0 Off`** (zero egress). Opt in per project to **`L1 Concierge`**, **`L2 Read-Only Repo`**, **`L3 Guest Worktree`** (with `Alstead-Agent:` Git trailers, Freeze & Revoke lockout), or **`L4 Trusted Co-Operator`** (`"NO RULES"` typed confirmation), all protected by the always-on **Outbound Secret Scrubber**.
+
+![Settings — Connections showing Co-Work L0-L4 Trust Ladder and Outbound Secret Scrubber](./images/v1.6.8/v1.6.8-a062a3a06-macos-cowork-settings.png)
+
 ---
 
 ## 6. Intermediate Track: JEV Auto-Switching, Stakes Guard & Hybrid BYOS CLIs
@@ -192,7 +214,7 @@ Click the **Local Compute Bar** pill in the top-right header (`Apple Silicon · 
 - **Live Memory Gauge:** Shows `UNIFIED RAM` on Apple Silicon (e.g., `39.2 / 128 GB (31%)`) or `VRAM` + GPU utilization on NVIDIA CUDA.
 - **Installed Local Models List:** Click any installed model to switch immediately; click **`Unload`** on any resident model (or the **`Unload`** button right on the top header pill) to immediately free memory (`keep_alive=0`).
 - **Auto-Switch by Task (JEV) Toggle:** Automatically selects the fastest sufficient local model for every prompt (`Quick`, `Code`, `Deep`, or `Vision` when images are attached).
-- **Stakes Guard (High-Stakes Escalation) Toggle:** Evaluates every turn (and recent user turns) across **6 high-stakes domains** (`medical`, `safety`, `legal`, `financial`, `security`, `irreversible`) — including destructive table/backup/production ops, secret/key rotation, auth/RBAC/SQL injection, and billing/refund webhooks — and escalates matching operations to your strongest `Deep` model as a defense-in-depth safeguard before quick-lane heuristics run.
+- **Stakes Guard (High-Stakes Tripwire) Toggle:** Evaluates every turn (and recent user turns) across **6 high-stakes domains** (`medical`, `safety`, `legal`, `financial`, `security`, `irreversible`) — including destructive table/backup/production ops, secret/key rotation, auth/RBAC/SQL injection, and billing/refund webhooks — and escalates matching operations to your strongest `Deep` model as a heuristic defense-in-depth tripwire before quick-lane heuristics run (note: it is a fast pattern/heuristic safeguard, not a formal guarantee against every phrasing).
 - **Local Logprob Scorer Toggle (Advanced):** Enables Stage-2 loopback-only 1-token JEV logprob classification (`max_tokens: 1`, mirrored prompt orders, `4000ms` timeout) when your local server supports `top_logprobs`, gracefully falling back to Stage-1 (`<1ms` heuristic) when unsupported.
 - **Task Lane Models + `Auto-Tune ($0)` Shortcut:** Manually pin any installed model to `Quick`, `Code`, `Deep`, or `Vision` — or click **`Auto-Tune ($0)`** to jump directly to the `$0` Benchmark panel.
 
@@ -208,7 +230,7 @@ You should **never** have to guess which model answered a turn or why. Test any 
 **Example 2 — High-Stakes Security/Database Prompt (`Stakes Guard` → `Deep` Lane):**
 
 1. Type `we leaked a production private key, verify DROP TABLE rollback` and click **Route**.
-2. Observe the amber **`Stakes Guard Active (High-Stakes Tripwire) [security, irreversible]`** banner: confidence escalates to **`96%`**, the top header pill flips to amber **`Auto · Deep`**, and Workshop automatically selects your configured `Deep` local model (for example, `qwen3-coder:30b` or `qwen4-35b-a3b`).
+2. Observe the amber **`Stakes Guard Active (High-Stakes Tripwire) [security, irreversible]`** banner: confidence escalates to **`96%`**, the top header pill flips to amber **`Auto · Deep`**, and Workshop automatically selects your flagship `Deep` model (`orcarouter/Qwen4-35B-A3B-abliterated:latest`).
 
 ### Connecting Your 9 BYOS Frontier Coding CLIs
 
@@ -216,10 +238,10 @@ Alstead never charges a token markup. Bring the subscriptions you already pay fo
 
 1. Open **Settings → Providers**.
 
-![Settings — Providers showing Codex and Claude Code BYOS integrations](./images/10-settings-providers.png)
+![Settings — Providers showing Hermes ACP (hermes-acp) alongside Codex and Claude Code](./images/v1.6.8/v1.6.8-a062a3a06-macos-local-models-providers.png)
 
-2. Toggle on any detected CLI (**Claude Code, Codex, Gemini, Grok, Cursor, OpenCode, Pi, Muse**) or click **`+ Add provider`** to configure another driver. For **Hermes**, use Local ACP: **Settings → Providers → Add provider → ACP Registry → Local command → `hermes-acp`**.
-3. **Link Local Models to a Coding CLI (Optional):** On any Pi, OpenCode, or Codex provider card, select your registered Ollama/LM Studio server under **Model server** to route that agent harness directly through Workshop's local inference gateway (with live `Auto-JEV` per-turn switching, request logging, and the 2-hour runaway-run watchdog!).
+2. Toggle on any detected built-in CLI (**Claude Code, Codex, Grok, Cursor, OpenCode, Pi, Muse**), connect **Gemini CLI** via the **ACP Registry**, or configure **Hermes** via **Local ACP (`hermes-acp`)** using **`+ Add provider → Local ACP`** (Hermes runs via Local ACP rather than a separate built-in settings preset).
+3. **Link Local Models to a Coding CLI (Optional):** On any Pi, OpenCode, or Codex provider card, select your registered Ollama/LM Studio server under **Model server** to route that agent harness directly through Workshop's local inference gateway (with live `Auto-JEV` per-turn switching, request logging, 32K context compaction, dead-local fail-closed behavior, and the 2-hour runaway-run watchdog!).
 
 ---
 
@@ -294,13 +316,27 @@ Open **Settings → Scheduled Tasks** to automate recurring engineering workflow
 
 ## 10. Power-User Track: Multi-Device, Foldables, Galaxy Watch & Alstead Anywhere
 
-Control your home MacBook Pro or Linux/Windows workstation from your phone, foldable tablet (`Z Fold` / `iPhone Duo`), or **Galaxy Watch (Wear OS Jetpack Compose 2D sprite stage + Bluetooth Data Layer quick-reply approvals)** — using **whichever connectivity mode you prefer, with zero vendor lock-in**:
+Control your home MacBook Pro or workstation from your phone, foldable tablet (`Z Fold` / `iPhone Duo`), or **Galaxy Watch** (preview-tested native Jetpack Compose Wear OS mascot stage — animated 2D sprite stage with tilt/Canvas effects, Bluetooth phone-paired Data Layer status & quick-reply approvals; standalone cellular watch push planned; physical mobile/watch device & Play/App Store release hardening in progress) — using **whichever connectivity mode you prefer, with zero vendor lock-in**:
 
 Open **Settings → Connections** to inspect your host address, permissions, paired remote computers, and Board sync:
 
 ![Settings — Connections showing local server, remote computers, and Board sync](./images/13-settings-connections.png)
 
-### Three Ways to Connect Remotely
+### Windows 11 Native & WSL2 Dual-Mode + Verified Foldable Postures (`v1.6.8`)
+
+- **Windows 11 Native & WSL2 (`Ubuntu-24.04`):** Workshop runs natively on Windows 11 (native top-right minimize/maximize/close controls matched to your theme chrome, 4-provider Welcome Wizard with **Codex**, **Claude**, **Grok**, and **Gemini (Antigravity)**, NTFS Git worktrees with Developer Mode OFF, ConPTY terminals, `@napi-rs/keyring` DPAPI) and switches or pairs seamlessly with **WSL2 (`Ubuntu-24.04`) Dual-Mode** in **Settings → Connections**.
+
+![Windows 11 Initial Setup Step 2 showing Codex, Claude, Grok, and Gemini Antigravity](./images/v1.6.8/v1.6.8-00bb8e596-win11-onboarding-providers.png)
+
+![Windows 11 WSL2 Dual-Mode Settings showing Ubuntu-24.04 backend](./images/v1.6.8/v1.6.8-a062a3a06-win11-wsl-dual-mode-connections.png)
+
+- **Foldable Mobile (`iPhone Duo`, `Pixel 9 Pro Fold`, `Galaxy Z Fold`):** Adaptive two-pane layouts verified across Cover, Flat, Book, and Tabletop flex-split postures.
+
+![iPhone Duo Half-Open Tabletop Flex Split Posture (Local Compute)](./images/v1.6.8/v1.6.8-a062a3a06-iphone-duo-5-half-open-tabletop-local-compute.png)
+
+![Android Pixel 9 Pro Fold Half-Open Book Posture (Agent Board)](./images/v1.6.8/v1.6.8-a062a3a06-android-pixel9fold-3-book-board.png)
+
+### Three Ways to Connect Remotely & Alstead Online's 6 Integration Bridges
 
 1. **Direct (LAN, SSH Tunnel, or Tailscale — Free Forever):**
    ```bash
@@ -308,9 +344,18 @@ Open **Settings → Connections** to inspect your host address, permissions, pai
    alstead pair --tailscale          # Generate a QR/pairing link for phone or foldable
    ```
 2. **Self-Hosted Cloudflare Relay (`infra/relay` — 100% Open Source, Free Forever):**
-   - Deploy the included Apache-2.0 open-source Cloudflare Worker under `infra/relay` on your own Cloudflare account for encrypted phone/watch relay and push alerts without opening router ports.
-3. **Alstead Anywhere (`alstead.asv-labs.com` — Strictly Optional Managed Companion):**
-   - Zero-config managed cellular relay (`alstead-connect.com`), native push notifications & Live Activities when an agent hits an approval gate, cross-machine `pgvector` memory sync, Team Audit Ledger, and planned encrypted off-device `statev2.sqlite` backups.
+   - Deploy the included Apache-2.0 Cloudflare Worker under `infra/relay` on your own Cloudflare account for encrypted phone relay and push alerts without opening router ports.
+3. **Alstead Online (`https://alstead.asv-labs.com` / Alstead Anywhere — Strictly Optional Managed Companion):**
+   - Invite-gated and **free while in alpha** (`Free ($0)` vs planned `Personal $25/mo`; nothing on sale yet).
+   - **Hard security boundary:** Alstead Online **never** runs local Workshop agents, **never** sees your local files, repositories, Workshop threads, or provider sign-ins, and **cannot** stop a local Workshop process. Direct computers store only computer name and origin address while `#token=...` stays in your browser URL fragment.
+   - **All 6 Integration Bridges:**
+     1. **Direct pairing & embed (`@alstead/workshop-contract` v1):** `/.well-known/alstead-workshop/environment`, `?embed=alstead`, and `alstead:appearance` `postMessage`.
+     2. **Optional managed remote access (`alstead connect`):** Short-lived `EdDSA` JWT (`connect:manage` / `connect:frame`), signed `POST /api/connect/allowance`, and `MessagePort` token transfer (relay never reads Online's Postgres DB; `infra/relay` stays self-hostable).
+     3. **Shared Memory via inbound Streamable HTTP MCP (`/api/plane/mcp`):** Scoped `Bearer alst_...` keys (`health` + `memory`) with the 5-client selector (`Any MCP client`, `Claude Code`, `Codex`, `Cursor`, `Gemini CLI`, `OpenCode`) on `/workshop` Step 3 and `/agents`.
+     4. **Operator-lab bi-directional Board sync (`board__sync` on `/api/plane/mcp`):** Scoped `board_sync` key connected via **Settings → Connections → Alstead Board sync** (calling JSON-RPC `tools/call` `board__sync` on `/api/plane/mcp`, while `/board` UI uses `/api/plane/board` and `/api/plane/board/workshop/[id]/decide`; local execution stays in Workshop).
+     5. **Team Agents / Co-Work Directory (`RFC-001`, `/team/agents`):** `L0–L4` Cloud Shadow directory (up to 16 KB), deterministic keyword lookup with no cloud AI inference, auto-secret scrubber, and escalation inbox (`L3`/`L4` live remote execution not active yet in alpha).
+     6. **Signed release update feed & public routes:** `/workshop-updates/latest-mac.yml` (`v1.6.7` signed `.dmg` feed) plus `/download` and `/sponsors` — build artifacts only, zero telemetry.
+   - **Honest alpha limits:** **Work** (`/work`) and **Board** (`/board`) are operator-lab gated; **Ledger** (`/ledger`) hides idle `schedule.tick` (`count=0 code=ok`) ticks by default with raw audit toggleable. Read the full [Alstead Online guide](./user/alstead-online.md).
 
 ![Alstead Workshop public /download page in Alstead Slate Night theme](./images/14-cloud-download-night.png)
 
@@ -349,5 +394,5 @@ Open **Settings → Connections** to inspect your host address, permissions, pai
 | **Local models not appearing in top bar**                   | Open **Settings → Local models**, confirm Ollama (`127.0.0.1:11434/v1`) or LM Studio is running, and click **Scan again**.                                                                                                      |
 | **MacBook RAM feels tight after a big local run**           | Click the **`Unload`** button directly on the top-right **Local Compute Bar** (sends `keep_alive=0` immediately and reclaims unified memory).                                                                                   |
 | **Slow local responses on thinking models (Qwen3.5/Qwen4)** | Workshop automatically sends `reasoning_effort: "none"` for fast JSON/benchmark calls. For interactive quick chats, switch to the **`QUICK`** effort pill or let **Auto (JEV)** route trivial turns to your `Quick` lane model. |
-| **Benchmark skipped a server**                              | By design, `Run $0 Local Benchmark` strictly requires loopback URLs (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials and `redirect: "error"` so it can never incur cloud spend.                                 |
+| **Benchmark skipped a server**                              | By design, `Run $0 Local Benchmark` strictly requires loopback URLs (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials or redirects so it can never incur cloud spend.                                            |
 | **Want to reset a bad agent edit**                          | Open the right-hand **Changes** drawer and restore the previous hidden-ref turn checkpoint in one click.                                                                                                                        |

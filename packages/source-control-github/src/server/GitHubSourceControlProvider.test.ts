@@ -1,5 +1,5 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import { SourceControlProviderKind } from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -11,8 +11,8 @@ import * as Schema from "effect/Schema";
 import { ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 
-import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
-import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import type * as SourceControlHost from "@alstead/source-control-core/server/SourceControlHost";
+import * as TestSourceControlHost from "@alstead/source-control-testing/TestSourceControlHost";
 import * as GitHubApi from "./GitHubApi.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import { parseGitHubAuthStatus } from "./gitHubAuthStatus.ts";
@@ -588,7 +588,7 @@ describe("GitHubSourceControlProvider.checkoutChangeRequest", () => {
           "fetchRemoteTrackingBranch",
           { cwd: "/repo", remoteName: "origin", remoteBranch: "feature/x" },
         ],
-        ["execute", ["branch", "feature/x", "refs/remotes/origin/feature/x"]],
+        ["execute", ["branch", "--", "feature/x", "refs/remotes/origin/feature/x"]],
         ["switchRef", { cwd: "/repo", refName: "feature/x" }],
         [
           "setBranchUpstream",
@@ -1217,3 +1217,55 @@ it.effect.each([
     );
   },
 );
+
+describe("GitHubSourceControlProvider checkoutPullRequest safety", () => {
+  it.effect(
+    "rejects a leading-dash headRefName without falling back to fetchPullRef or branch",
+    () => {
+      const { layer, git } = harness({
+        remotes: remotesOutput(["origin", "https://github.com/acme/web.git"]),
+        api: {
+          graphql: () =>
+            Effect.succeed(
+              encodeJson({ data: { repository: { pullRequest: node(7, "--delete") } } }),
+            ),
+        },
+      });
+      return Effect.gen(function* () {
+        const provider = yield* GitHubSourceControlProvider.make;
+        const error = yield* Effect.flip(
+          provider.checkoutChangeRequest({ cwd: "/repo", reference: "7" }),
+        );
+        assert.include(error.detail, "not safe for git checkout");
+        assert.deepStrictEqual(git, []);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect("separates options with -- in branch and merge calls during checkout", () => {
+    const { layer, git } = harness({
+      remotes: remotesOutput(["origin", "https://github.com/acme/web.git"]),
+      localBranches: ["feature"],
+      api: {
+        graphql: () =>
+          Effect.succeed(encodeJson({ data: { repository: { pullRequest: node(8, "feature") } } })),
+      },
+    });
+    return Effect.gen(function* () {
+      const provider = yield* GitHubSourceControlProvider.make;
+      yield* provider.checkoutChangeRequest({ cwd: "/repo", reference: "8" });
+      assert.deepStrictEqual(git, [
+        [
+          "fetchRemoteTrackingBranch",
+          { cwd: "/repo", remoteName: "origin", remoteBranch: "feature" },
+        ],
+        ["switchRef", { cwd: "/repo", refName: "feature" }],
+        ["execute", ["merge", "--ff-only", "--quiet", "--", "refs/remotes/origin/feature"]],
+        [
+          "setBranchUpstream",
+          { cwd: "/repo", branch: "feature", remoteName: "origin", remoteBranch: "feature" },
+        ],
+      ]);
+    }).pipe(Effect.provide(layer));
+  });
+});

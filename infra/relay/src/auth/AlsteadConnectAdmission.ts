@@ -117,6 +117,10 @@ export function sweepBreakerTripped(
 export class AlsteadConnectAdmission extends Context.Service<
   AlsteadConnectAdmission,
   {
+    readonly checkLinkAdmission?: (
+      ownerId: string,
+      environmentId: string,
+    ) => Effect.Effect<void, AlsteadConnectDenied>;
     readonly withLinkAdmission: <A, E, R>(
       ownerId: string,
       environmentId: string,
@@ -430,6 +434,30 @@ export const layer = Layer.effect(
     const db = yield* RelayDb.RelayDb;
     const allowances = yield* AlsteadConnectAllowance.AlsteadConnectAllowance;
     return AlsteadConnectAdmission.of({
+      checkLinkAdmission: (ownerId, environmentId) => {
+        if (!config.alstead) return Effect.void;
+        return Effect.gen(function* () {
+          const allowance = yield* authoritativeAllowance(allowances, ownerId);
+          if (allowance === null) {
+            return yield* new AlsteadConnectDenied({ ownerId, reason: "allowance_unavailable" });
+          }
+          if (allowance === 0) {
+            return yield* new AlsteadConnectDenied({ ownerId, reason: "allowance" });
+          }
+          const rows = yield* db.$client
+            .unsafe<LinkRow>(
+              "SELECT environment_id, created_at FROM public.relay_environment_links WHERE user_id = $1 AND revoked_at IS NULL",
+              [ownerId],
+            )
+            .pipe(
+              Effect.mapError(() => new AlsteadConnectDenied({ ownerId, reason: "query_failed" })),
+            );
+          const others = rows.filter((row) => row.environment_id !== environmentId);
+          if (others.length >= allowance) {
+            return yield* new AlsteadConnectDenied({ ownerId, reason: "allowance" });
+          }
+        });
+      },
       withLinkAdmission: <A, E, R>(
         ownerId: string,
         environmentId: string,

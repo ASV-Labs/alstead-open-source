@@ -16,6 +16,7 @@ import {
   type OrchestrationV2RunAttempt,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -23,10 +24,11 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  RuntimeRequestId,
   ServerSettingsError,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as DateTime from "effect/DateTime";
@@ -34,16 +36,18 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
@@ -1184,6 +1188,13 @@ it.effect.each(["failure", "interruption", "stale-attempt", "start-guard"] as co
                   assert.equal(input.runId, runId);
                   assert.equal(input.activeAttemptId, attemptId);
                   assert.equal(input.expectedStatus, "running");
+                  if (scenario === "failure" || scenario === "stale-attempt") {
+                    assert.deepEqual(input.cancelUnsettledEffects?.effectTypes, [
+                      "provider-turn.steer",
+                    ]);
+                  } else {
+                    assert.isUndefined(input.cancelUnsettledEffects);
+                  }
                   yield* Ref.update(guardedWrites, (count) => count + 1);
                   if (scenario === "stale-attempt") {
                     return { committed: false, storedEvents: [] };
@@ -4478,4 +4489,332 @@ it.effect("releases ingestion after idle subagent rows and items settle", () =>
       "root-finalized",
     ]);
   }),
+);
+
+it.effect(
+  "stream inactivity watchdog settles a permanently silent run and resets on activity or pending user approval",
+  () =>
+    Effect.gen(function* () {
+      const runStallScenario = (
+        key: string,
+        drive: (input: {
+          readonly events: Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>;
+          readonly ids: BackgroundScenarioIds;
+          readonly finalized: Deferred.Deferred<ReadonlyArray<OrchestrationV2DomainEvent>>;
+          readonly closed: Ref.Ref<boolean>;
+          readonly interruptCalls: Ref.Ref<
+            ReadonlyArray<{
+              readonly providerTurnId: string;
+              readonly requestRuntimeRestart?: boolean;
+            }>
+          >;
+          readonly ownerWrites: Ref.Ref<ReadonlyArray<ReadonlyArray<OrchestrationV2DomainEvent>>>;
+        }) => Effect.Effect<void>,
+        scenarioOptions?: {
+          readonly shouldFinalizeRun?: () => Effect.Effect<boolean>;
+          readonly ownerWriteCommitted?: boolean;
+        },
+      ) =>
+        Effect.gen(function* () {
+          const ids = backgroundScenarioIds(key);
+          const providerInstanceId = ProviderInstanceId.make("codex");
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          const finalized = yield* Deferred.make<ReadonlyArray<OrchestrationV2DomainEvent>>();
+          const closed = yield* Ref.make(false);
+          const interruptCalls = yield* Ref.make<
+            ReadonlyArray<{
+              readonly providerTurnId: string;
+              readonly requestRuntimeRestart?: boolean;
+            }>
+          >([]);
+          const ownerWrites = yield* Ref.make<
+            ReadonlyArray<ReadonlyArray<OrchestrationV2DomainEvent>>
+          >([]);
+          const layerTest = RunExecutionService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.mock(CheckpointService.CheckpointServiceV2)({
+                  captureBaseline: () => Effect.void,
+                }),
+                Layer.mock(EventSink.EventSinkV2)({
+                  writeIfRunCurrent: (input) =>
+                    Deferred.succeed(finalized, input.events).pipe(
+                      Effect.as({ committed: true, storedEvents: [] } as never),
+                    ),
+                  writeWithEffects: (input) =>
+                    Deferred.succeed(finalized, input.events).pipe(
+                      Effect.as({ storedEvents: [] } as never),
+                    ),
+                  writeIfProviderThreadOwner: (input) =>
+                    Ref.update(ownerWrites, (all) => [...all, input.events]).pipe(
+                      Effect.as({
+                        committed: scenarioOptions?.ownerWriteCommitted ?? true,
+                        storedEvents: [],
+                      } as never),
+                    ),
+                }),
+                IdAllocator.layer,
+                Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
+                  ingestNormalized: () => Effect.succeed([]),
+                }),
+                ServerSettings.layerTest(),
+                McpAppModelContext.layerEmpty,
+              ),
+            ),
+          );
+
+          yield* Effect.gen(function* () {
+            const service = yield* RunExecutionService.RunExecutionServiceV2;
+            yield* service.startRootRun({
+              commandId: CommandId.make(`command:${key}`),
+              appThread: {
+                id: ids.threadId,
+                projectId: ProjectId.make("project:stall-watchdog"),
+              } as OrchestrationV2AppThread,
+              providerSessionId: ProviderSessionId.make(`provider-session:${key}`),
+              session: {
+                driver,
+                events: Stream.fromQueue(events),
+                subscribeEvents: Effect.succeed({
+                  events: Stream.fromQueue(events),
+                  close: Ref.set(closed, true),
+                }),
+                interruptTurn: (req: {
+                  readonly providerTurnId: string;
+                  readonly requestRuntimeRestart?: boolean;
+                }) =>
+                  Ref.update(interruptCalls, (all) => [
+                    ...all,
+                    {
+                      providerTurnId: req.providerTurnId,
+                      ...(req.requestRuntimeRestart === undefined
+                        ? {}
+                        : { requestRuntimeRestart: req.requestRuntimeRestart }),
+                    },
+                  ]),
+                startTurn: () => Effect.void,
+              } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+              run: {
+                id: ids.runId,
+                threadId: ids.threadId,
+                ordinal: 1,
+                providerInstanceId,
+              } as OrchestrationV2Run,
+              rootNode: { id: ids.rootNodeId } as OrchestrationV2ExecutionNode,
+              checkpointScope: {
+                id: CheckpointScopeId.make(`checkpoint-scope:${key}`),
+              } as OrchestrationV2CheckpointScope,
+              providerThread: {
+                id: ids.providerThreadId,
+                driver,
+              } as OrchestrationV2ProviderThread,
+              attempt: {
+                id: ids.attemptId,
+                providerTurnId: ids.rootProviderTurnId,
+              } as OrchestrationV2RunAttempt,
+              attemptId: ids.attemptId,
+              providerTurnOrdinal: 1,
+              streamInactivityTimeoutMs: 5_000,
+              ...(scenarioOptions?.shouldFinalizeRun === undefined
+                ? {}
+                : { shouldFinalizeRun: scenarioOptions.shouldFinalizeRun }),
+              message: {
+                messageId: MessageId.make(`message:${key}:user`),
+                text: "Run with watchdog.",
+                attachments: [],
+                createdBy: "user",
+                creationSource: "web",
+              },
+              modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+              runtimePolicy: {
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                cwd: process.cwd(),
+                approvalPolicy: "never",
+                sandboxPolicy: {
+                  type: "readOnly",
+                  access: { type: "fullAccess" },
+                  networkAccess: false,
+                },
+              },
+            });
+          }).pipe(Effect.provide(layerTest));
+
+          yield* drive({ events, ids, finalized, closed, interruptCalls, ownerWrites });
+        });
+
+      // 1. Permanently silent stream interrupts wedged turn with restart request, marks provider thread
+      // broken ("error"), and settles cleanly as failed with transport_error/stream_inactivity_timeout.
+      yield* runStallScenario("silent-stall", ({ finalized, closed, interruptCalls }) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("4999 millis");
+          assert.isFalse(yield* Deferred.isDone(finalized));
+          yield* TestClock.adjust("1 millis");
+          const written = yield* Deferred.await(finalized);
+          const runEvent = written.find((e) => e.type === "run.updated");
+          assert.equal(runEvent?.type === "run.updated" ? runEvent.payload.status : null, "failed");
+          const providerThreadEvent = written.find((e) => e.type === "provider-thread.updated");
+          assert.equal(
+            providerThreadEvent?.type === "provider-thread.updated"
+              ? providerThreadEvent.payload.status
+              : null,
+            "error",
+          );
+          const failureItem = written.find(
+            (e) => e.type === "turn-item.updated" && e.payload.type === "error",
+          );
+          assert.isDefined(failureItem);
+          if (failureItem?.type === "turn-item.updated" && failureItem.payload.type === "error") {
+            assert.equal(failureItem.payload.failure.class, "transport_error");
+            assert.equal(failureItem.payload.failure.code, "stream_inactivity_timeout");
+          }
+          const interrupts = yield* Ref.get(interruptCalls);
+          assert.equal(interrupts.length, 1);
+          assert.equal(interrupts[0]?.requestRuntimeRestart, true);
+          yield* Effect.yieldNow;
+          assert.isTrue(yield* Ref.get(closed));
+        }),
+      );
+
+      // 2. Activity resets the watchdog, and a pending user approval request pauses stall-killing.
+      yield* runStallScenario("activity-and-approval", ({ events, ids, finalized }) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("3 seconds");
+          yield* Queue.offer(
+            events,
+            backgroundTurnItemEvent(ids, "command_execution", "running", 1),
+          );
+          yield* Effect.yieldNow;
+          // Total elapsed is 6s (>5s), but only 3s since last event -> must NOT stall!
+          yield* TestClock.adjust("3 seconds");
+          assert.isFalse(yield* Deferred.isDone(finalized));
+
+          // Emit a pending user approval request -> must NOT stall even after 10s of human wait!
+          yield* Queue.offer(events, {
+            type: "runtime_request.updated",
+            runtimeRequest: {
+              id: RuntimeRequestId.make("req:approval-1"),
+              threadId: ids.threadId,
+              providerThreadId: ids.providerThreadId,
+              providerTurnId: ids.rootProviderTurnId,
+              nodeId: ids.rootNodeId,
+              kind: "approval",
+              status: "pending",
+            },
+          } as unknown as ProviderAdapter.ProviderAdapterV2Event);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("10 seconds");
+          assert.isFalse(yield* Deferred.isDone(finalized));
+
+          // Resolve approval and finish turn -> completes cleanly!
+          yield* Queue.offer(events, {
+            type: "runtime_request.updated",
+            runtimeRequest: {
+              id: RuntimeRequestId.make("req:approval-1"),
+              threadId: ids.threadId,
+              providerThreadId: ids.providerThreadId,
+              providerTurnId: ids.rootProviderTurnId,
+              nodeId: ids.rootNodeId,
+              kind: "approval",
+              status: "approved",
+            },
+          } as unknown as ProviderAdapter.ProviderAdapterV2Event);
+          yield* Queue.offer(
+            events,
+            backgroundTurnItemEvent(ids, "command_execution", "completed", 2),
+          );
+          yield* Queue.offer(events, rootTerminalEvent(ids, "completed"));
+          const written = yield* Deferred.await(finalized);
+          const runEvent = written.find((e) => e.type === "run.updated");
+          assert.equal(
+            runEvent?.type === "run.updated" ? runEvent.payload.status : null,
+            "waiting",
+          );
+        }),
+      );
+
+      // 3. Pending `secret_request` turn item pauses the stall watchdog until resolved (MAJOR-2).
+      yield* runStallScenario("pending-secret-request", ({ events, ids, finalized }) =>
+        Effect.gen(function* () {
+          yield* Queue.offer(events, {
+            type: "turn_item.updated",
+            turnItem: {
+              id: TurnItemId.make(`item:${ids.runId}:secret-1`),
+              threadId: ids.threadId,
+              runId: ids.runId,
+              nodeId: ids.rootNodeId,
+              providerThreadId: ids.providerThreadId,
+              providerTurnId: ids.rootProviderTurnId,
+              ordinal: 1,
+              type: "secret_request",
+              status: "pending",
+            },
+          } as unknown as ProviderAdapter.ProviderAdapterV2Event);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("10 seconds");
+          assert.isFalse(yield* Deferred.isDone(finalized));
+
+          // Resolving the secret_request + finishing the turn completes cleanly!
+          yield* Queue.offer(events, {
+            type: "turn_item.updated",
+            turnItem: {
+              id: TurnItemId.make(`item:${ids.runId}:secret-1`),
+              threadId: ids.threadId,
+              runId: ids.runId,
+              nodeId: ids.rootNodeId,
+              providerThreadId: ids.providerThreadId,
+              providerTurnId: ids.rootProviderTurnId,
+              ordinal: 1,
+              type: "secret_request",
+              status: "completed",
+            },
+          } as unknown as ProviderAdapter.ProviderAdapterV2Event);
+          yield* Queue.offer(events, rootTerminalEvent(ids, "completed"));
+          const written = yield* Deferred.await(finalized);
+          const runEvent = written.find((e) => e.type === "run.updated");
+          assert.equal(
+            runEvent?.type === "run.updated" ? runEvent.payload.status : null,
+            "waiting",
+          );
+        }),
+      );
+
+      // 4. Superseded pre-terminal run (`shouldFinalizeRun() => false`) MUST NOT interrupt session or write failure (MAJOR-1).
+      yield* runStallScenario(
+        "superseded-pre-terminal",
+        ({ finalized, closed, interruptCalls }) =>
+          Effect.gen(function* () {
+            yield* TestClock.adjust("6 seconds");
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            assert.isFalse(yield* Deferred.isDone(finalized));
+            assert.deepEqual(yield* Ref.get(interruptCalls), []);
+            assert.isTrue(yield* Ref.get(closed));
+          }),
+        { shouldFinalizeRun: () => Effect.succeed(false) },
+      );
+
+      // 5. Post-terminal lost-owner run (`writeIfProviderThreadOwner` committed: false) MUST suppress interruptTurn (MAJOR-1).
+      yield* runStallScenario(
+        "post-terminal-lost-owner",
+        ({ events, ids, finalized, closed, interruptCalls, ownerWrites }) =>
+          Effect.gen(function* () {
+            yield* Queue.offer(
+              events,
+              backgroundTurnItemEvent(ids, "command_execution", "running", 1),
+            );
+            yield* Queue.offer(events, rootTerminalEvent(ids, "completed"));
+            yield* Deferred.await(finalized);
+            yield* Effect.yieldNow;
+            // Trigger post-terminal background-task inactivity stall after losing provider-thread ownership.
+            yield* TestClock.adjust("6 seconds");
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            assert.equal((yield* Ref.get(ownerWrites)).length, 1);
+            assert.deepEqual(yield* Ref.get(interruptCalls), []);
+            assert.isTrue(yield* Ref.get(closed));
+          }),
+        { ownerWriteCommitted: false },
+      );
+    }),
 );

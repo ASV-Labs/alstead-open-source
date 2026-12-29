@@ -3,8 +3,8 @@ import {
   dashboardCardMatches,
   type DashboardCard,
   type DashboardColumn,
-} from "@t3tools/client-runtime/state/agents-dashboard";
-import type { EnvironmentId } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/agents-dashboard";
+import type { EnvironmentId } from "@alstead/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 
@@ -16,7 +16,11 @@ import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { THREAD_LIGHT_TEXT, ThreadLightDot, ThreadLightIcon } from "../ThreadLight";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { SidebarInset } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
+import { isElectron } from "../../env";
+import { WorkspaceBackButton } from "../WorkspaceBackButton";
+import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { canRestartThread, useRestartThread } from "./useRestartThread";
 
 const COLUMNS: ReadonlyArray<{ readonly key: DashboardColumn; readonly label: string }> = [
@@ -123,124 +127,129 @@ export function LiveAgentsPage() {
   const visible = COLUMNS.filter((column) => column.key !== "idle" || showIdle);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-4">
-      <header className="flex flex-wrap items-center gap-3">
-        <h1 className="text-lg font-semibold">Live agents</h1>
-        <Input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search by thread, project or agent"
-          aria-label="Search live agents"
-          className="max-w-xs"
-        />
-        <Button
-          size="sm"
-          variant="outline"
-          aria-pressed={showIdle}
-          onClick={() => setShowIdle((value) => !value)}
-        >
-          {showIdle ? "Hide idle" : `Show idle (${board.idle.length})`}
-        </Button>
-      </header>
-      <div
-        className="grid min-h-0 flex-1 gap-3"
-        style={{ gridTemplateColumns: `repeat(${visible.length}, minmax(14rem, 1fr))` }}
-      >
-        {visible.map((column) => {
-          const cards = board[column.key].filter((card) =>
-            dashboardCardMatches(card, query, labelsFor(card)),
-          );
-          return (
-            <section
-              key={column.key}
-              aria-label={column.label}
-              className="flex min-h-0 flex-col gap-2 rounded-xl bg-muted/40 p-2.5"
+    <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none isolate">
+      <div className="flex h-full min-h-0 flex-1 flex-col">
+        <WorkspacePageHeader electron={isElectron} className="border-b border-border/60">
+          <WorkspaceBackButton />
+          <h1 className="text-sm font-semibold">Live agents</h1>
+          <div className="ms-auto flex items-center gap-2">
+            <Input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search by thread, project or agent"
+              aria-label="Search live agents"
+              className="h-8 w-56 sm:w-64"
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              aria-pressed={showIdle}
+              onClick={() => setShowIdle((value) => !value)}
             >
-              <h2 className="flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                {column.label}
-                <span>{cards.length}</span>
-              </h2>
-              {cards.length === 0 ? (
-                <p className="px-1 text-xs text-muted-foreground">Nothing here.</p>
-              ) : (
-                <ul className="flex min-h-0 flex-col gap-2 overflow-y-auto">
-                  {cards.map((card) => {
-                    const labels = labelsFor(card);
-                    const host =
-                      card.thread.environmentId !== primaryEnvironmentId
-                        ? (environmentLabels.get(card.thread.environmentId) ?? null)
-                        : null;
-                    const preview = card.thread.latestVisibleMessage?.text.trim() ?? "";
-                    return (
-                      <li key={card.key}>
-                        <button
-                          type="button"
-                          onClick={() => open(card)}
-                          className={cn(
-                            "flex w-full flex-col gap-1 rounded-lg p-2.5 text-left text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
-                            COLUMN_TINT[card.column],
-                          )}
-                        >
-                          <span className="flex items-center gap-1.5">
-                            <ThreadLightIcon light={card.light} className="size-3.5" />
-                            <span
-                              className={cn(
-                                "text-xs font-medium",
-                                THREAD_LIGHT_TEXT[card.light.tone],
-                              )}
-                            >
-                              {card.light.label}
-                            </span>
-                            <span className="ml-auto text-xs text-muted-foreground">
-                              {formatRelativeTimeLabel(card.activeAt)}
-                            </span>
-                          </span>
-                          <span className="line-clamp-2 font-medium">{card.thread.title}</span>
-                          <span className="truncate text-xs text-muted-foreground">
-                            {[labels.agent, labels.project, host].filter(Boolean).join(" · ")}
-                          </span>
-                          {preview ? (
-                            <span className="line-clamp-2 text-xs text-muted-foreground">
-                              {preview}
-                            </span>
-                          ) : null}
-                        </button>
-                        {canRestartThread(card.thread) ? (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            className="mt-1"
-                            disabled={restarting.has(card.key)}
-                            onClick={() => void restart(card)}
+              {showIdle ? "Hide idle" : `Show idle (${board.idle.length})`}
+            </Button>
+          </div>
+        </WorkspacePageHeader>
+        <div
+          className="grid min-h-0 flex-1 gap-3 p-4"
+          style={{ gridTemplateColumns: `repeat(${visible.length}, minmax(14rem, 1fr))` }}
+        >
+          {visible.map((column) => {
+            const cards = board[column.key].filter((card) =>
+              dashboardCardMatches(card, query, labelsFor(card)),
+            );
+            return (
+              <section
+                key={column.key}
+                aria-label={column.label}
+                className="flex min-h-0 flex-col gap-2 rounded-xl bg-muted/40 p-2.5"
+              >
+                <h2 className="flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  {column.label}
+                  <span>{cards.length}</span>
+                </h2>
+                {cards.length === 0 ? (
+                  <p className="px-1 text-xs text-muted-foreground">Nothing here.</p>
+                ) : (
+                  <ul className="flex min-h-0 flex-col gap-2 overflow-y-auto">
+                    {cards.map((card) => {
+                      const labels = labelsFor(card);
+                      const host =
+                        card.thread.environmentId !== primaryEnvironmentId
+                          ? (environmentLabels.get(card.thread.environmentId) ?? null)
+                          : null;
+                      const preview = card.thread.latestVisibleMessage?.text.trim() ?? "";
+                      return (
+                        <li key={card.key}>
+                          <button
+                            type="button"
+                            onClick={() => open(card)}
+                            className={cn(
+                              "flex w-full flex-col gap-1 rounded-lg p-2.5 text-left text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+                              COLUMN_TINT[card.column],
+                            )}
                           >
-                            {restarting.has(card.key) ? "Restarting…" : "Restart"}
-                          </Button>
-                        ) : null}
-                        {card.subagents.length > 0 ? (
-                          <ul aria-label="Subagents" className="mt-1 ml-3 flex flex-col gap-0.5">
-                            {card.subagents.map((sub) => (
-                              <li key={sub.key}>
-                                <button
-                                  type="button"
-                                  onClick={() => open(sub)}
-                                  className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs hover:bg-accent"
-                                >
-                                  <ThreadLightDot light={sub.light} />
-                                  <span className="truncate">{sub.thread.title}</span>
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : null}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-          );
-        })}
+                            <span className="flex items-center gap-1.5">
+                              <ThreadLightIcon light={card.light} className="size-3.5" />
+                              <span
+                                className={cn(
+                                  "text-xs font-medium",
+                                  THREAD_LIGHT_TEXT[card.light.tone],
+                                )}
+                              >
+                                {card.light.label}
+                              </span>
+                              <span className="ml-auto text-xs text-muted-foreground">
+                                {formatRelativeTimeLabel(card.activeAt)}
+                              </span>
+                            </span>
+                            <span className="line-clamp-2 font-medium">{card.thread.title}</span>
+                            <span className="truncate text-xs text-muted-foreground">
+                              {[labels.agent, labels.project, host].filter(Boolean).join(" · ")}
+                            </span>
+                            {preview ? (
+                              <span className="line-clamp-2 text-xs text-muted-foreground">
+                                {preview}
+                              </span>
+                            ) : null}
+                          </button>
+                          {canRestartThread(card.thread) ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              className="mt-1"
+                              disabled={restarting.has(card.key)}
+                              onClick={() => void restart(card)}
+                            >
+                              {restarting.has(card.key) ? "Restarting…" : "Restart"}
+                            </Button>
+                          ) : null}
+                          {card.subagents.length > 0 ? (
+                            <ul aria-label="Subagents" className="mt-1 ml-3 flex flex-col gap-0.5">
+                              {card.subagents.map((sub) => (
+                                <li key={sub.key}>
+                                  <button
+                                    type="button"
+                                    onClick={() => open(sub)}
+                                    className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs hover:bg-accent"
+                                  >
+                                    <ThreadLightDot light={sub.light} />
+                                    <span className="truncate">{sub.thread.title}</span>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+            );
+          })}
+        </div>
       </div>
-    </div>
+    </SidebarInset>
   );
 }

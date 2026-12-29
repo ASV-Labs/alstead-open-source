@@ -5,10 +5,19 @@ import UIKit
 public final class T3WorkspaceOrientationSubscriber: ExpoAppDelegateSubscriber {
   private static let hingeWindows = NSHashTable<UIWindow>.weakObjects()
 
-  static func allowHingeOrientations(in window: UIWindow) {
-    guard !hingeWindows.contains(window) else { return }
-    hingeWindows.add(window)
+  static func setHingeOrientationsAllowed(_ allowed: Bool, in window: UIWindow) {
+    let currentlyAllowed = hingeWindows.contains(window)
+    guard currentlyAllowed != allowed else { return }
+    if allowed {
+      hingeWindows.add(window)
+    } else {
+      hingeWindows.remove(window)
+    }
     window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+  }
+
+  static func allowHingeOrientations(in window: UIWindow) {
+    setHingeOrientationsAllowed(true, in: window)
   }
 
   public func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {

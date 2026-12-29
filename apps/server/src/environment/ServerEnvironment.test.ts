@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
-import { WORKSHOP_CONTRACT_VERSION } from "@t3tools/contracts/alsteadContract";
+import { ORCHESTRATION_PROTOCOL_VERSION } from "@alstead/contracts";
+import { WORKSHOP_CONTRACT_VERSION } from "@alstead/contracts/alsteadContract";
 import { expect, it } from "@effect/vitest";
 import * as Crypto from "effect/Crypto";
 import * as Deferred from "effect/Deferred";
@@ -10,9 +10,9 @@ import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
-import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
+import { DEFAULT_SIGNAL_EXPORT } from "@alstead/shared/observability";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import * as OtelEnvironment from "@alstead/shared/otelEnvironment";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import {
@@ -86,15 +86,15 @@ it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped();
       const rawPrefix = `${baseDir}/node`;
-      const entry = `${rawPrefix}/lib/node_modules/t3/dist/bin.mjs`;
-      yield* fs.makeDirectory(`${rawPrefix}/lib/node_modules/t3/dist`, { recursive: true });
+      const entry = `${rawPrefix}/lib/node_modules/alstead/dist/bin.mjs`;
+      yield* fs.makeDirectory(`${rawPrefix}/lib/node_modules/alstead/dist`, { recursive: true });
       yield* fs.makeDirectory(`${rawPrefix}/bin`, { recursive: true });
       yield* fs.writeFileString(entry, "");
       yield* fs.writeFileString(
-        `${rawPrefix}/lib/node_modules/t3/package.json`,
-        '{"name":"t3","version":"0.0.45","bin":{"t3":"./dist/bin.mjs"}}',
+        `${rawPrefix}/lib/node_modules/alstead/package.json`,
+        '{"name":"alstead","version":"0.0.45","bin":{"alstead":"./dist/bin.mjs"}}',
       );
-      yield* fs.symlink(entry, `${rawPrefix}/bin/t3`);
+      yield* fs.symlink(entry, `${rawPrefix}/bin/alstead`);
       // The server reports the canonical install location (it resolves symlinks to prove
       // ownership), and the temp directory itself can be a symlink (macOS: /var -> /private/var).
       const prefix = yield* fs.realPath(rawPrefix);

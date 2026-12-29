@@ -3,11 +3,21 @@
 Connect a phone, browser, or another desktop app to Alstead Workshop running on a different
 machine. That machine must stay running and reachable while you work.
 
-Remote access uses a LAN or private address, [Tailscale](#tailscale-https), or
-[SSH](#desktop-managed-ssh). In an Alstead Workshop build signed in with Alstead, one switch,
-[Use from your phone](#use-from-your-phone), also makes the desktop app reachable from the phone
-app on any network through Alstead Connect. A source build has no Alstead Connect unless you run
-your own relay.
+Remote access uses a LAN or private address, [Tailscale](#tailscale-https),
+[SSH](#desktop-managed-ssh), a self-hosted Cloudflare Relay ([`infra/relay`](../../infra/relay/README.md), free forever under Apache-2.0), or optional [Alstead Online](#alstead-online--managed-remote-access) (`https://alstead.asv-labs.com`) managed remote access via `alstead connect`. A source build has no managed Alstead Connect service unless you run your own relay.
+
+## Alstead Online & Managed Remote Access
+
+When you pair or reach a Workshop computer through [Alstead Online](./alstead-online.md) (`https://alstead.asv-labs.com`), two strict bridges govern how data moves while keeping the **hard security boundary** intact (Alstead Online never runs local Workshop agents, never sees local files/repos/threads/provider sign-ins, and cannot stop a local Workshop process):
+
+1. **Direct pairing & embedded workspace (`@alstead/workshop-contract` v1):**
+   - For direct computers added on `/workshop`, Alstead Online stores **only the computer's name and origin address**.
+   - Your browser probes `/.well-known/alstead-workshop/environment` directly, sends any one-time pairing token (`#token=...`) purely in the browser URL fragment to `<origin>/pair` (never to Alstead Online's servers), and embeds `/workshop/workspace?c=...` with `?embed=alstead` and `alstead:appearance` `window.postMessage` theme sync.
+2. **Optional managed remote access (`alstead connect`):**
+   - Uses short-lived **`EdDSA`** JWTs (`aud: alstead-connect-relay`) with `connect:manage` (account link management) and single-environment `connect:frame` (`eid`-pinned) scopes.
+   - The relay verifies owner limits via signed `POST /api/connect/allowance` (Ed25519 + replay nonce) and **never** reads Alstead Online's PostgreSQL database.
+   - Embedded tokens transfer strictly over a **`MessagePort`** (the static managed client never frames a raw tunnel root).
+   - **Alpha & self-hosting honesty:** Alstead Online is invite-gated and **free while in alpha** (`Free ($0)` vs planned `Personal $25/mo` — nothing is on sale yet). You can self-host [`infra/relay`](../../infra/relay/README.md) or use LAN / SSH / Tailscale HTTPS free forever.
 
 ## Pair over a LAN or private network
 

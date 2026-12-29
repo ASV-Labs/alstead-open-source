@@ -14,7 +14,7 @@ import {
   type BoardReadResult,
   type ProjectId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 /**
  * The board's rules, kept free of I/O so they can be tested directly.
@@ -158,6 +158,7 @@ export function outcomeForRun(
   mode: AgentPermissionMode,
   runStatus: BoardCardRunStatus,
   nowIso: string,
+  customFailureMessage?: string,
 ): CardPatch {
   if (runStatus === "completed") {
     if (mode === "full-access") {
@@ -180,15 +181,82 @@ export function outcomeForRun(
       type: "you",
       reason: blockedCount >= AGENT_BOARD_MAX_BLOCKED ? "blocked" : "failed",
       message:
-        runStatus === "cancelled" || runStatus === "interrupted"
+        customFailureMessage ??
+        (runStatus === "cancelled" || runStatus === "interrupted"
           ? "The run was stopped before the card was done."
           : blockedCount >= AGENT_BOARD_MAX_BLOCKED
             ? "This card has failed twice. Decide what happens next."
-            : "The run ended without finishing the card. Try again or give it to another agent.",
+            : "The run ended without finishing the card. Try again or give it to another agent."),
     },
     lastRunStatus: runStatus,
     blockedCount,
   };
+}
+
+/**
+ * Collects all descendant cards of `rootCardId` in depth-first post-order
+ * (deepest children before their parents) so cancellation cascades bottom-up.
+ */
+export function collectDescendantCardsDepthFirst(
+  rootCardId: BoardCardId,
+  cards: ReadonlyArray<BoardCard>,
+): ReadonlyArray<BoardCard> {
+  const childrenByParent = new Map<BoardCardId, BoardCard[]>();
+  for (const card of cards) {
+    if (card.parentCardId === null) continue;
+    const list = childrenByParent.get(card.parentCardId);
+    if (list === undefined) childrenByParent.set(card.parentCardId, [card]);
+    else list.push(card);
+  }
+  for (const list of childrenByParent.values()) {
+    list.sort(byCreated);
+  }
+  const result: BoardCard[] = [];
+  const visited = new Set<BoardCardId>([rootCardId]);
+  const visit = (parentId: BoardCardId) => {
+    const children = childrenByParent.get(parentId);
+    if (children === undefined) return;
+    for (const child of children) {
+      if (visited.has(child.id)) continue;
+      visited.add(child.id);
+      visit(child.id);
+      result.push(child);
+    }
+  };
+  visit(rootCardId);
+  return result;
+}
+
+/**
+ * Whether a thread-launch failure indicates the project directory is not a Git
+ * repository or has no commits yet (unborn HEAD), so the board should fall back
+ * cleanly to launching in the project root directory.
+ *
+ * Intentionally does NOT match transient git lock, disk-full, or permission errors
+ * so worktree isolation is never silently dropped on recoverable git failures.
+ */
+export function isWorktreeFallbackError(error: unknown): boolean {
+  let causeText = "";
+  if (typeof error === "object" && error !== null) {
+    const record = error as Record<string, unknown>;
+    if (record._tag === "ThreadLaunchBaseRefError") {
+      return true;
+    }
+    const inner = record.cause;
+    if (inner instanceof Error) {
+      causeText = `${inner.message} ${String(inner.cause ?? "")}`;
+    } else if (inner !== undefined) {
+      causeText = String(inner);
+    }
+  }
+  const text = `${error instanceof Error ? error.message : String(error)} ${causeText}`;
+  return (
+    /not a git repository/i.test(text) ||
+    /does not resolve to a commit/i.test(text) ||
+    /invalid reference:\s*head/i.test(text) ||
+    /ambiguous argument ['"]?head['"]?/i.test(text) ||
+    /needed a single revision/i.test(text)
+  );
 }
 
 export type RuleResult<A> =
@@ -283,7 +351,7 @@ export function cardPrompt(input: {
   ];
   if (input.finishedChildren.length > 0) {
     lines.push(
-      "Cards you were waiting on are done. Read their threads with t3_thread_read before continuing:\n" +
+      "Cards you were waiting on are done. Read their threads with alstead_thread_read before continuing:\n" +
         input.finishedChildren
           .map(
             ({ card: child, agentName }) =>
@@ -323,6 +391,8 @@ export function validateAssignFromChat(input: {
   readonly state: BoardState;
   /** ISO time 24 hours ago. */
   readonly dayAgo: string;
+  /** Optional authoritative DB count of cards filed from this chat in the last 24h (including archived). */
+  readonly dailyFiledCount?: number;
 }): RuleResult<Agent> {
   const { chatAgent, state } = input;
   const name = input.forAgentName.trim().toLowerCase();
@@ -344,10 +414,9 @@ export function validateAssignFromChat(input: {
       message: `This chat already has ${AGENT_BOARD_MAX_CHAT_OPEN_CARDS} unfinished cards out. Wait for some to finish.`,
     };
   }
-  if (
-    fromChat.filter((card) => card.createdAt >= input.dayAgo).length >=
-    AGENT_BOARD_MAX_CHAT_CARDS_PER_DAY
-  ) {
+  const dailyCount =
+    input.dailyFiledCount ?? fromChat.filter((card) => card.createdAt >= input.dayAgo).length;
+  if (dailyCount >= AGENT_BOARD_MAX_CHAT_CARDS_PER_DAY) {
     return {
       ok: false,
       message: `This chat has filed ${AGENT_BOARD_MAX_CHAT_CARDS_PER_DAY} cards in the last day. Ask the owner before filing more.`,
@@ -410,7 +479,7 @@ export function chatPrompt(input: { readonly agent: Agent }): string {
       "How to work from this chat:",
       "- board_read shows this project's agents and cards. Use it before you answer a question about status.",
       "- board_assign_card hands a card to another agent. Give each card one owner and a done-when someone can check. Cards for different agents run at the same time. You never message another agent; a card is the only way to hand work on.",
-      "- When a card you handed out finishes, you get a message here with its thread. Read it with t3_thread_read, then tell the owner the result in a few lines: what was done, what was tested, and what needs their decision.",
+      "- When a card you handed out finishes, you get a message here with its thread. Read it with alstead_thread_read, then tell the owner the result in a few lines: what was done, what was tested, and what needs their decision.",
       "- Don't hand out new cards after a report unless the owner's request already covers them. Ask first.",
     ].join("\n"),
     "Start now: call board_read and tell the owner in a few lines what is on the board and what needs them.",
@@ -436,6 +505,6 @@ export function chatReport(input: {
     `Board: ${input.agentName}'s card "${card.title}" ${outcome}.`,
     `Done when: ${card.doneWhen}`,
     `Thread: ${card.threadId ?? "unknown"}`,
-    "Read the thread with t3_thread_read and tell the owner the result in a few lines. Don't hand out new cards unless the owner's request already covers them.",
+    "Read the thread with alstead_thread_read and tell the owner the result in a few lines. Don't hand out new cards unless the owner's request already covers them.",
   ].join("\n");
 }

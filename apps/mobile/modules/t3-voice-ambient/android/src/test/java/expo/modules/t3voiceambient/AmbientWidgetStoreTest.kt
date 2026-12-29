@@ -118,4 +118,33 @@ class AmbientWidgetStoreTest {
     assertEquals("w_3", JSONObject(drained.first()).getString("clientMessageId"))
     assertEquals("Prompt 12 updated", JSONObject(drained.last()).getString("transcript"))
   }
+
+  @Test
+  fun resolvesDefaultSchemeAndValidatesPerPackageVariant() {
+    assertEquals(
+      "alstead",
+      AmbientWidgetStore.defaultSchemeForPackage("com.asaltyvet.alstead")
+    )
+    assertEquals(
+      "alstead-preview",
+      AmbientWidgetStore.defaultSchemeForPackage("com.asaltyvet.alstead.preview")
+    )
+    assertEquals(
+      "alstead-dev",
+      AmbientWidgetStore.defaultSchemeForPackage("com.asaltyvet.alstead.dev")
+    )
+
+    assertTrue(
+      AmbientWidgetStore.isSchemeValidForPackage("alstead", "com.asaltyvet.alstead")
+    )
+    assertTrue(
+      !AmbientWidgetStore.isSchemeValidForPackage("alstead-preview", "com.asaltyvet.alstead")
+    )
+    assertTrue(
+      AmbientWidgetStore.isSchemeValidForPackage(
+        "alstead-preview",
+        "com.asaltyvet.alstead.preview"
+      )
+    )
+  }
 }

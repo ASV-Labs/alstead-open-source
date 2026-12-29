@@ -1,5 +1,5 @@
 import Constants from "expo-constants";
-import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+import { normalizeSecureRelayUrl } from "@alstead/shared/relayUrl";
 
 import { resolveAlsteadAuthConfig } from "./AlsteadAuthConfig";
 
@@ -56,8 +56,8 @@ function reportInvalidSignInConfig(cause: unknown) {
 
 /**
  * Sign in with Alstead needs only the issuer and the mobile client ID, baked in
- * at build time. People on the local network, Tailscale or SSH can sign in
- * without a relay.
+ * at build time. Direct LAN or Cloudflare Tunnel pairings can also sign in
+ * without a managed relay.
  */
 export function hasAlsteadSignIn(extra: ExpoExtra = Constants.expoConfig?.extra): boolean {
   return alsteadSignInConfig(extra) !== null;

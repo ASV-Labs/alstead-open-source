@@ -5,10 +5,10 @@ import {
   type ServerProviderAuth,
   type ServerProviderModel,
   type ServerProviderSlashCommand,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import type { GrokSettings } from "../settings.ts";
 import type * as EffectAcpSchema from "effect-acp/compat";
-import { causeErrorTag } from "@t3tools/shared/observability";
+import { causeErrorTag } from "@alstead/shared/observability";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -19,10 +19,10 @@ import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { createModelCapabilities } from "@t3tools/shared/model";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { createModelCapabilities } from "@alstead/shared/model";
+import { resolveSpawnCommand } from "@alstead/shared/shell";
 
-import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import * as ProviderLatestVersions from "@alstead/provider-core/server/ProviderLatestVersions";
 import {
   AUTH_PROBE_TIMEOUT_MS,
   buildServerProvider,
@@ -32,11 +32,11 @@ import {
   providerModelsFromSettings,
   spawnAndCollect,
   type ServerProviderDraft,
-} from "@t3tools/provider-core/server/snapshotProbe";
+} from "@alstead/provider-core/server/snapshotProbe";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
   type ProviderMaintenanceCapabilities,
-} from "@t3tools/provider-core/server/maintenanceResolver";
+} from "@alstead/provider-core/server/maintenanceResolver";
 import {
   GROK_DEFAULT_MODEL_SLUG,
   GROK_SUPPORTED_RUNTIME_MODES,
@@ -44,7 +44,7 @@ import {
   makeGrokAcpRuntime,
   resolveGrokAcpBaseModelId,
 } from "./acpSupport.ts";
-import { sessionModelStateFromInitialize } from "@t3tools/provider-acp/server/runtimeModel";
+import { sessionModelStateFromInitialize } from "@alstead/provider-acp/server/runtimeModel";
 import { discoverGrokSkills } from "./skills.ts";
 
 const GROK_PRESENTATION = {
@@ -349,6 +349,20 @@ export function grokSlashCommandsFromInitialize(
 }
 
 /**
+ * `grok agent stdio` silently refreshes expired OIDC access tokens during
+ * `initialize()` and advertises `cached_token` in `authMethods` (and
+ * `_meta.defaultAuthMethodId`) whenever a usable cached token is available.
+ */
+export function grokAcpInitializeHasCachedToken(
+  initialized: EffectAcpSchema.InitializeResponse,
+): boolean {
+  if (nonEmptyString(initialized._meta?.defaultAuthMethodId) === "cached_token") {
+    return true;
+  }
+  return initialized.authMethods?.some((method) => method.id.trim() === "cached_token") ?? false;
+}
+
+/**
  * Reads model and command metadata from `initialize._meta`. This never calls `authenticate`
  * or `session/new`, so it cannot open a browser login or boot the workspace's MCP servers.
  */
@@ -361,12 +375,13 @@ const discoverGrokMetadataViaAcpInitialize = (
       grokSettings,
       environment,
       cwd: process.cwd(),
-      clientInfo: { name: "t3-code-provider-probe", version: "0.0.0" },
+      clientInfo: { name: "alstead-provider-probe", version: "0.0.0" },
     });
     const initialized = yield* acp.initialize();
     return {
       models: buildGrokModelsFromSessionModelState(sessionModelStateFromInitialize(initialized)),
       slashCommands: grokSlashCommandsFromInitialize(initialized),
+      hasCachedToken: grokAcpInitializeHasCachedToken(initialized),
     };
   }).pipe(Effect.scoped);
 
@@ -464,6 +479,25 @@ export const checkGrokProviderStatus = Effect.fn("checkGrokProviderStatus")(func
     });
   }
 
+  // Run ACP `initialize` before `grok models`: Grok's OIDC access tokens expire every ~6h,
+  // and `grok models` checks the local expiry without refreshing, printing "You are not
+  // authenticated." even when a valid refresh token is on disk. `grok agent stdio` performs
+  // silent OIDC token renewal during `initialize()`, refreshes `~/.grok/auth.json`, and
+  // advertises `cached_token` once authenticated.
+  const acpExit = yield* discoverGrokMetadataViaAcpInitialize(grokSettings, environment).pipe(
+    Effect.timeoutOption(GROK_ACP_INITIALIZE_TIMEOUT_MS),
+    Effect.exit,
+  );
+  const acpMetadata = Exit.isSuccess(acpExit) ? Option.getOrUndefined(acpExit.value) : undefined;
+  const acpModels = acpMetadata?.models ?? [];
+  const acpTimedOut = Exit.isSuccess(acpExit) && Option.isNone(acpExit.value);
+  const acpFailed = Exit.isFailure(acpExit) || acpTimedOut;
+  if (acpFailed) {
+    yield* Effect.logWarning("Grok ACP initialize probe failed or timed out.", {
+      errorTag: Exit.isFailure(acpExit) ? causeErrorTag(acpExit.cause) : "Timeout",
+    });
+  }
+
   // `grok models` reports login state and model slugs without starting the agent.
   const modelsResult = yield* runGrokCliCommand(grokSettings, ["models"], environment).pipe(
     Effect.timeoutOption(AUTH_PROBE_TIMEOUT_MS),
@@ -490,11 +524,15 @@ export const checkGrokProviderStatus = Effect.fn("checkGrokProviderStatus")(func
     });
   }
 
+  // If ACP initialize timed out (e.g. right after waking from sleep while DNS/network is
+  // reconnecting and Grok's OIDC refresh is still retrying), `grok models` may falsely
+  // report "not authenticated" for an expired-but-refreshable access token. Avoid firing a
+  // false "not logged in" error until an ACP initialize or fresh CLI check completes.
   const auth: ServerProviderAuth = environment[GROK_API_KEY_ENV]?.trim()
     ? { status: "authenticated", type: "api_key", label: "xAI API key" }
-    : cliModels.authenticated === true
+    : acpMetadata?.hasCachedToken === true || cliModels.authenticated === true
       ? { status: "authenticated", type: "cached_token", label: "Grok account" }
-      : cliModels.authenticated === false
+      : cliModels.authenticated === false && !acpTimedOut
         ? { status: "unauthenticated" }
         : { status: "unknown" };
 
@@ -502,19 +540,6 @@ export const checkGrokProviderStatus = Effect.fn("checkGrokProviderStatus")(func
     Effect.tapError((cause) => Effect.logDebug("Grok skill discovery failed.", { cause })),
     Effect.orElseSucceed(() => []),
   );
-
-  const acpExit = yield* discoverGrokMetadataViaAcpInitialize(grokSettings, environment).pipe(
-    Effect.timeoutOption(GROK_ACP_INITIALIZE_TIMEOUT_MS),
-    Effect.exit,
-  );
-  const acpMetadata = Exit.isSuccess(acpExit) ? Option.getOrUndefined(acpExit.value) : undefined;
-  const acpModels = acpMetadata?.models ?? [];
-  const acpFailed = Exit.isFailure(acpExit) || Option.isNone(acpExit.value);
-  if (acpFailed) {
-    yield* Effect.logWarning("Grok ACP initialize probe failed or timed out.", {
-      errorTag: Exit.isFailure(acpExit) ? causeErrorTag(acpExit.cause) : "Timeout",
-    });
-  }
 
   const discoveredModels = acpModels.length > 0 ? acpModels : cliModels.models;
   const models =
@@ -555,7 +580,9 @@ export const checkGrokProviderStatus = Effect.fn("checkGrokProviderStatus")(func
       ...(acpFailed
         ? {
             message:
-              "Grok CLI is installed but ACP initialize failed. Model options may be incomplete.",
+              acpTimedOut && cliModels.authenticated === false
+                ? "Grok CLI timed out while refreshing authentication. Check your network connection or retry."
+                : "Grok CLI is installed but ACP initialize failed. Model options may be incomplete.",
           }
         : {}),
     },

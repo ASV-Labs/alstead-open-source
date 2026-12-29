@@ -1,5 +1,5 @@
-import type { ThreadId } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import type { ThreadId } from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import {
   clampHtmlRenderHeight,
   HTML_RENDER_COLUMN_WIDTH,
@@ -10,12 +10,12 @@ import {
   htmlRenderThemeFragment,
   injectHtmlRenderBootstrap,
   type HtmlRenderReference,
-} from "@t3tools/shared/htmlRender";
+} from "@alstead/shared/htmlRender";
 import {
   T3_CODE_DARK_THEME_COLORS,
   T3_CODE_LIGHT_THEME_COLORS,
   type ThemeAppearance,
-} from "@t3tools/shared/themePalettes";
+} from "@alstead/shared/themePalettes";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -124,7 +124,7 @@ export class HtmlRender extends Context.Service<
       | HeadlessChrome.HtmlRenderBrowserError
     >;
   }
->()("t3/htmlRender/HtmlRender") {}
+>()("@alstead/server/htmlRender/HtmlRender") {}
 
 const IMAGE_MIME_TYPES: Record<string, string> = {
   png: "image/png",
@@ -167,6 +167,11 @@ const latin1 = (bytes: Uint8Array, start: number, end: number) =>
 /**
  * Whether file bytes are an image, whatever the file is named, so a symlink or
  * renamed file cannot carry other data, such as a secret, into a page.
+ *
+ * For SVGs, `hasSvgRoot` only confirms the XML root element is `<svg>` (and
+ * rejects `<script>` tags); it cannot distinguish arbitrary text inside SVG
+ * comments from legitimate vector metadata. Published HTML renders are served
+ * inside a sandboxed iframe without `allow-same-origin`.
  */
 const isImageBytes = (bytes: Uint8Array) => {
   const head = latin1(bytes, 0, 12);
@@ -181,7 +186,8 @@ const isImageBytes = (bytes: Uint8Array) => {
   ) {
     return true;
   }
-  return hasSvgRoot(new TextDecoder().decode(bytes.subarray(0, 4096)));
+  const text = new TextDecoder().decode(bytes.subarray(0, 4096));
+  return hasSvgRoot(text) && !/<script[\s>/]/i.test(text);
 };
 
 /** The index just past `token` at or after `from`, or -1 when it never appears. */

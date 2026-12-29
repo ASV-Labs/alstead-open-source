@@ -1,4 +1,4 @@
-import type { ModelPreferences } from "@t3tools/contracts/settings";
+import type { ModelPreferences } from "@alstead/contracts/settings";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_SERVER_SETTINGS,
@@ -21,7 +21,7 @@ import {
   ServerSettings,
   type ServerSettingsPatch,
   type TextGenerationFallback,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
@@ -328,6 +328,57 @@ export function resolveSpeechPostProcessingModelSelection(
     isProviderTextGenerationCapable(provider)
     ? selection
     : settings.textGenerationModelSelection;
+}
+
+export type SpeechPostProcessingAvailability =
+  | { readonly ready: true; readonly selection: ModelSelection }
+  | {
+      readonly ready: false;
+      readonly reason: "no-provider" | "no-local-model" | "selected-model-unavailable";
+    };
+
+/**
+ * Mirrors server-side `TextGeneration` selection resolution so UI controls (like the
+ * Slop-to-Prompt override toggle) can check whether a local or API post-processing model
+ * can actually run before silently failing.
+ */
+export function resolveSpeechPostProcessingAvailability(
+  settings: ServerSettings,
+  providers: ReadonlyArray<ServerProvider>,
+): SpeechPostProcessingAvailability {
+  const canRun = (provider: ServerProvider) => canRunTextGeneration(settings, null, provider);
+  const requested = resolveSpeechPostProcessingModelSelection(settings, providers);
+  const requestedProvider = providers.find(
+    (provider) => provider.instanceId === requested.instanceId,
+  );
+  const requestedUsable = requestedProvider !== undefined && canRun(requestedProvider);
+
+  if (hasLocalProviderInstance(settings)) {
+    if (!isImplicitTextGenerationSelection(settings, requested)) {
+      if (requestedUsable) {
+        return { ready: true, selection: requested };
+      }
+      if (settings.textGenerationFallback === "none") {
+        return { ready: false, reason: "selected-model-unavailable" };
+      }
+    }
+    const local = localTextGenerationModelSelection(providers, canRun);
+    if (local !== null) {
+      return { ready: true, selection: local };
+    }
+    if (settings.textGenerationFallback === "any" && requestedUsable) {
+      return { ready: true, selection: requested };
+    }
+    return { ready: false, reason: "no-local-model" };
+  }
+
+  if (requestedUsable) {
+    return { ready: true, selection: requested };
+  }
+  return {
+    ready: false,
+    reason: providers.some(canRun) ? "selected-model-unavailable" : "no-provider",
+  };
 }
 
 export interface PersistedServerObservabilitySettings {

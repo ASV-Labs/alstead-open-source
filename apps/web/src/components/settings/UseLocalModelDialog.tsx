@@ -5,13 +5,13 @@ import type {
   ModelSelection,
   ProviderDriverKind,
   ServerProvider,
-} from "@t3tools/contracts";
-import { AuthSettingsWriteScope } from "@t3tools/contracts";
+} from "@alstead/contracts";
+import { AuthSettingsWriteScope } from "@alstead/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type AtomCommandResult,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import { CheckIcon, SearchIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 

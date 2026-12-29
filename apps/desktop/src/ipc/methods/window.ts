@@ -13,10 +13,10 @@ import {
   SystemSettingsPaneSchema,
   type DesktopEnvironmentBootstrap,
   type PickedThemeFile,
-} from "@t3tools/contracts";
-import { PROJECT_FAVICON_EXTENSIONS } from "@t3tools/shared/projectFavicon";
-import { resolveEditorCommand } from "@t3tools/shared/editor";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+} from "@alstead/contracts";
+import { PROJECT_FAVICON_EXTENSIONS } from "@alstead/shared/projectFavicon";
+import { resolveEditorCommand } from "@alstead/shared/editor";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Effect from "effect/Effect";
@@ -66,6 +66,7 @@ function toWebSocketBaseUrl(httpBaseUrl: URL): string {
 
 export const getAppBranding = DesktopIpc.makeSyncIpcMethod({
   channel: IpcChannels.GET_APP_BRANDING_CHANNEL,
+  requireMainWindow: false,
   result: Schema.NullOr(DesktopAppBrandingSchema),
   handler: Effect.fn("desktop.ipc.window.getAppBranding")(function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -75,6 +76,7 @@ export const getAppBranding = DesktopIpc.makeSyncIpcMethod({
 
 export const getSystemLocale = DesktopIpc.makeSyncIpcMethod({
   channel: IpcChannels.GET_SYSTEM_LOCALE_CHANNEL,
+  requireMainWindow: false,
   result: Schema.String,
   handler: Effect.fn("desktop.ipc.window.getSystemLocale")(function* () {
     const electronApp = yield* ElectronApp.ElectronApp;
@@ -84,6 +86,7 @@ export const getSystemLocale = DesktopIpc.makeSyncIpcMethod({
 
 export const getPreferredSystemLanguages = DesktopIpc.makeSyncIpcMethod({
   channel: IpcChannels.GET_PREFERRED_SYSTEM_LANGUAGES_CHANNEL,
+  requireMainWindow: false,
   result: Schema.Array(Schema.String),
   handler: Effect.fn("desktop.ipc.window.getPreferredSystemLanguages")(function* () {
     const electronApp = yield* ElectronApp.ElectronApp;
@@ -103,6 +106,7 @@ export const getWindowFullscreenState = DesktopIpc.makeSyncIpcMethod({
 
 export const getLocalEnvironmentBootstraps = DesktopIpc.makeSyncIpcMethod({
   channel: IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL,
+  requireMainWindow: true,
   result: Schema.Array(DesktopEnvironmentBootstrapSchema),
   handler: Effect.fn("desktop.ipc.window.getLocalEnvironmentBootstraps")(function* () {
     const pool = yield* DesktopBackendPool.DesktopBackendPool;
@@ -184,6 +188,7 @@ function extractWslDistroFromEnvironmentId(envId: string): string | null {
 
 export const getLocalEnvironmentBearerToken = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.Void,
   result: Schema.String,
   handler: Effect.fn("desktop.ipc.window.getLocalEnvironmentBearerToken")(function* () {
@@ -194,6 +199,7 @@ export const getLocalEnvironmentBearerToken = DesktopIpc.makeIpcMethod({
 
 export const pickFolder = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PICK_FOLDER_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.UndefinedOr(PickFolderOptionsSchema),
   result: Schema.NullOr(Schema.String),
   handler: Effect.fn("desktop.ipc.window.pickFolder")(function* (options) {
@@ -265,6 +271,7 @@ export const pickFolder = DesktopIpc.makeIpcMethod({
 
 export const pickProjectFavicon = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PICK_PROJECT_FAVICON_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.UndefinedOr(Schema.String),
   result: Schema.NullOr(Schema.String),
   handler: Effect.fn("desktop.ipc.window.pickProjectFavicon")(function* (initialPath) {
@@ -339,6 +346,7 @@ export const showContextMenu = DesktopIpc.makeIpcMethod({
 
 export const openExternal = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.OPEN_EXTERNAL_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.String,
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.openExternal")(function* (url) {
@@ -349,6 +357,7 @@ export const openExternal = DesktopIpc.makeIpcMethod({
 
 export const openSystemSettings = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL,
+  requireMainWindow: true,
   payload: SystemSettingsPaneSchema,
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.openSystemSettings")(function* (pane) {
@@ -368,6 +377,7 @@ export const openSystemSettings = DesktopIpc.makeIpcMethod({
 
 export const probeRemoteEditors = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PROBE_REMOTE_EDITORS_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.Undefined,
   result: Schema.Array(EditorId),
   handler: Effect.fn("desktop.ipc.window.probeRemoteEditors")(function* () {
@@ -385,6 +395,7 @@ export const probeRemoteEditors = DesktopIpc.makeIpcMethod({
 
 export const pasteAsText = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PASTE_AS_TEXT_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.Undefined,
   result: Schema.Void,
   handler: Effect.fn("desktop.ipc.window.pasteAsText")(function* (_input, event) {
@@ -415,6 +426,7 @@ const PICKED_THEME_FILE_MAX_BYTES = 256 * 1024;
 
 export const pickThemeFiles = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PICK_THEME_FILES_CHANNEL,
+  requireMainWindow: true,
   payload: Schema.Undefined,
   result: Schema.NullOr(Schema.Array(PickedThemeFileSchema)),
   handler: Effect.fn("desktop.ipc.window.pickThemeFiles")(function* () {
@@ -458,6 +470,7 @@ export const pickThemeFiles = DesktopIpc.makeIpcMethod({
 
 export const checkSystemPermission = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.CHECK_SYSTEM_PERMISSION_CHANNEL,
+  requireMainWindow: true,
   payload: SystemSettingsPaneSchema,
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.checkSystemPermission")(function* () {

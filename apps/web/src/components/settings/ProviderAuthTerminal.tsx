@@ -1,4 +1,4 @@
-import type { ProviderAuthResponse } from "@t3tools/contracts";
+import type { ProviderAuthResponse } from "@alstead/contracts";
 import { useEffect, useRef, useState } from "react";
 import { GhosttyTerminalSurface } from "../../terminal/ghostty/surface";
 import { ensureLocalApi } from "../../localApi";
@@ -46,6 +46,16 @@ export default function ProviderAuthTerminal({
             .shell.openExternal(url)
             .catch(() => setError("Could not open the provider link."));
       },
+      onFatalError: (err) => {
+        if (disposed) return;
+        surface.current = null;
+        written.current = 0;
+        setError(
+          err.message
+            ? `The sign-in terminal crashed (${err.message}). Cancel and retry sign-in.`
+            : "The sign-in terminal crashed. Cancel and retry sign-in.",
+        );
+      },
     })
       .then((terminal) => {
         if (disposed) {
@@ -56,7 +66,11 @@ export default function ProviderAuthTerminal({
         terminal.write(latest.current.output);
         written.current = latest.current.offset;
       })
-      .catch(() => setError("Could not load the sign-in terminal. Cancel and retry sign-in."));
+      .catch(() => {
+        if (!disposed) {
+          setError("Could not load the sign-in terminal. Cancel and retry sign-in.");
+        }
+      });
     return () => {
       disposed = true;
       surface.current?.dispose();

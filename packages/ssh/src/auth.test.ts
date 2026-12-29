@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 
 import {
   buildSshAskpassHelperDescriptor,
@@ -45,10 +45,13 @@ describe("ssh auth", () => {
       const askpassPath = path.join(directory, "ssh-askpass.sh");
       assert.equal(env.SSH_ASKPASS, askpassPath);
       assert.equal(env.SSH_ASKPASS_REQUIRE, "force");
-      assert.equal(env.T3_SSH_AUTH_SECRET, "super-secret");
-      assert.equal(env.DISPLAY, "t3code");
+      assert.equal(env.ALSTEAD_SSH_AUTH_SECRET, "super-secret");
+      assert.equal(env.DISPLAY, "alstead");
       assert.equal(yield* fs.exists(askpassPath), true);
-      assert.include(yield* fs.readFileString(askpassPath), 'printf "%s\\n" "$T3_SSH_AUTH_SECRET"');
+      assert.include(
+        yield* fs.readFileString(askpassPath),
+        'printf "%s\\n" "$ALSTEAD_SSH_AUTH_SECRET"',
+      );
     }).pipe(
       Effect.provide(Layer.merge(NodeServices.layer, Layer.succeed(HostProcess.Platform, "linux"))),
       Effect.scoped,
@@ -71,5 +74,26 @@ describe("ssh auth", () => {
         ["ssh-askpass.cmd", "ssh-askpass.ps1"],
       );
     }),
+  );
+
+  it.effect("reuses the default askpass directory instead of leaking a new one per call", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const first = yield* buildSshChildEnvironment({
+        authSecret: "secret-1",
+        interactiveAuth: true,
+        baseEnv: {},
+      });
+      const second = yield* buildSshChildEnvironment({
+        authSecret: "secret-2",
+        interactiveAuth: true,
+        baseEnv: {},
+      });
+      assert.isDefined(first.SSH_ASKPASS);
+      assert.equal(path.dirname(first.SSH_ASKPASS!), path.dirname(second.SSH_ASKPASS!));
+      assert.include(first.SSH_ASKPASS!, "alstead-ssh-runtime-");
+    }).pipe(
+      Effect.provide(Layer.merge(NodeServices.layer, Layer.succeed(HostProcess.Platform, "linux"))),
+    ),
   );
 });

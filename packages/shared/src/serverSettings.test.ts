@@ -6,7 +6,7 @@ import {
   ProviderInstanceId,
   UsageLimitSourceId,
   type ServerProvider,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Duration from "effect/Duration";
 import { describe, expect, it } from "vite-plus/test";
 import { resolveServerBackgroundActivitySettings } from "./backgroundActivitySettings.ts";
@@ -25,6 +25,7 @@ import {
   resolveSourceControlWriterModelSelection,
   resolveProjectAgentBrowserAccess,
   resolveProjectAutoPull,
+  resolveSpeechPostProcessingAvailability,
   resolveSpeechPostProcessingModelSelection,
 } from "./serverSettings.ts";
 
@@ -1359,5 +1360,81 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
       applyServerSettingsPatch(pinned, { speechPostProcessingModelSelection: null })
         .speechPostProcessingModelSelection,
     ).toBeNull();
+  });
+
+  it("reports speech post-processing availability accurately for local and API models", () => {
+    const codexId = ProviderInstanceId.make("codex");
+    const localId = ProviderInstanceId.make("pi_local");
+    const codexReady = {
+      instanceId: codexId,
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-19T00:00:00.000Z",
+      models: [{ slug: "gpt-5.4-mini", name: "GPT-5.4 Mini", isCustom: false, capabilities: null }],
+      slashCommands: [],
+      skills: [],
+    } as const;
+    const localReady = {
+      instanceId: localId,
+      driver: ProviderDriverKind.make("pi"),
+      inference: "local",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-19T00:00:00.000Z",
+      models: [{ slug: "qwen-2.5", name: "Qwen 2.5", isCustom: false, capabilities: null }],
+      slashCommands: [],
+      skills: [],
+    } as const;
+
+    // No providers -> not ready
+    expect(resolveSpeechPostProcessingAvailability(DEFAULT_SERVER_SETTINGS, [])).toEqual({
+      ready: false,
+      reason: "no-provider",
+    });
+
+    // Ready default provider -> ready
+    expect(
+      resolveSpeechPostProcessingAvailability(DEFAULT_SERVER_SETTINGS, [codexReady] as never),
+    ).toEqual({
+      ready: true,
+      selection: DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
+    });
+
+    // Local provider marked & ready -> uses local model
+    const withLocal = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [localId]: {
+          driver: ProviderDriverKind.make("pi"),
+          enabled: true,
+          inference: "local" as const,
+          config: {},
+        },
+      },
+    };
+    expect(
+      resolveSpeechPostProcessingAvailability(withLocal, [codexReady, localReady] as never),
+    ).toEqual({
+      ready: true,
+      selection: { instanceId: localId, model: "qwen-2.5" },
+    });
+
+    // Local provider marked & down -> fails closed with no-local-model
+    expect(
+      resolveSpeechPostProcessingAvailability(withLocal, [
+        codexReady,
+        { ...localReady, status: "error" },
+      ] as never),
+    ).toEqual({
+      ready: false,
+      reason: "no-local-model",
+    });
   });
 });

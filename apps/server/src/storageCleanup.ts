@@ -2,7 +2,7 @@ import {
   GitCommandError,
   OrchestrationV2AppThreadJson,
   OrchestrationV2ProviderSessionJson,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type {
@@ -14,9 +14,9 @@ import type {
   WorktreeCleanupRules,
   StorageCleanupReport,
   StorageCleanupReportEntry,
-} from "@t3tools/contracts";
-import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
-import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
+} from "@alstead/contracts";
+import { resolveWorktreeCleanup } from "@alstead/shared/projectSettings";
+import { makeDrainableWorker } from "@alstead/shared/DrainableWorker";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Layer from "effect/Layer";
@@ -44,7 +44,7 @@ import * as TerminalManager from "./terminal/Manager.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 
 const decodeCleanupThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJson),
@@ -168,7 +168,7 @@ export class StorageCleanup extends Context.Service<
     readonly reports: Stream.Stream<StorageCleanupReport | null>;
     readonly drain: Effect.Effect<void>;
   }
->()("t3/storageCleanup") {}
+>()("@alstead/server/storageCleanup") {}
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
@@ -378,6 +378,124 @@ const make = Effect.gen(function* () {
       .split("\0")
       .find((entry) => entry !== "" && !/(^|\/)node_modules\/$/.test(entry));
     return file === undefined ? null : `has ignored files (${file})`;
+  });
+
+  const probeEntryKind = (target: string) =>
+    fs.readLink(target).pipe(
+      Effect.as("link" as const),
+      Effect.catchIf(
+        (error) =>
+          error.cause instanceof Error && "code" in error.cause && error.cause.code === "EINVAL",
+        () => Effect.succeed("not-link" as const),
+      ),
+      Effect.catchIf(
+        (error) =>
+          error.reason._tag === "NotFound" ||
+          (error.cause instanceof Error && "code" in error.cause && error.cause.code === "ENOENT"),
+        () => Effect.succeed("missing" as const),
+      ),
+    );
+
+  const stageUntrackedForRemoval = Effect.fn("StorageCleanup.stageUntrackedForRemoval")(function* (
+    worktreePath: string,
+  ) {
+    const listed = yield* git.execute({
+      operation: "StorageCleanup.listUntracked",
+      cwd: worktreePath,
+      args: ["ls-files", "--others", "-z", "--directory"],
+      maxOutputBytes: 4 * 1024 * 1024,
+    });
+    if (listed.stdoutTruncated) {
+      return yield* Effect.fail(
+        new GitCommandError({
+          operation: "StorageCleanup.listUntracked",
+          command: "git ls-files",
+          cwd: worktreePath,
+          detail: "untracked file list exceeds the inspection limit",
+        }),
+      );
+    }
+    const relativeEntries = listed.stdout
+      .split("\0")
+      .filter(Boolean)
+      .map((entry) => entry.replace(/\/+$/, ""))
+      .filter(Boolean);
+    if (relativeEntries.length === 0) return null;
+
+    const stagingDir = yield* fs.makeTempDirectory({
+      directory: path.dirname(worktreePath),
+      prefix: ".alstead-cleanup-",
+    });
+    const moved: Array<{ readonly source: string; readonly staged: string }> = [];
+    const restore = Effect.gen(function* () {
+      let incomplete = false;
+      for (const item of moved.toReversed()) {
+        const restored = yield* Effect.gen(function* () {
+          if ((yield* probeEntryKind(item.source)) !== "missing") {
+            incomplete = true;
+            yield* Effect.logWarning(
+              "storage cleanup could not restore staged entry because target already exists",
+              { source: item.source, staged: item.staged },
+            );
+            return;
+          }
+          yield* fs.makeDirectory(path.dirname(item.source), { recursive: true });
+          yield* fs.rename(item.staged, item.source);
+        }).pipe(
+          Effect.catch((error) => {
+            incomplete = true;
+            return Effect.logWarning("storage cleanup failed to restore staged entry", {
+              source: item.source,
+              staged: item.staged,
+              error,
+            });
+          }),
+        );
+        void restored;
+      }
+      if (!incomplete) {
+        yield* fs.remove(stagingDir, { recursive: true, force: true }).pipe(Effect.ignore);
+      }
+    });
+    const discard = fs.remove(stagingDir, { recursive: true, force: true }).pipe(Effect.ignore);
+
+    yield* Effect.gen(function* () {
+      for (const relative of relativeEntries) {
+        const source = path.resolve(worktreePath, relative);
+        const staged = path.resolve(stagingDir, relative);
+        if (!inside(worktreePath, source) || !inside(stagingDir, staged)) {
+          return yield* Effect.fail(
+            new GitCommandError({
+              operation: "StorageCleanup.stageUntracked",
+              command: "git ls-files",
+              cwd: worktreePath,
+              detail: `refusing to move path outside worktree: ${relative}`,
+            }),
+          );
+        }
+        if ((yield* probeEntryKind(source)) === "missing") continue;
+        yield* fs.makeDirectory(path.dirname(staged), { recursive: true });
+        yield* fs.rename(source, staged);
+        moved.push({ source, staged });
+      }
+    }).pipe(Effect.onError(() => restore));
+
+    return { restore, discard };
+  });
+
+  const isWorktreeLocked = Effect.fn("StorageCleanup.isWorktreeLocked")(function* (
+    worktreePath: string,
+  ) {
+    const gitDirResult = yield* git.execute({
+      operation: "StorageCleanup.worktreeGitDir",
+      cwd: worktreePath,
+      args: ["rev-parse", "--git-dir"],
+      allowNonZeroExit: true,
+    });
+    if (gitDirResult.exitCode !== 0) return false;
+    const gitDir = gitDirResult.stdout.trim();
+    if (gitDir.length === 0) return false;
+    return yield* fs.exists(path.join(path.resolve(worktreePath, gitDir), "locked"));
   });
 
   const cleanupGit = Effect.fn("StorageCleanup.cleanupGit")(function* (
@@ -635,15 +753,30 @@ const make = Effect.gen(function* () {
           )
         )
           return keep("settings changed since check");
-        // Clean only untracked files; Git must still refuse removal if a tracked
-        // edit arrives after our last status check.
-        if (settings.worktreeKeepWhen === "tracked-changes")
-          yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
-        yield* cleanupGit(
+        // Never run destructive `git clean -ffdx` in place before `git worktree
+        // remove` succeeds: stage untracked/ignored entries (including nested
+        // git repos) to a sibling directory via atomic rename, and restore them
+        // intact if worktree removal fails.
+        const locked =
+          settings.worktreeKeepWhen === "tracked-changes"
+            ? yield* isWorktreeLocked(worktreePath)
+            : false;
+        const staged =
+          settings.worktreeKeepWhen === "tracked-changes" && !locked
+            ? yield* stageUntrackedForRemoval(worktreePath)
+            : null;
+        const removeExit = yield* cleanupGit(
           project.workspaceRoot,
           ["-c", "status.showUntrackedFiles=normal", "worktree", "remove", worktreePath],
           "git worktree remove",
+        ).pipe(
+          Effect.tap(() => (staged !== null ? staged.discard : Effect.void)),
+          Effect.onError(() => (staged !== null ? staged.restore : Effect.void)),
+          Effect.exit,
         );
+        if (removeExit._tag === "Failure") {
+          return yield* Effect.failCause(removeExit.cause);
+        }
         entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
         yield* gitManager.invalidateStatus(project.workspaceRoot);
         // Preserve branch and path: ProviderTurnStartService recreates the checkout
@@ -688,6 +821,9 @@ const make = Effect.gen(function* () {
     ): Effect.fn.Return<void, PlatformError | ServerSettingsError> {
       for (const name of yield* fs.readDirectory(directory)) {
         const target = path.join(directory, name);
+        // Probe with readLink first so dangling symlinks and directory/file links
+        // are skipped safely without aborting the cleanup category.
+        if ((yield* probeEntryKind(target)) !== "not-link") continue;
         if ((yield* fs.realPath(target)) !== target || !inside(realRoot, target)) continue;
         const stat = yield* fs.stat(target);
         if (stat.type === "Directory" && rotatedLogs) {

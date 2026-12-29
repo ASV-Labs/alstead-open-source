@@ -1,6 +1,8 @@
 import {
   DEFAULT_TASK_ROUTING_POLICY,
   TASK_LANES,
+  isLocalProviderInstance,
+  isPrivateNetworkAddress,
   type AvailableLocalModel,
   type InferenceServerSnapshot,
   type LoadedLocalModel,
@@ -9,6 +11,7 @@ import {
   type MorningBriefSchedulePolicy,
   type MorningBriefSchedulePolicyPatch,
   type MorningBriefSnapshot,
+  type ProviderInstanceInference,
   type ProviderOptionDescriptor,
   type RoutingReceipt,
   type StakesCategory,
@@ -16,8 +19,8 @@ import {
   type TaskRoutingLaneModels,
   type TaskRoutingPolicy,
   type TaskRoutingPolicyPatch,
-} from "@t3tools/contracts";
-import { lexicalStakes } from "@t3tools/shared/stakesGuard";
+} from "@alstead/contracts";
+import { lexicalStakes } from "@alstead/shared/stakesGuard";
 
 const GIB = 1024 ** 3;
 
@@ -269,20 +272,27 @@ export const QUICK_RUN_RECIPES: readonly QuickRunRecipe[] = [
   {
     id: "private-local",
     title: "Private local chat",
-    description: "100% on-device local model — zero cloud model inference.",
-    prompt: "Using an on-device local model, help me work through ",
+    description: "Private local-network model — zero cloud model inference.",
+    prompt: "Using a private local model, help me work through ",
     suggestedLane: "quick",
     suggestedEffort: "QUICK",
     localOnly: true,
   },
 ] as const;
 
+export interface LocalQuickRunInferenceServerRef {
+  readonly enabled: boolean;
+  readonly baseUrl: string;
+}
+
 export interface LocalQuickRunProviderCandidate<TInstanceId extends string = string> {
   readonly enabled: boolean;
   readonly isAvailable: boolean;
   readonly instanceId: TInstanceId;
   readonly snapshot: {
+    readonly inference?: ProviderInstanceInference | undefined;
     readonly inferenceServerId?: string | undefined;
+    readonly inferenceServer?: LocalQuickRunInferenceServerRef | undefined;
   };
   readonly models: ReadonlyArray<{
     readonly slug: string;
@@ -295,31 +305,81 @@ export interface LocalQuickRunTarget<TInstanceId extends string = string> {
   readonly model: string;
 }
 
+export interface LocalQuickRunResolutionOptions<TInstanceId extends string = string> {
+  readonly inferenceServersById?:
+    | Readonly<Record<string, LocalQuickRunInferenceServerRef>>
+    | undefined;
+  readonly selectableTargets?: ReadonlyArray<LocalQuickRunTarget<TInstanceId>> | undefined;
+}
+
 /**
  * Resolves an enabled, available on-device inference provider + model for
- * `localOnly` Quick Runs. Returns `null` when only cloud providers are
- * available so a local-only Quick Run can never silently route to the cloud (F-04).
+ * `localOnly` Quick Runs using the canonical `isLocalProviderInstance` rule
+ * (explicit `inference: "cloud"` always wins; unmarked server links count only
+ * on private networks). Returns `null` when no verified local selectable model
+ * exists so a local-only Quick Run can never silently route to the cloud (F-04).
  */
 export function resolveLocalQuickRunTarget<TInstanceId extends string>(
   entries: ReadonlyArray<LocalQuickRunProviderCandidate<TInstanceId>>,
+  options?: LocalQuickRunResolutionOptions<TInstanceId>,
 ): LocalQuickRunTarget<TInstanceId> | null {
-  const localEntry = entries.find(
-    (entry) =>
-      entry.enabled &&
-      entry.isAvailable &&
-      entry.snapshot.inferenceServerId !== undefined &&
-      entry.models.length > 0,
-  );
-  if (!localEntry) return null;
-  const localModel =
-    localEntry.models.find((candidate) => candidate.isDefault)?.slug ??
-    localEntry.models[0]?.slug ??
-    null;
-  if (!localModel) return null;
-  return {
-    instanceId: localEntry.instanceId,
-    model: localModel,
-  };
+  const selectableSet =
+    options?.selectableTargets !== undefined
+      ? new Set(
+          options.selectableTargets.map((target) => `${target.instanceId}\u0000${target.model}`),
+        )
+      : null;
+
+  for (const entry of entries) {
+    if (!entry.enabled || !entry.isAvailable || entry.models.length === 0) {
+      continue;
+    }
+
+    const serverId = entry.snapshot.inferenceServerId;
+    const serversById =
+      serverId !== undefined && entry.snapshot.inferenceServer !== undefined
+        ? {
+            ...options?.inferenceServersById,
+            [serverId]: entry.snapshot.inferenceServer,
+          }
+        : options?.inferenceServersById;
+
+    const isLocal = isLocalProviderInstance(
+      {
+        ...(entry.snapshot.inference !== undefined ? { inference: entry.snapshot.inference } : {}),
+        ...(serverId !== undefined ? { inferenceServerId: serverId as never } : {}),
+      },
+      serversById,
+    );
+    if (!isLocal) {
+      continue;
+    }
+
+    const candidateModels =
+      selectableSet === null
+        ? entry.models
+        : entry.models.filter((candidate) =>
+            selectableSet.has(`${entry.instanceId}\u0000${candidate.slug}`),
+          );
+    if (candidateModels.length === 0) {
+      continue;
+    }
+
+    const localModel =
+      candidateModels.find((candidate) => candidate.isDefault)?.slug ??
+      candidateModels[0]?.slug ??
+      null;
+    if (!localModel) {
+      continue;
+    }
+
+    return {
+      instanceId: entry.instanceId,
+      model: localModel,
+    };
+  }
+
+  return null;
 }
 
 export type QuickRunEvaluation<TInstanceId extends string = string> =
@@ -343,16 +403,17 @@ export function evaluateQuickRunSelection<TInstanceId extends string>(
   recipe: QuickRunRecipe,
   entries: ReadonlyArray<LocalQuickRunProviderCandidate<TInstanceId>>,
   hasTelemetryLocalModel = false,
+  options?: LocalQuickRunResolutionOptions<TInstanceId>,
 ): QuickRunEvaluation<TInstanceId> {
-  const localTarget = resolveLocalQuickRunTarget(entries);
+  const localTarget = resolveLocalQuickRunTarget(entries, options);
   if (recipe.localOnly && localTarget === null) {
     return {
       kind: "blocked-no-local",
       recipe,
       title: "Private local chat requires a local model",
       message: hasTelemetryLocalModel
-        ? "A local inference server is detected, but its provider entry is disabled or unavailable on this computer. Enable it in Local Compute settings before running Private local chat so nothing is sent to a cloud model."
-        : "No local inference server (such as Ollama or LM Studio) is linked on this computer. Link a local model server first so Private local chat never falls back to cloud model inference.",
+        ? "A local inference server is detected, but its provider entry is disabled, unavailable, or not selectable on this computer. Enable it in Local Compute settings before running Private local chat so nothing is sent to a cloud model."
+        : "No local inference server (such as Ollama or LM Studio on a private network) is linked on this computer. Link a local model server first so Private local chat never falls back to cloud model inference.",
     };
   }
   return {
@@ -366,7 +427,10 @@ export function deriveAvailableLocalModelsFromServers(
   servers: ReadonlyArray<InferenceServerSnapshot>,
 ): ReadonlyArray<AvailableLocalModel> {
   return servers
-    .filter((server) => server.enabled && server.status === "ready")
+    .filter(
+      (server) =>
+        server.enabled && server.status === "ready" && isPrivateNetworkAddress(server.baseUrl),
+    )
     .flatMap((server) =>
       server.models.map((model) => ({
         serverId: server.id,

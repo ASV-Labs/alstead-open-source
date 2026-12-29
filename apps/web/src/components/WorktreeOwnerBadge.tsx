@@ -1,9 +1,9 @@
-import type { CoworkAccessTier, CoworkGuestSession } from "@t3tools/contracts";
+import type { CoworkAccessTier, CoworkGuestSession } from "@alstead/contracts";
 import {
   isGuestWorktreeBranch,
   normalizeHandle,
   parseGuestBranchOwner,
-} from "@t3tools/shared/agentAttribution";
+} from "@alstead/shared/agentAttribution";
 import { BanIcon, ShieldAlertIcon, SnowflakeIcon, UsersIcon } from "lucide-react";
 import { memo } from "react";
 

@@ -1,9 +1,14 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { it as effectIt } from "@effect/vitest";
 import {
   DEFAULT_BROWSER_PROFILE_ID,
   INCOGNITO_BROWSER_PROFILE_ID,
   PreviewAutomationStatus,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -142,5 +147,66 @@ describe("preview IPC methods", () => {
         loading: false,
       }),
     ).toThrow();
+  });
+
+  it("confines artifact paths via realpath and blocks symlink escapes", async () => {
+    const tempRoot = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "alstead-artifact-sec-"));
+    try {
+      const artifactDir = NodePath.join(tempRoot, "browser-artifacts");
+      const outsideDir = NodePath.join(tempRoot, "outside");
+      await NodeFSP.mkdir(artifactDir, { recursive: true });
+      await NodeFSP.mkdir(outsideDir, { recursive: true });
+
+      const validFile = NodePath.join(artifactDir, "shot.png");
+      const outsideSecret = NodePath.join(outsideDir, "secret.txt");
+      await NodeFSP.writeFile(validFile, "png-bytes");
+      await NodeFSP.writeFile(outsideSecret, "top-secret");
+
+      const escapeSymlink = NodePath.join(artifactDir, "escape.png");
+      await NodeFSP.symlink(outsideSecret, escapeSymlink);
+
+      const escapeDirSymlink = NodePath.join(artifactDir, "linked-dir");
+      await NodeFSP.symlink(outsideDir, escapeDirSymlink);
+
+      const intraSymlink = NodePath.join(artifactDir, "alias.png");
+      await NodeFSP.symlink(validFile, intraSymlink);
+
+      const expectedRealValid = await NodeFSP.realpath(validFile);
+      expect(await PreviewManager.resolveConfinedArtifactPath(artifactDir, validFile)).toBe(
+        expectedRealValid,
+      );
+      expect(
+        await PreviewManager.resolveConfinedArtifactPath(
+          artifactDir,
+          NodePath.join(artifactDir, "..", "outside", "secret.txt"),
+        ),
+      ).toBeNull();
+      expect(
+        await PreviewManager.resolveConfinedArtifactPath(artifactDir, escapeSymlink),
+      ).toBeNull();
+      expect(
+        await PreviewManager.resolveConfinedArtifactPath(
+          artifactDir,
+          NodePath.join(escapeDirSymlink, "secret.txt"),
+        ),
+      ).toBeNull();
+      expect(
+        await PreviewManager.resolveConfinedArtifactPath(artifactDir, intraSymlink),
+      ).toBeNull();
+      expect(
+        await PreviewManager.resolveConfinedArtifactPath(artifactDir, `${validFile}\0.png`),
+      ).toBeNull();
+      expect(await PreviewManager.resolveConfinedArtifactPath(artifactDir, artifactDir)).toBeNull();
+    } finally {
+      await NodeFSP.rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("Picture-in-Picture data URL enforces script-src 'none' with zero inline scripts (BLOCKER-5)", () => {
+    const dataUrl = PreviewManager.buildPreviewPictureInPictureDataUrl();
+    const html = decodeURIComponent(dataUrl.replace(/^data:text\/html;charset=utf-8,/, ""));
+    expect(html).toContain("script-src 'none'");
+    expect(html).not.toMatch(/script-src[^"]*unsafe-inline/i);
+    expect(html).not.toMatch(/<script\b/i);
   });
 });

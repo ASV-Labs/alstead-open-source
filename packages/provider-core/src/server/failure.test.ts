@@ -1,17 +1,20 @@
 import { assert, it } from "@effect/vitest";
 import {
   NodeId,
+  OrchestrationV2ProviderFailure,
   ProviderDriverKind,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import {
+  classifyProviderFailure,
   extractProviderFailureDetail,
   isNonRetryableSessionOpenError,
   makeProviderFailure,
@@ -21,7 +24,7 @@ import {
   ContextHandoffBudgetError,
 } from "./failure.ts";
 import * as IdAllocator from "./IdAllocator.ts";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
 
 it("redacts credentials and URL secrets from provider failures", () => {
   const failure = makeProviderFailure({
@@ -369,4 +372,128 @@ it("classifies non-retryable session-open errors and keeps transient errors retr
       cause: new Error("database unavailable"),
     }),
   );
+});
+
+it("classifies rate limits with Retry-After seconds, HTTP dates, and resetAt", () => {
+  const nowMs = Date.parse("2026-08-10T12:00:00.000Z");
+
+  const withRetryAfterSeconds = classifyProviderFailure(
+    {
+      status: 429,
+      message: "Too Many Requests",
+      headers: { "Retry-After": "90" },
+    },
+    { nowMs },
+  );
+  assert.equal(withRetryAfterSeconds.category, "rate_limit");
+  assert.equal(withRetryAfterSeconds.failureClass, "usage_limit");
+  assert.equal(withRetryAfterSeconds.authRequired, false);
+  assert.equal(withRetryAfterSeconds.retryable, true);
+  assert.equal(withRetryAfterSeconds.resetAt, "2026-08-10T12:01:30.000Z");
+  assert.equal(withRetryAfterSeconds.failure.class, "usage_limit");
+  assert.equal(withRetryAfterSeconds.failure.resetAt, "2026-08-10T12:01:30.000Z");
+  assert.equal(withRetryAfterSeconds.failure.retryable, true);
+  assert.isTrue(Schema.is(OrchestrationV2ProviderFailure)(withRetryAfterSeconds.failure));
+
+  const withHttpDate = classifyProviderFailure(
+    {
+      response: {
+        status: 429,
+        headers: new Headers({ "retry-after": "Mon, 10 Aug 2026 12:05:00 GMT" }),
+      },
+      message: "Rate limit exceeded",
+    },
+    { nowMs },
+  );
+  assert.equal(withHttpDate.failureClass, "usage_limit");
+  assert.equal(withHttpDate.resetAt, "2026-08-10T12:05:00.000Z");
+  assert.equal(withHttpDate.failure.resetAt, "2026-08-10T12:05:00.000Z");
+
+  const withTextHint = classifyProviderFailure(
+    new Error("Rate limit hit; try again in 45 seconds"),
+    { nowMs },
+  );
+  assert.equal(withTextHint.category, "rate_limit");
+  assert.equal(withTextHint.resetAt, "2026-08-10T12:00:45.000Z");
+});
+
+it("classifies auth failures (401/403, ACP -32000, invalid API key) with authRequired=true", () => {
+  for (const cause of [
+    { status: 401, message: "Unauthorized: invalid API key sk-secret1234567890123456" },
+    { statusCode: 403, message: "Forbidden" },
+    { _tag: "AcpRequestError", code: -32000, errorMessage: "Authentication required" },
+    new Error("Authentication failed: invalid credentials"),
+  ]) {
+    const classified = classifyProviderFailure(cause);
+    assert.equal(classified.category, "auth_required");
+    assert.equal(classified.failureClass, "permission_error");
+    assert.equal(classified.authRequired, true);
+    assert.equal(classified.retryable, false);
+    assert.isTrue(Schema.is(OrchestrationV2ProviderFailure)(classified.failure));
+    assert.notInclude(classified.failure.message, "sk-secret1234567890123456");
+  }
+});
+
+it("classifies validation/invalid-model errors as non-retryable and transport/timeout as retryable", () => {
+  const invalidModel = classifyProviderFailure({
+    _tag: "AcpRequestError",
+    code: -32602,
+    method: "session/set_model",
+    errorMessage: "Unsupported model 'gpt-99'",
+  });
+  assert.equal(invalidModel.category, "validation");
+  assert.equal(invalidModel.failureClass, "validation_error");
+  assert.equal(invalidModel.retryable, false);
+  assert.equal(invalidModel.authRequired, false);
+  assert.isTrue(Schema.is(OrchestrationV2ProviderFailure)(invalidModel.failure));
+
+  const timeout = classifyProviderFailure(
+    Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" }),
+  );
+  assert.equal(timeout.category, "timeout");
+  assert.equal(timeout.failureClass, "transport_error");
+  assert.equal(timeout.retryable, true);
+  assert.isTrue(Schema.is(OrchestrationV2ProviderFailure)(timeout.failure));
+
+  const transport = classifyProviderFailure({ status: 503, message: "Service Unavailable" });
+  assert.equal(transport.category, "transport");
+  assert.equal(transport.failureClass, "transport_error");
+  assert.equal(transport.retryable, true);
+  assert.isTrue(Schema.is(OrchestrationV2ProviderFailure)(transport.failure));
+
+  const connRefusedText = classifyProviderFailure(new Error("connect ECONNREFUSED 127.0.0.1:8080"));
+  assert.equal(connRefusedText.category, "transport");
+  assert.equal(connRefusedText.retryable, false);
+
+  const localFsPermissionDenied = classifyProviderFailure(
+    Object.assign(new Error("EACCES: permission denied, open '/etc/shadow'"), { code: "EACCES" }),
+  );
+  assert.notEqual(localFsPermissionDenied.category, "auth_required");
+  assert.equal(localFsPermissionDenied.authRequired, false);
+  assert.equal(localFsPermissionDenied.category, "validation");
+  assert.equal(localFsPermissionDenied.retryable, false);
+
+  const plainAccessDenied = classifyProviderFailure(
+    new Error("fs.readFile failed: access denied on /var/log/protected.log"),
+  );
+  assert.notEqual(plainAccessDenied.category, "auth_required");
+  assert.equal(plainAccessDenied.authRequired, false);
+});
+
+it("redacts GitHub, GitLab, Google, AWS, and xAI tokens from provider failure messages", () => {
+  const ghp = ["ghp", "1234567890abcdefABCDEF"].join("_");
+  const gho = ["gho", "abcdef1234567890ABCDEF"].join("_");
+  const pat = ["github", "pat", "11AAAAAA_0123456789abcdef"].join("_");
+  const glpat = ["glpat", "abcdef1234567890ABCD"].join("-");
+  const aiza = ["AIza", "SyA1234567890abcdefghijk"].join("");
+  const akia = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+  const xai = ["xai", "1234567890abcdefghij"].join("-");
+
+  const classified = classifyProviderFailure(
+    new Error(`Leaked tokens: ${ghp} ${gho} ${pat} ${glpat} ${aiza} ${akia} ${xai}`),
+  );
+  for (const secret of [ghp, gho, pat, glpat, aiza, akia, xai]) {
+    assert.notInclude(classified.failure.message, secret);
+  }
+  assert.include(classified.failure.message, "[REDACTED]");
 });

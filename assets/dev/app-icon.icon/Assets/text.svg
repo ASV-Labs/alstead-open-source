@@ -1,3 +1,7 @@
 <svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <path fill-rule="evenodd" clip-rule="evenodd" d="M20 60L64 28L108 60V100H20V60ZM41 58H52V74H76V58H87V100H76V83H52V100H41V58Z" fill="white"/>
+  <g transform="translate(20.8 28) scale(1.2)">
+    <path d="M28 0H45L72 60H54Z" fill="white" fill-opacity="0.72"/>
+    <path d="M23 43H42L48 54H17Z" fill="white"/>
+    <path d="M28 0H45L17 60H0Z" fill="white"/>
+  </g>
 </svg>

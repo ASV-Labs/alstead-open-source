@@ -7,12 +7,14 @@ import {
   ThreadId,
   type Agent,
   type BoardCard,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import {
   cardPrompt,
+  collectDescendantCardsDepthFirst,
   effectivePermissionMode,
   isPendingChildCard,
+  isWorktreeFallbackError,
   minPermissionMode,
   outcomeForRun,
   planDispatch,
@@ -324,5 +326,52 @@ describe("validateAssignFromChat", () => {
 
   it("only hands cards to an agent on the chat's project", () => {
     expect(assign([], "Otto")).toMatchObject({ ok: false, message: "Otto isn't on this project." });
+  });
+});
+
+describe("collectDescendantCardsDepthFirst", () => {
+  it("returns descendants in bottom-up depth-first order (grandchildren before children)", () => {
+    const root = card({ id: BoardCardId.make("card-root"), createdAt: "2026-12-09T09:00:00.000Z" });
+    const childA = card({
+      id: BoardCardId.make("card-a"),
+      parentCardId: root.id,
+      createdAt: "2026-12-09T09:01:00.000Z",
+    });
+    const childB = card({
+      id: BoardCardId.make("card-b"),
+      parentCardId: root.id,
+      createdAt: "2026-12-09T09:02:00.000Z",
+    });
+    const grandA1 = card({
+      id: BoardCardId.make("card-a1"),
+      parentCardId: childA.id,
+      createdAt: "2026-12-09T09:03:00.000Z",
+    });
+    const descendants = collectDescendantCardsDepthFirst(root.id, [root, childB, grandA1, childA]);
+    expect(descendants.map((c) => c.id)).toEqual([grandA1.id, childA.id, childB.id]);
+  });
+});
+
+describe("isWorktreeFallbackError", () => {
+  it("matches only genuine non-git / unborn-HEAD errors without masking transient git lock or disk failures", () => {
+    expect(isWorktreeFallbackError({ _tag: "ThreadLaunchBaseRefError" })).toBe(true);
+    expect(
+      isWorktreeFallbackError({
+        _tag: "ThreadLaunchError",
+        operation: "provision-worktree",
+        cause: new Error("fatal: not a git repository"),
+      }),
+    ).toBe(true);
+    expect(isWorktreeFallbackError(new Error("fatal: invalid reference: HEAD"))).toBe(true);
+    // Must NOT fall back to root on transient lock, disk-full, or auth errors!
+    expect(
+      isWorktreeFallbackError({
+        _tag: "ThreadLaunchError",
+        operation: "provision-worktree",
+        cause: new Error("fatal: Unable to create '.git/index.lock': File exists"),
+      }),
+    ).toBe(false);
+    expect(isWorktreeFallbackError(new Error("ENOSPC: no space left on device"))).toBe(false);
+    expect(isWorktreeFallbackError(new Error("401 unauthorized API key"))).toBe(false);
   });
 });

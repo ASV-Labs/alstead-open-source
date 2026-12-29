@@ -5,7 +5,7 @@ import {
   ProviderInstanceId,
   type InferenceDiscoveredServer,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import {
   findServerRequestOutcome,

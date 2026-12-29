@@ -25,7 +25,7 @@ set -euo pipefail
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 signed=${SIGNED:?}
 notarize=${NOTARIZE:?}
-version=${T3CODE_DESKTOP_VERSION:?}
+version=${ALSTEAD_DESKTOP_VERSION:?}
 feed_url=${UPDATE_FEED_URL?UPDATE_FEED_URL must be set (empty means no update feed)}
 runtime_url=${RUNTIME_RELEASE_URL-}
 runtime_sums=${RUNTIME_SHA256SUMS-}
@@ -50,14 +50,14 @@ unset CSC_LINK CSC_KEY_PASSWORD CSC_NAME CSC_KEYCHAIN \
   APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID \
   APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER \
   APPLE_KEYCHAIN APPLE_KEYCHAIN_PROFILE \
-  T3CODE_DESKTOP_SIGNED T3CODE_DESKTOP_ARCH T3CODE_DESKTOP_OUTPUT_DIR \
-  T3CODE_DESKTOP_UPDATE_URL T3CODE_DESKTOP_UPDATE_REPOSITORY \
-  T3CODE_RELEASE_BASE_URL T3CODE_RELEASE_SHA256SUMS_FILE T3CODE_RELEASE_SIGNING_PUBLIC_KEY \
-  T3CODE_MACOS_PROVISIONING_PROFILE T3CODE_APPLE_TEAM_ID
+  ALSTEAD_DESKTOP_SIGNED ALSTEAD_DESKTOP_ARCH ALSTEAD_DESKTOP_OUTPUT_DIR \
+  ALSTEAD_DESKTOP_UPDATE_URL ALSTEAD_DESKTOP_UPDATE_REPOSITORY \
+  ALSTEAD_RELEASE_BASE_URL ALSTEAD_RELEASE_SHA256SUMS_FILE ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY \
+  ALSTEAD_MACOS_PROVISIONING_PROFILE ALSTEAD_APPLE_TEAM_ID
 
-export T3CODE_DESKTOP_VERSION="$version"
+export ALSTEAD_DESKTOP_VERSION="$version"
 if [ -n "$feed_url" ]; then
-  export T3CODE_DESKTOP_UPDATE_URL="$feed_url"
+  export ALSTEAD_DESKTOP_UPDATE_URL="$feed_url"
   echo "desktop build: update feed $feed_url"
 else
   echo "desktop build: no update feed"
@@ -83,16 +83,16 @@ if [ -n "$runtime_url" ] || [ -n "$runtime_sums" ]; then
     echo "RUNTIME_SIGNING_PUBLIC_KEY must be set with a runtime source; servers refuse unsigned downloads" >&2
     exit 1
   fi
-  export T3CODE_RELEASE_BASE_URL="$runtime_url"
-  export T3CODE_RELEASE_SHA256SUMS_FILE="$runtime_sums"
-  export T3CODE_RELEASE_SIGNING_PUBLIC_KEY="$runtime_signing_key"
+  export ALSTEAD_RELEASE_BASE_URL="$runtime_url"
+  export ALSTEAD_RELEASE_SHA256SUMS_FILE="$runtime_sums"
+  export ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY="$runtime_signing_key"
   echo "desktop build: server runtime source $runtime_url"
 else
   echo "desktop build: no server runtime source"
 fi
 
 # The x64 resource monitor is cross-compiled. Fail now rather than after the arm64 build.
-if [ "${T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR-}" != "true" ] && command -v rustup >/dev/null 2>&1; then
+if [ "${ALSTEAD_DESKTOP_REUSE_RESOURCE_MONITOR-}" != "true" ] && command -v rustup >/dev/null 2>&1; then
   if ! rustup target list --installed | grep -qx 'x86_64-apple-darwin'; then
     echo "the x64 build needs the x86_64-apple-darwin Rust target; run" >&2
     echo "  rustup target add x86_64-apple-darwin" >&2
@@ -144,7 +144,7 @@ else
     echo "signed build has neither a temporary keychain nor CSC_LINK" >&2
     exit 1
   fi
-  export T3CODE_DESKTOP_SIGNED=true
+  export ALSTEAD_DESKTOP_SIGNED=true
   echo "desktop build: signed; notarization=${notarize}"
 fi
 
@@ -157,7 +157,7 @@ for arch in "${arches[@]}"; do
     bash "$script_dir/release-mac-keychain.sh" unlock
   fi
   echo "desktop build: $arch into $arch_dir"
-  T3CODE_DESKTOP_OUTPUT_DIR="$arch_dir" vp run "dist:desktop:dmg:$arch"
+  ALSTEAD_DESKTOP_OUTPUT_DIR="$arch_dir" vp run "dist:desktop:dmg:$arch"
 
   base="Alstead-Workshop-${version}-${arch}"
   for name in "$base.dmg" "$base.zip" "$base.zip.blockmap"; do

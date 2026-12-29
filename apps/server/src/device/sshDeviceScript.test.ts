@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalFetchInEffect:off - verifies generated remote scripts using real shell and Node processes.
 import * as Effect from "effect/Effect";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
@@ -56,6 +56,9 @@ describe("remote helper lifecycle", () => {
         const bin = NodePath.join(home, "bin");
         await NodeFSP.mkdir(bin);
         await NodeFSP.writeFile(NodePath.join(bin, "adb"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        await NodeFSP.writeFile(NodePath.join(bin, "xcrun"), "#!/bin/sh\nexit 0\n", {
+          mode: 0o755,
+        });
         const root = NodePath.join(home, ".haven/device");
         const hubDir = NodePath.join(root, `tools/expo-device-hub@${DEVICE_HUB_VERSION}`);
         const agentDir = NodePath.join(root, `tools/agent-device@${AGENT_DEVICE_VERSION}`);
@@ -224,6 +227,36 @@ else { const child=spawn(process.execPath,[path.join(path.dirname(process.argv[1
         } finally {
           await invoke("one", "stop").catch(() => {});
           await invoke("two", "stop").catch(() => {});
+          await NodeFSP.rm(home, { recursive: true, force: true });
+        }
+      });
+    }),
+  );
+
+  it.effect("stop skips xcrun and adb platform probing", () =>
+    Effect.gen(function* () {
+      if ((yield* HostProcess.Platform) === "win32") return;
+      yield* Effect.promise(async () => {
+        const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-remote-stop-"));
+        const bin = NodePath.join(home, "bin");
+        const marker = NodePath.join(home, "probed");
+        try {
+          await NodeFSP.mkdir(bin);
+          for (const cmd of ["xcrun", "adb"]) {
+            await NodeFSP.writeFile(
+              NodePath.join(bin, cmd),
+              `#!/bin/sh\necho ${cmd} >> ${JSON.stringify(marker)}\nsleep 10\n`,
+              { mode: 0o755 },
+            );
+          }
+          const script = NodePath.join(home, "stop.cjs");
+          await NodeFSP.writeFile(script, remoteDeviceScript("owner-stop", "stop"));
+          await exec(process.execPath, [script], {
+            env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` },
+            timeout: 5_000,
+          });
+          await expect(NodeFSP.stat(marker)).rejects.toThrow();
+        } finally {
           await NodeFSP.rm(home, { recursive: true, force: true });
         }
       });

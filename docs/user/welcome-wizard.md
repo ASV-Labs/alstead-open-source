@@ -33,13 +33,16 @@ If Workshop cannot read your saved settings, it shows **Could not read settings*
 Select **Retry** after storage becomes available. Setup does not replace
 unreadable settings with defaults.
 
-## Check your agents
+## Connect your providers
 
-Workshop checks each selected computer for Claude Code and Codex. If an agent is
-not installed or signed in, select its action to open a terminal with the
-correct command ready to run. Install uses the vendor's own installer, which
-keeps **Update now** working in Settings. Other providers can be enabled in
-Settings.
+Workshop populates four primary providers directly in initial setup for each selected computer:
+
+- **Codex (ChatGPT):** Connect through managed ChatGPT sign-in or switch to **Use existing CLI** to install or run `codex login`.
+- **Claude Code:** Sign in through Claude's in-app flow when installed, or open the inline setup terminal to install Claude Code.
+- **Grok:** Disabled by default on fresh installs; select **Enable** to probe Grok on the computer, then **Install** (`irm https://x.ai/cli/install.ps1 | iex` on Windows / `curl -fsSL https://x.ai/cli/install.sh | bash` on macOS & Linux) or **Sign in** (`grok login`) in the inline terminal.
+- **Gemini (Antigravity):** Disabled by default on fresh installs; select **Enable** to expand the managed Antigravity runtime installer and Google / Gemini API key sign-in right inside the wizard.
+
+Install uses each vendor's own installer or managed runtime, which keeps **Update now** working in Settings. Additional providers (Cursor, OpenCode, Hermes `hermes-acp`, Pi, Muse, and ACP Registry agents) can be enabled anytime in **Settings → Providers**.
 
 The setup terminal uses the home directory and environment configured for the
 selected provider instance. Sensitive values remain redacted in Settings and

@@ -17,7 +17,7 @@ describe("DesktopEarlyElectronStartup", () => {
 
   it("reads the persisted linux password-store preference before Electron is ready", () => {
     const preference = resolveEarlyLinuxPasswordStorePreference({
-      env: { T3CODE_HOME: "/home/user/.t3-test" },
+      env: { ALSTEAD_HOME: "/home/user/.t3-test" },
       homeDirectory: "/home/user",
       joinPath,
       pathExists: freshHome,
@@ -32,7 +32,7 @@ describe("DesktopEarlyElectronStartup", () => {
 
   it("accepts JSONC in the early desktop settings file", () => {
     const preference = resolveEarlyLinuxPasswordStorePreference({
-      env: { T3CODE_HOME: "/home/user/.t3-test" },
+      env: { ALSTEAD_HOME: "/home/user/.t3-test" },
       homeDirectory: "/home/user",
       joinPath,
       pathExists: freshHome,
@@ -61,7 +61,7 @@ describe("DesktopEarlyElectronStartup", () => {
 
   it("preserves absolute root paths when resolving early settings", () => {
     const preference = resolveEarlyLinuxPasswordStorePreference({
-      env: { T3CODE_HOME: "/" },
+      env: { ALSTEAD_HOME: "/" },
       homeDirectory: "/home/user",
       joinPath,
       pathExists: freshHome,
@@ -77,7 +77,7 @@ describe("DesktopEarlyElectronStartup", () => {
   it("resolves the early linux Electron switches", () => {
     const options = resolveEarlyLinuxElectronOptions({
       env: {
-        T3CODE_HOME: "/home/user/.t3-test",
+        ALSTEAD_HOME: "/home/user/.t3-test",
         XDG_CURRENT_DESKTOP: "niri",
         VITE_DEV_SERVER_URL: "http://127.0.0.1:5173",
       },
@@ -115,12 +115,12 @@ describe("DesktopEarlyElectronStartup", () => {
     assert.equal(preference, "kwallet");
   });
 
-  it("reads ALSTEAD_WORKSHOP_HOME before HAVEN_HOME and T3CODE_HOME", () => {
+  it("reads ALSTEAD_WORKSHOP_HOME before HAVEN_HOME and ALSTEAD_HOME", () => {
     const preference = resolveEarlyLinuxPasswordStorePreference({
       env: {
         ALSTEAD_WORKSHOP_HOME: "/data/workshop",
         HAVEN_HOME: "/data/haven",
-        T3CODE_HOME: "/data/t3",
+        ALSTEAD_HOME: "/data/t3",
       },
       homeDirectory: "/home/user",
       joinPath,
@@ -151,10 +151,10 @@ describe("DesktopEarlyElectronStartup", () => {
     assert.equal(preference, "kwallet");
   });
 
-  it("treats whitespace-only T3CODE_HOME as unconfigured in development", () => {
+  it("treats whitespace-only ALSTEAD_HOME as unconfigured in development", () => {
     const preference = resolveEarlyLinuxPasswordStorePreference({
       env: {
-        T3CODE_HOME: "   ",
+        ALSTEAD_HOME: "   ",
         VITE_DEV_SERVER_URL: "http://127.0.0.1:5173",
       },
       homeDirectory: "/home/user",

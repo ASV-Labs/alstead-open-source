@@ -70,3 +70,48 @@ export function accessTokenWhileUnrefreshed(
 ): string | null {
   return session.access && session.expiresAt > now ? session.access : null;
 }
+
+/** Maximum accepted OAuth token lifetime (one year in seconds). */
+const MAX_EXPIRES_IN_SECONDS = 365 * 24 * 60 * 60;
+
+/** Validate the token endpoint payload and reject empty tokens or unreasonable lifetimes. */
+export function parseTokenEndpointResponse(result: unknown): {
+  readonly access_token: string;
+  readonly refresh_token: string;
+  readonly expires_in: number;
+} {
+  if (typeof result !== "object" || result === null) {
+    throw new Error("Invalid Alstead response");
+  }
+  const record = result as {
+    access_token?: unknown;
+    refresh_token?: unknown;
+    expires_in?: unknown;
+  };
+  if (
+    typeof record.access_token !== "string" ||
+    record.access_token.trim().length === 0 ||
+    typeof record.refresh_token !== "string" ||
+    record.refresh_token.trim().length === 0 ||
+    typeof record.expires_in !== "number" ||
+    !Number.isFinite(record.expires_in) ||
+    record.expires_in <= 0 ||
+    record.expires_in > MAX_EXPIRES_IN_SECONDS ||
+    !Number.isFinite(record.expires_in * 1000)
+  ) {
+    throw new Error("Invalid Alstead response");
+  }
+  return {
+    access_token: record.access_token,
+    refresh_token: record.refresh_token,
+    expires_in: record.expires_in,
+  };
+}
+
+/** Prefer the newest rotated refresh token when revoking on sign-out. */
+export function selectRevocationRefreshToken(
+  latestRefresh: string | null,
+  sessionRefresh: string | null | undefined,
+): string | null {
+  return latestRefresh ?? sessionRefresh ?? null;
+}

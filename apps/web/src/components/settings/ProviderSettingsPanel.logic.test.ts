@@ -4,7 +4,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -15,6 +15,7 @@ import {
   resolvePrimaryOperateAccess,
   resolveRemoteOperateAccess,
   resolveSelectedProviderEnvironmentId,
+  validateSettingsProvidersSearch,
 } from "./ProviderSettingsPanel.logic";
 
 const primaryId = EnvironmentId.make("primary");
@@ -114,6 +115,40 @@ describe("provider environment access", () => {
         operateAccess: "denied",
       }),
     ).toEqual({ kind: "read-only" });
+  });
+
+  it("drops malformed environmentId and instanceId search params without throwing", () => {
+    expect(
+      validateSettingsProvidersSearch({
+        environmentId: "primary",
+        instanceId: "claude_work",
+      }),
+    ).toEqual({
+      environmentId: "primary",
+      instanceId: "claude_work",
+    });
+
+    expect(
+      validateSettingsProvidersSearch({
+        environmentId: "   ",
+        instanceId: "BAD ID!",
+      }),
+    ).toEqual({});
+
+    expect(
+      validateSettingsProvidersSearch({
+        environmentId: "../evil",
+        instanceId: "../evil",
+      }),
+    ).toEqual({
+      environmentId: "../evil",
+    });
+
+    expect(
+      validateSettingsProvidersSearch({
+        instanceId: "a".repeat(300),
+      }),
+    ).toEqual({});
   });
 
   it.each(["available", "offline", "connecting", "reconnecting"] as const)(

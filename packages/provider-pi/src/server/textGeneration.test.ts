@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
-import { createModelSelection } from "@t3tools/shared/model";
+import { ProviderInstanceId } from "@alstead/contracts";
+import { createModelSelection } from "@alstead/shared/model";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -136,7 +136,7 @@ it.effect("borrows a background gateway credential for the run and loads only it
           Effect.succeed({
             server: { serverId: "rtx", displayName: "rtx", models: [{ id: "GLM" }] },
             credential: { serverId: "rtx", baseUrl: "http://ws/inference/rtx/v1", token: "bg" },
-            extensionPath: "/cache/pi-t3-gateway-extension.ts",
+            extensionPath: "/cache/pi-alstead-gateway-extension.ts",
           }),
           () =>
             Effect.sync(() => {
@@ -159,11 +159,11 @@ it.effect("borrows a background gateway credential for the run and loads only it
       "--no-extensions",
       "--no-tools",
       "--extension",
-      "/cache/pi-t3-gateway-extension.ts",
+      "/cache/pi-alstead-gateway-extension.ts",
     ]);
     assert.notInclude(launch.args, "/user/extension.ts");
     assert.notInclude(launch.args.join(" "), "bg");
-    assert.include(launch.env as Record<string, string>, { T3_GATEWAY_TOKEN: "bg" });
+    assert.include(launch.env as Record<string, string>, { ALSTEAD_GATEWAY_TOKEN: "bg" });
     assert.isTrue(released);
   }),
 );

@@ -4,7 +4,7 @@ import {
   kvCacheBytesPerToken,
   type ModelFitEstimate,
   modelMemoryBudget,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import catalog from "./localModelCatalog.json" with { type: "json" };
 

@@ -18,8 +18,11 @@ export function WorkspaceToolbar(props: {
   const workspace = useWorkspaceTabs()!;
   const navigation = useNavigation();
   const metrics = useNativeLayoutMetrics();
+  // On iPhone Duo unfolded, UIKit's vertical bar already provides compose, so
+  // keep the bottom toolbar compose button for iPad only (avoiding overlap over
+  // the bottom rows of the list on Duo).
   const nativeToolbarCompose =
-    Platform.OS === "ios" && (Platform.isPad || (metrics?.verticalBarEdge ?? "none") !== "none");
+    Platform.OS === "ios" && Platform.isPad && (metrics?.verticalBarEdge ?? "none") === "none";
   const { isTabActive } = workspace;
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const { panes, togglePrimarySidebar } = useAdaptiveWorkspaceLayout();

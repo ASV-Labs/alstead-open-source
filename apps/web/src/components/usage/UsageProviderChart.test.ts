@@ -60,6 +60,22 @@ describe("niceScale", () => {
   it("degrades to a single zero tick with no data", () => {
     expect(niceScale(0, 4)).toEqual({ max: 0, ticks: [0] });
   });
+
+  it.each([
+    { peak: Number.NaN, count: 4 },
+    { peak: Number.POSITIVE_INFINITY, count: 4 },
+    { peak: Number.NEGATIVE_INFINITY, count: 4 },
+    { peak: -10, count: 4 },
+    { peak: Number.MAX_VALUE, count: 4 },
+    { peak: Number.MIN_VALUE, count: 4 },
+    { peak: 1e-320, count: 4 },
+    { peak: 100, count: 0 },
+    { peak: 100, count: -1 },
+    { peak: 100, count: Number.NaN },
+    { peak: 100, count: Number.POSITIVE_INFINITY },
+  ])("degrades safely for invalid or extreme inputs %j", ({ peak, count }) => {
+    expect(niceScale(peak, count)).toEqual({ max: 0, ticks: [0] });
+  });
 });
 
 describe("buildPeriodColumns", () => {

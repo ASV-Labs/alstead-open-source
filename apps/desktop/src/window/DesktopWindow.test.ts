@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
-import { DesktopSnapShotId } from "@t3tools/contracts";
+import { DesktopSnapShotId } from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -55,7 +55,7 @@ import {
 } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
-import { ALSTEAD_CHROME_HEX } from "@t3tools/shared/themePalettes";
+import { ALSTEAD_CHROME_HEX } from "@alstead/shared/themePalettes";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as PreviewPasskeys from "../preview/Passkeys.ts";
 
@@ -206,7 +206,7 @@ const layerDesktopEnvironment = DesktopEnvironment.layer(environmentInput).pipe(
     Layer.mergeAll(
       NodeServices.layer,
       DesktopConfig.layerTest({
-        T3CODE_PORT: "3773",
+        ALSTEAD_PORT: "3773",
         VITE_DEV_SERVER_URL: "http://127.0.0.1:5733",
       }),
     ),
@@ -337,8 +337,8 @@ function layerTest(input: {
           getBrowserSession: () => Effect.succeed({} as Electron.Session),
           setMainWindow: () => Effect.void,
           prepareWebview: () => Effect.void,
-          isBrowserPartition: (partition) => partition.startsWith("persist:t3code-preview-"),
-          getBrowserPartition: () => Effect.succeed("persist:t3code-preview-test"),
+          isBrowserPartition: (partition) => partition.startsWith("persist:alstead-preview-"),
+          getBrowserPartition: () => Effect.succeed("persist:alstead-preview-test"),
           reapplyZoom: () =>
             Effect.sync(() => {
               input.previewZoomReapplies?.push(input.window.webContents.getZoomLevel());
@@ -449,8 +449,8 @@ const makeSplashScenario = (createOutcomes: readonly (Electron.BrowserWindow | n
           Layer.mock(PreviewManager.PreviewManager)({
             getBrowserSession: () => Effect.succeed({} as Electron.Session),
             setMainWindow: () => Effect.void,
-            isBrowserPartition: (partition) => partition.startsWith("persist:t3code-preview-"),
-            getBrowserPartition: () => Effect.succeed("persist:t3code-preview-test"),
+            isBrowserPartition: (partition) => partition.startsWith("persist:alstead-preview-"),
+            getBrowserPartition: () => Effect.succeed("persist:alstead-preview-test"),
           }),
         ),
       ),
@@ -632,6 +632,28 @@ describe("DesktopWindow", () => {
     const darkSplash = decodeURIComponent(DesktopWindow.buildConnectingSplashDataUrl("#18232e"));
     assert.include(darkSplash, "background:#18232e");
     assert.include(darkSplash, "color:#9ca3af");
+  });
+
+  it("configures opaque Windows titleBarOverlay matching chrome and contrasting symbolColor", () => {
+    const lightWin = DesktopWindow.getWindowTitleBarOptions(ALSTEAD_CHROME_HEX.light, "win32");
+    assert.equal(lightWin.titleBarStyle, "hidden");
+    assert.deepEqual(lightWin.titleBarOverlay, {
+      color: ALSTEAD_CHROME_HEX.light,
+      height: 40,
+      symbolColor: "#1f2937",
+    });
+
+    const darkWin = DesktopWindow.getWindowTitleBarOptions(ALSTEAD_CHROME_HEX.dark, "win32");
+    assert.equal(darkWin.titleBarStyle, "hidden");
+    assert.deepEqual(darkWin.titleBarOverlay, {
+      color: ALSTEAD_CHROME_HEX.dark,
+      height: 40,
+      symbolColor: "#f8fafc",
+    });
+
+    const mac = DesktopWindow.getWindowTitleBarOptions(ALSTEAD_CHROME_HEX.light, "darwin");
+    assert.equal(mac.titleBarStyle, "hiddenInset");
+    assert.isUndefined(mac.titleBarOverlay);
   });
 
   it("recognizes only same-origin renderer navigations", () => {
@@ -1739,5 +1761,113 @@ describe("DesktopWindow", () => {
         assert.equal(yield* Ref.get(createCount), 0);
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect(
+    "hardens will-attach-webview against unauthorized preloads and dangerous src schemes",
+    () =>
+      Effect.gen(function* () {
+        const host = makeFakeBrowserWindow();
+        const layer = layerTest({
+          window: host.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        });
+
+        // Unit-level checks on helpers
+        for (const badSrc of [
+          "file:///etc/passwd",
+          "haven://app/",
+          "alstead://app/",
+          "haven-dev://app/",
+          "alstead-dev://app/",
+          "javascript:alert(1)",
+          "data:text/html,<script>alert(1)</script>",
+          "blob:https://example.com/123",
+        ]) {
+          assert.isFalse(DesktopWindow.isAllowedWebviewSrc(badSrc), `expected ${badSrc} rejected`);
+        }
+        for (const goodSrc of ["", "about:blank", "http://localhost:3000", "https://example.com"]) {
+          assert.isTrue(DesktopWindow.isAllowedWebviewSrc(goodSrc), `expected ${goodSrc} allowed`);
+        }
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          const willAttach = host.webContentsListeners.get("will-attach-webview");
+          assert.isDefined(willAttach);
+
+          // 1. Dangerous src schemes call preventDefault()
+          for (const badSrc of [
+            "file:///etc/passwd",
+            "haven://app/",
+            "alstead://app/",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+          ]) {
+            const preventDefault = vi.fn();
+            const prefs: Record<string, unknown> = {
+              preload: "/repo/apps/desktop/dist-electron/preview-pick-preload.cjs",
+            };
+            willAttach!({ preventDefault }, prefs, {
+              partition: "persist:alstead-preview-test",
+              src: badSrc,
+            });
+            assert.equal(
+              preventDefault.mock.calls.length,
+              1,
+              `expected preventDefault for ${badSrc}`,
+            );
+          }
+
+          // 2. Unauthorized preloads (including main preload.cjs and arbitrary scripts) are stripped
+          for (const badPreload of [
+            "/repo/apps/desktop/dist-electron/preload.cjs",
+            "/tmp/evil.js",
+            "file:///etc/passwd",
+            "/repo/apps/desktop/dist-electron/../../evil.cjs",
+          ]) {
+            const preventDefault = vi.fn();
+            const prefs: Record<string, unknown> = {
+              preload: badPreload,
+              nodeIntegration: true,
+              contextIsolation: false,
+              sandbox: false,
+              webSecurity: false,
+            };
+            willAttach!({ preventDefault }, prefs, {
+              partition: "persist:alstead-preview-test",
+              src: "https://example.com/",
+              preload: badPreload,
+            });
+            assert.equal(preventDefault.mock.calls.length, 0);
+            assert.isUndefined(prefs.preload, `expected preload ${badPreload} stripped`);
+            assert.strictEqual(prefs.sandbox, true);
+            assert.strictEqual(prefs.nodeIntegration, false);
+            assert.strictEqual(prefs.nodeIntegrationInSubFrames, false);
+            assert.strictEqual(prefs.contextIsolation, true);
+            assert.strictEqual(prefs.webSecurity, true);
+            assert.strictEqual(prefs.allowRunningInsecureContent, false);
+          }
+
+          // 3. Exact expected preview-pick-preload.cjs is preserved
+          const preventDefault = vi.fn();
+          const validPrefs: Record<string, unknown> = {
+            preload: "/repo/apps/desktop/dist-electron/preview-pick-preload.cjs",
+          };
+          willAttach!({ preventDefault }, validPrefs, {
+            partition: "persist:alstead-preview-test",
+            src: "https://example.com/",
+          });
+          assert.equal(preventDefault.mock.calls.length, 0);
+          assert.strictEqual(
+            validPrefs.preload,
+            DesktopWindow.resolveAllowedWebviewPreload(
+              "/repo/apps/desktop/dist-electron/preview-pick-preload.cjs",
+              ["/repo/apps/desktop/dist-electron/preview-pick-preload.cjs"],
+            ),
+          );
+        }).pipe(Effect.provide(layer));
+      }),
   );
 });

@@ -7,7 +7,7 @@ import type {
   BoardCardId,
   EnvironmentId,
   ProjectId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import {
   STATUS_LIGHT_COLORS,
@@ -85,7 +85,12 @@ describe("boardLogic status lights and grouping", () => {
     expect(boardCardStatusLight(makeCard({ status: "doing" }))).toEqual({
       tone: "working",
       word: "Working",
-      dotColor: STATUS_LIGHT_COLORS.working,
+      dotColor: "#3B82F6",
+    });
+    expect(boardCardStatusLight(makeCard({ status: "done" }))).toEqual({
+      tone: "done",
+      word: "Done",
+      dotColor: "#10B981",
     });
     expect(
       boardCardStatusLight(

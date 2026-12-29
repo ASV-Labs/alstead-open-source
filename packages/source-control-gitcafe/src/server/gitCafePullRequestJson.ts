@@ -4,8 +4,9 @@
  *
  * @module source-control-gitcafe/server/gitCafePullRequestJson
  */
-import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
+import { quoteGitPatchPath } from "@alstead/shared/gitPatchPath";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
   IsoDateTime,
@@ -19,13 +20,13 @@ import {
   type PullRequestReactionContent,
   type PullRequestReviewThread,
   type PullRequestViewerPermissions,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import type {
   ProviderChangeRequest,
   ProviderChangeRequestActivity,
   ProviderChangeRequestStack,
   ProviderDiffSlice,
-} from "@t3tools/source-control-core/server/PullRequestProvider";
+} from "@alstead/source-control-core/server/PullRequestProvider";
 
 const Actor = Schema.Union([
   Schema.Struct({
@@ -252,13 +253,23 @@ interface RepositoryOnHost {
   readonly host: string;
 }
 
+function safeAvatarUrl(avatarUrl: string | null, host: string): string | null {
+  if (avatarUrl === null) return null;
+  try {
+    const parsed = new URL(avatarUrl, `https://${host}`);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 function toActor(actor: Actor, host: string): PullRequestActor | null {
   if (actor.kind === "unavailable") return null;
   return {
     login: actor.kind === "local" ? actor.handle : actor.login,
     name: actor.kind === "local" ? actor.displayName : null,
     // GitCafe serves its own avatars by path, so a relative one is read against the host.
-    avatarUrl: actor.avatarUrl === null ? null : new URL(actor.avatarUrl, `https://${host}`).href,
+    avatarUrl: safeAvatarUrl(actor.avatarUrl, host),
   };
 }
 
@@ -467,7 +478,10 @@ export function toActivity(input: {
     commits: input.commits.items.map((commit) => ({
       oid: commit.oid,
       messageHeadline: commit.summary,
-      committedDate: DateTime.formatIso(DateTime.makeUnsafe(commit.time * 1_000)),
+      committedDate: Option.match(DateTime.make(commit.time * 1_000), {
+        onNone: () => "",
+        onSome: DateTime.formatIso,
+      }),
     })),
     ...(reactions === undefined ? {} : { reactions: reactions.reactions }),
   };

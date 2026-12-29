@@ -1,10 +1,10 @@
-import type { EnvironmentId, InferenceServerId } from "@t3tools/contracts";
+import type { EnvironmentId, InferenceServerId } from "@alstead/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   describeServedModels,
   inferenceModelNotServed,
   type InferenceModelNotServed,
-} from "@t3tools/client-runtime/state/provider-instance-display";
+} from "@alstead/client-runtime/state/provider-instance-display";
 import { Atom } from "effect/reactivity";
 import { CpuIcon } from "lucide-react";
 import { useMemo } from "react";

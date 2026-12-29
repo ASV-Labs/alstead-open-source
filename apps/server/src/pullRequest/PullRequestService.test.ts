@@ -1,4 +1,4 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@alstead/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeV8 from "node:v8";
 import * as NodeVM from "node:vm";
@@ -20,25 +20,25 @@ import type {
   ProjectId,
   PullRequestReviewCapabilities,
   PullRequestReviewerCapabilities,
-} from "@t3tools/contracts";
-import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
-import type { ServerSettings } from "@t3tools/contracts";
+} from "@alstead/contracts";
+import { DEFAULT_SERVER_SETTINGS } from "@alstead/contracts/settings";
+import type { ServerSettings } from "@alstead/contracts";
 import * as ServerSettingsService from "../serverSettings.ts";
-import { PullRequestOperationError } from "@t3tools/contracts";
+import { PullRequestOperationError } from "@alstead/contracts";
 
 import * as ProjectService from "../project/ProjectService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
-import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
-import * as ForgejoCli from "@t3tools/source-control-forgejo/server/ForgejoCli";
-import * as ForgejoPullRequestProvider from "@t3tools/source-control-forgejo/server/ForgejoPullRequestProvider";
+import * as SourceControlRateLimit from "@alstead/source-control-core/server/SourceControlRateLimit";
+import * as ForgejoCli from "@alstead/source-control-forgejo/server/ForgejoCli";
+import * as ForgejoPullRequestProvider from "@alstead/source-control-forgejo/server/ForgejoPullRequestProvider";
 import {
   PullRequestProviderError,
   type ProviderChangeRequest,
   type PullRequestProviderApi,
-} from "@t3tools/source-control-core/server/PullRequestProvider";
+} from "@alstead/source-control-core/server/PullRequestProvider";
 import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
@@ -7652,5 +7652,55 @@ it.effect.each([
         action,
       });
       assert.deepStrictEqual(calls, [expected]);
+    }),
+);
+
+it.effect(
+  "preserves structured rate-limit status and ISO retryAt guidance in PullRequestOperationError",
+  () =>
+    Effect.gen(function* () {
+      const retryAtMs = Date.parse("2026-09-15T18:30:00.000Z");
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "web",
+            workspaceRoot: "/a",
+            repository: "acme/web",
+            provider: SourceControlProviderKind.make("github"),
+          }),
+        ],
+        providers: [
+          fakeProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: () =>
+              Effect.fail(
+                new PullRequestProviderError({
+                  provider: SourceControlProviderKind.make("github"),
+                  operation: "getChangeRequestSummary",
+                  reason: "rate-limited",
+                  detail: "GitHub API rate limit exceeded.",
+                  retryAt: retryAtMs,
+                }),
+              ),
+          }),
+        ],
+      });
+
+      const error = yield* service
+        .summary({
+          projectId: "p1" as ProjectId,
+          repository: "acme/web",
+          number: 42,
+        })
+        .pipe(Effect.flip);
+
+      assert(error._tag === "PullRequestOperationError");
+      assert.include(error.detail, "2026-09-15T18:30:00.000Z");
+      assert.include(error.detail, "status=429");
+      assert.deepStrictEqual(PullRequestService.extractPullRequestRateLimit(error), {
+        rateLimited: true,
+        retryAt: retryAtMs,
+        retryAtIso: "2026-09-15T18:30:00.000Z",
+      });
     }),
 );

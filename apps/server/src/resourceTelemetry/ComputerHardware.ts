@@ -15,8 +15,8 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 
-import type { ComputerGpu, ComputerHardware as ComputerHardwareSnapshot } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import type { ComputerGpu, ComputerHardware as ComputerHardwareSnapshot } from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -27,7 +27,7 @@ import * as ProcessRunner from "../processRunner.ts";
 export class ComputerHardware extends Context.Service<
   ComputerHardware,
   { readonly read: Effect.Effect<ComputerHardwareSnapshot> }
->()("t3/resourceTelemetry/ComputerHardware") {}
+>()("@alstead/server/resourceTelemetry/ComputerHardware") {}
 
 const PROBE_TIMEOUT = "5 seconds";
 const PROBE_MAX_OUTPUT_BYTES = 16 * 1024;

@@ -8,7 +8,7 @@ import {
   ProjectId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   act,
   createRef,
@@ -2536,7 +2536,7 @@ describe("MessagesTimeline", () => {
       completedAt: null,
       updatedAt: {},
       type: "dynamic_tool",
-      toolName: "mcp__t3-code__t3_thread_read",
+      toolName: "mcp__alstead__alstead_thread_read",
       input: { threadId: "thread-child" },
       output: { messages: [] },
     } as const;
@@ -2590,7 +2590,7 @@ describe("MessagesTimeline", () => {
     // icon for Haven MCP calls.
     expect(markup).toContain('viewBox="0 0 72 60"');
     expect(markup).toContain("Read a Workshop thread");
-    expect(markup).not.toContain("mcp__t3-code__t3_thread_read");
+    expect(markup).not.toContain("mcp__alstead__alstead_thread_read");
   });
 
   it("formats changed file paths from the workspace root", async () => {
@@ -2941,6 +2941,147 @@ describe("MessagesTimeline", () => {
           (node) => node.type === "div" && node.props["aria-expanded"] === true,
         ),
       ).toHaveLength(0);
+    } finally {
+      await act(() => renderer?.unmount());
+    }
+  });
+
+  it("uses role=region (not role=log) with aria-busy and announces turn transitions including consecutive identical failures via a persistent polite live region", async () => {
+    const { MessagesTimeline } = await import("./MessagesTimeline");
+    let renderer: ReactTestRenderer | undefined;
+    const baseProps = { ...buildProps(), timelineEntries: [] as const };
+
+    try {
+      await act(async () => {
+        renderer = create(<MessagesTimeline {...baseProps} isWorking={false} />);
+      });
+
+      // Must NOT put role="log" on the conversation container (virtualization / streaming
+      // updates would flood screen readers).
+      expect(renderer!.root.findAll((node) => node.props.role === "log")).toHaveLength(0);
+      const region = renderer!.root.find(
+        (node) =>
+          node.props.role === "region" && node.props["aria-label"] === "Conversation messages",
+      );
+      expect(region.props["aria-busy"]).toBeUndefined();
+
+      const statusText = () => {
+        const statusNode = renderer!.root.find(
+          (node) => node.props["data-timeline-turn-status"] !== undefined,
+        );
+        expect(statusNode.props["aria-live"]).toBe("polite");
+        expect(statusNode.props.role).toBe("status");
+        return statusNode.children.join("");
+      };
+
+      // Initial mount stays silent.
+      expect(statusText()).toBe("");
+
+      // Turn started.
+      await act(async () => {
+        renderer!.update(<MessagesTimeline {...baseProps} isWorking activeTurnInProgress />);
+      });
+      expect(statusText().trim()).toBe("Assistant turn started.");
+      const busyRegion = renderer!.root.find(
+        (node) =>
+          node.props.role === "region" && node.props["aria-label"] === "Conversation messages",
+      );
+      expect(busyRegion.props["aria-busy"]).toBe(true);
+
+      // Awaiting approval / user input.
+      await act(async () => {
+        renderer!.update(
+          <MessagesTimeline {...baseProps} isWorking activeTurnInProgress awaitingUser />,
+        );
+      });
+      expect(statusText().trim()).toBe("Assistant is waiting for your approval or input.");
+
+      // Turn completed.
+      await act(async () => {
+        renderer!.update(
+          <MessagesTimeline
+            {...baseProps}
+            isWorking={false}
+            activeTurnInProgress={false}
+            awaitingUser={false}
+          />,
+        );
+      });
+      expect(statusText().trim()).toBe("Assistant turn completed.");
+
+      // Turn failed (#1).
+      await act(async () => {
+        renderer!.update(
+          <MessagesTimeline
+            {...baseProps}
+            isWorking={false}
+            activeTurnInProgress={false}
+            latestRun={{
+              runId: "run-failed-1" as never,
+              status: "failed",
+              startedAt: MESSAGE_CREATED_AT,
+              completedAt: MESSAGE_CREATED_AT,
+            }}
+          />,
+        );
+      });
+      const firstFailureAnnouncement = statusText();
+      expect(firstFailureAnnouncement.trim()).toBe("Assistant turn failed.");
+
+      // Consecutive second failure produces a mutated live-region text node so AT re-announces.
+      await act(async () => {
+        renderer!.update(
+          <MessagesTimeline
+            {...baseProps}
+            isWorking={false}
+            activeTurnInProgress={false}
+            latestRun={{
+              runId: "run-failed-2" as never,
+              status: "failed",
+              startedAt: MESSAGE_CREATED_AT,
+              completedAt: MESSAGE_CREATED_AT,
+            }}
+          />,
+        );
+      });
+      const secondFailureAnnouncement = statusText();
+      expect(secondFailureAnnouncement.trim()).toBe("Assistant turn failed.");
+      expect(secondFailureAnnouncement).not.toBe(firstFailureAnnouncement);
+
+      // History load error uses role="alert".
+      await act(async () => {
+        renderer!.update(
+          <MessagesTimeline
+            {...baseProps}
+            isWorking={false}
+            activeTurnInProgress={false}
+            historyControls={{
+              hasMoreHistory: true,
+              loading: false,
+              error: "Could not load earlier turns.",
+              onLoadEarlier: vi.fn(),
+            }}
+          />,
+        );
+      });
+      const historyAlert = renderer!.root.find(
+        (node) =>
+          node.props.role === "alert" && node.children.join("") === "Could not load earlier turns.",
+      );
+      expect(historyAlert).toBeDefined();
+
+      // Switching threads clears stale announcements instead of firing spurious updates.
+      await act(async () => {
+        renderer!.update(
+          <MessagesTimeline
+            {...baseProps}
+            routeThreadKey="env:thread-other"
+            isWorking={false}
+            activeTurnInProgress={false}
+          />,
+        );
+      });
+      expect(statusText()).toBe("");
     } finally {
       await act(() => renderer?.unmount());
     }

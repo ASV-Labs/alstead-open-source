@@ -8,7 +8,7 @@ import {
   contractCompatibility,
   ENVIRONMENT_ID_PATTERN,
   WORKSHOP_CONTRACT_VERSION,
-} from "@t3tools/contracts/alsteadContract";
+} from "@alstead/contracts/alsteadContract";
 
 /**
  * sha256 of the upstream `packages/workshop-contract/src/index.ts`

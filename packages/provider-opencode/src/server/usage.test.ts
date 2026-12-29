@@ -1,8 +1,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderDriverKind } from "@t3tools/contracts";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { collectLocalUsageModels, isLocalUsageModel } from "@t3tools/shared/usageMerge";
+import { ProviderDriverKind } from "@alstead/contracts";
+import * as NodeSqliteClient from "@alstead/shared/nodeSqliteClient";
+import { collectLocalUsageModels, isLocalUsageModel } from "@alstead/shared/usageMerge";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

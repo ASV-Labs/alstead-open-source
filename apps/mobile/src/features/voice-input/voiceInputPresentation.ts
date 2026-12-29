@@ -1,4 +1,4 @@
-import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
+import type { VoiceInputState } from "@alstead/client-runtime/voice-input";
 
 export type VoiceComposerPresentation = {
   readonly leadingAction: "cancel" | null;
@@ -12,6 +12,7 @@ export type VoiceComposerPresentation = {
 export function resolveVoiceComposerPresentation(
   state: VoiceInputState,
   elapsedSeconds: number,
+  promptMode = false,
 ): VoiceComposerPresentation {
   switch (state.phase) {
     case "idle":
@@ -53,13 +54,21 @@ export function resolveVoiceComposerPresentation(
       };
     }
     case "transcribing":
-    case "post-processing":
       return {
         leadingAction: "cancel",
         trailingAction: "confirm",
         showsSend: false,
         statusKind: "active",
         statusLabel: "Transcribing",
+        confirmationEnabled: false,
+      };
+    case "post-processing":
+      return {
+        leadingAction: "cancel",
+        trailingAction: "confirm",
+        showsSend: false,
+        statusKind: "active",
+        statusLabel: promptMode ? "Shaping prompt…" : "Cleaning up…",
         confirmationEnabled: false,
       };
   }

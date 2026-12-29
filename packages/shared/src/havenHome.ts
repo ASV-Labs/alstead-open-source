@@ -5,7 +5,7 @@
  *
  * Resolution, highest precedence first:
  *   1. an explicit `--base-dir` / `--home-dir` flag (handled by each caller);
- *   2. `ALSTEAD_WORKSHOP_HOME`, then `HAVEN_HOME`, then the legacy `T3CODE_HOME`;
+ *   2. `ALSTEAD_WORKSHOP_HOME`, then `HAVEN_HOME`, then the legacy `ALSTEAD_HOME`;
  *   3. `~/.haven` when it already exists, so installs from before the rename
  *      keep their data where it is (it is never moved, copied or deleted);
  *   4. otherwise `~/.alstead/workshop`.
@@ -16,13 +16,13 @@ export const ALSTEAD_WORKSHOP_HOME_ENV = "ALSTEAD_WORKSHOP_HOME";
 /** The home's environment variable while Workshop was called Haven. Still honoured. */
 export const HAVEN_HOME_ENV = "HAVEN_HOME";
 /** T3 Code's variable, still honoured (dev-runner and older setups use it). */
-export const T3CODE_HOME_ENV = "T3CODE_HOME";
+export const ALSTEAD_HOME_ENV = "ALSTEAD_HOME";
 
 /** Every environment variable that names the home, highest precedence first. */
 export const WORKSHOP_HOME_ENV_NAMES = [
   ALSTEAD_WORKSHOP_HOME_ENV,
   HAVEN_HOME_ENV,
-  T3CODE_HOME_ENV,
+  ALSTEAD_HOME_ENV,
 ] as const;
 
 /** Where a new install keeps its data, relative to the user's home directory. */
@@ -33,9 +33,6 @@ const WORKSHOP_HOME_PATH_SEGMENTS = [".alstead", "workshop"] as const;
  * `~/.alstead/workshop` whenever it already exists.
  */
 const HAVEN_HOME_DIR_NAME = ".haven";
-
-/** T3 Code's data directory, a read-only import source and never a write target. */
-export const T3_HOME_DIR_NAME = ".t3";
 
 const nonBlank = (value: string | undefined): string | undefined => {
   const trimmed = value?.trim();

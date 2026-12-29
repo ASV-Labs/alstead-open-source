@@ -30,10 +30,10 @@ import {
   type RuntimeRequestId,
   type ThreadTokenUsageSnapshot,
   type ThreadId,
-} from "@t3tools/contracts";
-import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
-import { modelSelectionsEqual } from "@t3tools/shared/model";
-import { type SelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
+} from "@alstead/contracts";
+import { AgentScope, AgentScopeThreadId } from "@alstead/shared/AgentScope";
+import { modelSelectionsEqual } from "@alstead/shared/model";
+import { type SelfInvocation, selfInvocationArgs } from "@alstead/shared/nodeRuntime";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
@@ -57,12 +57,12 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpProtocol from "effect-acp/protocol";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
-import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivity";
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { formatReadToolLabel, formatSearchToolLabel } from "@alstead/shared/toolActivity";
+import * as ProviderHost from "@alstead/provider-core/server/ProviderHost";
 import { makeAcpMcpOverAcpBridge, type AcpMcpOverAcpBridge } from "./mcpOverAcpBridge.ts";
-import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import { mcpToolPresentation } from "@alstead/provider-core/server/mcpToolPresentation";
+import * as McpProviderSessions from "@alstead/provider-core/server/McpProviderSessions";
+import * as McpProviderSession from "@alstead/provider-core/server/mcpSession";
 import {
   applyAcpAgentTerminalUpdate,
   acpContentBlockDisplayText,
@@ -95,32 +95,33 @@ import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+} from "@alstead/provider-core/server/orchestrationInstructions";
+import { buildRuntimeInstructions } from "@alstead/provider-core/server/runtimeInstructions";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
+import type * as ProviderContinuationRequests from "@alstead/provider-core/server/ProviderContinuationRequests";
 import {
   type BackgroundWork,
   type BackgroundWorkReport,
   backgroundWorkNotification,
-} from "@t3tools/provider-core/server/notification";
+} from "@alstead/provider-core/server/notification";
 import {
+  classifyProviderFailure,
   extractProviderFailureDetail,
   isNonRetryableSessionOpenError,
   makeProviderFailure,
   makeProviderRetryTurnItem,
-} from "@t3tools/provider-core/server/failure";
-import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+} from "@alstead/provider-core/server/failure";
+import { acpSelectionTransition } from "@alstead/provider-core/server/selectionTransition";
 import {
   isProviderNativeImageAttachment,
   providerMessageTextWithAttachmentPaths,
-} from "@t3tools/provider-core/server/attachmentPrompt";
+} from "@alstead/provider-core/server/attachmentPrompt";
 import {
   makeSubagentChildThread,
   makeSubagentConversationArtifacts,
   subagentThreadTitle,
-} from "@t3tools/provider-core/server/subagentProjection";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+} from "@alstead/provider-core/server/subagentProjection";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
 
 export const ACP_PROTOCOL = "acp.ndjson-jsonrpc" as const;
 
@@ -664,7 +665,7 @@ function negotiatedCapabilities(
     },
     tools: {
       ...base.tools,
-      // The stdio bridge (`haven acp-mcp-bridge`) makes the t3-code MCP toolkit
+      // The stdio bridge (`haven acp-mcp-bridge`) makes the alstead MCP toolkit
       // available regardless of the agent's optional http/sse MCP support.
       supportsMcpTools: true,
     },
@@ -699,23 +700,23 @@ function acpMcpContext(
   return {
     servers: [
       {
-        name: "t3-code",
+        name: "alstead",
         command: self.command,
         args: [...selfInvocationArgs(self, ["acp-mcp-bridge"])],
         env: [
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
-          { name: "T3_ACP_MCP_ENDPOINT", value: session.endpoint },
-          { name: "T3_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
+          { name: "ALSTEAD_ACP_MCP_ENDPOINT", value: session.endpoint },
+          { name: "ALSTEAD_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
         ],
       },
     ],
-    acpServers: [{ type: "acp", name: "t3-code", serverId: "t3-code" }],
+    acpServers: [{ type: "acp", name: "alstead", serverId: "alstead" }],
     endpoint: session.endpoint,
     authorization: session.authorizationHeader,
     processEnvironment: {
-      T3_ACP_MCP_ENDPOINT: session.endpoint,
-      T3_ACP_MCP_AUTHORIZATION: session.authorizationHeader,
-      T3_ACP_MCP_NODE: self.command,
+      ALSTEAD_ACP_MCP_ENDPOINT: session.endpoint,
+      ALSTEAD_ACP_MCP_AUTHORIZATION: session.authorizationHeader,
+      ALSTEAD_ACP_MCP_NODE: self.command,
       ...(self.entrypoint === undefined ? {} : { T3_ACP_MCP_ENTRYPOINT: self.entrypoint }),
     },
   };
@@ -2128,7 +2129,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               elicitation: { form: {}, ...(flavor.onUrlElicitation ? { url: {} } : {}) },
               ...(flavor.clientCapabilitiesMeta ? { _meta: flavor.clientCapabilitiesMeta } : {}),
             },
-            clientInfo: { name: "t3-code", version: "0.0.0" },
+            clientInfo: { name: "alstead", version: "0.0.0" },
             onTermination,
             onOutgoingResponseFailure: (requestId, error) =>
               Ref.modify(nativeResponseAcknowledgements, (current) => {
@@ -5490,7 +5491,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             if (notification.update.sessionUpdate === "available_commands_update") {
               yield* (
                 flavor.onAvailableCommandsUpdate?.(notification.update.availableCommands) ??
-                  Effect.void
+                Effect.void
               );
             }
             if (
@@ -6781,7 +6782,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
             yield* (
               options.testHooks?.onDeferredFinalizeScheduled?.(ACP_DEFERRED_FINALIZE_DEBOUNCE) ??
-                Effect.void
+              Effect.void
             );
           });
 
@@ -7223,16 +7224,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     if (context.finalized) return;
                     const squashed = Cause.squash(cause);
                     const defaultFailure = Schema.is(EffectAcpErrors.AcpRequestError)(squashed)
-                      ? makeProviderFailure({
-                          cause: squashed,
+                      ? classifyProviderFailure(squashed, {
                           message: extractProviderFailureDetail(squashed) ?? squashed.errorMessage,
                           code: String(squashed.code),
                           class: "provider_error",
-                        })
-                      : makeProviderFailure({
-                          cause: squashed,
+                        }).failure
+                      : classifyProviderFailure(squashed, {
                           class: "provider_error",
-                        });
+                        }).failure;
                     yield* finalizeTurn(
                       context,
                       context.interrupted ? "interrupted" : "failed",
@@ -7641,7 +7640,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                             yield* advanceRuntimeCallbackGeneration;
                             yield* (
                               options.testHooks?.afterHardTeardownTransportDrained?.() ??
-                                Effect.void
+                              Effect.void
                             );
                           }),
                         );

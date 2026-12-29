@@ -1,5 +1,5 @@
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, PullRequestListResult } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@alstead/client-runtime/state/shell";
+import type { EnvironmentId, PullRequestListResult } from "@alstead/contracts";
 
 import {
   resolveThreadListV2Status,

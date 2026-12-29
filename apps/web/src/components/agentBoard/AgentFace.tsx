@@ -1,4 +1,4 @@
-import type { AgentFace as AgentFaceValue } from "@t3tools/contracts";
+import type { AgentFace as AgentFaceValue } from "@alstead/contracts";
 
 import { FACE_PATHS } from "./boardView.logic";
 

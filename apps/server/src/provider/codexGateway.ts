@@ -9,11 +9,11 @@ import type {
   ProviderInstanceId,
   ProviderOptionDescriptor,
   ServerProviderModel,
-} from "@t3tools/contracts";
-import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
-import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
-import { createModelCapabilities } from "@t3tools/shared/model";
-import { compareSemverVersions } from "@t3tools/shared/semver";
+} from "@alstead/contracts";
+import * as InferenceGateway from "@alstead/provider-core/server/inferenceGateway";
+import type { McpProviderSessionConfig } from "@alstead/provider-core/server/mcpSession";
+import { createModelCapabilities } from "@alstead/shared/model";
+import { compareSemverVersions } from "@alstead/shared/semver";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Hash from "effect/Hash";
@@ -24,7 +24,7 @@ import type * as Scope from "effect/Scope";
 import { CODEX_FALLBACK_BASE_INSTRUCTIONS } from "./codexFallbackInstructions.ts";
 
 /** Codex reads the bearer from the variable `env_key` names, so it never reaches argv. */
-export const CODEX_GATEWAY_TOKEN_ENV = "T3_GATEWAY_TOKEN";
+export const CODEX_GATEWAY_TOKEN_ENV = "ALSTEAD_GATEWAY_TOKEN";
 
 export interface CodexGatewayLaunch {
   readonly args: ReadonlyArray<string>;

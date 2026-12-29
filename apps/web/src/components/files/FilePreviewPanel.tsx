@@ -6,14 +6,14 @@ import {
   type ProjectId,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
-} from "@t3tools/contracts";
-import { filePreviewDelimiter } from "@t3tools/shared/delimitedPreview";
-import { AuthFilesystemWriteScope } from "@t3tools/contracts";
+} from "@alstead/contracts";
+import { filePreviewDelimiter } from "@alstead/shared/delimitedPreview";
+import { AuthFilesystemWriteScope } from "@alstead/contracts";
 import {
   isWorkspaceAudioPreviewPath,
   isWorkspaceImagePreviewPath,
   isWorkspaceVideoPreviewPath,
-} from "@t3tools/shared/filePreview";
+} from "@alstead/shared/filePreview";
 import {
   DEFAULT_TOKENIZE_MAX_LENGTH,
   VirtualizedFile,
@@ -36,8 +36,8 @@ import { useFilesystemReadAccess } from "~/state/filesystem";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
+} from "@alstead/client-runtime/state/runtime";
+import { mediaFileReference } from "@alstead/client-runtime/media-reference";
 import { FolderTree, Globe2, WrapTextIcon } from "lucide-react";
 import { Code2, Eye, Table2 } from "lucide";
 import * as Schema from "effect/Schema";
@@ -57,11 +57,12 @@ import { useWorkspaceMutationRefresh } from "~/hooks/useWorkspaceMutationRefresh
 import { RESIZABLE_WIDTH_PROPERTY, useResizableWidth } from "~/hooks/useResizableWidth";
 import { RightPanelResizeHandle } from "~/components/preview/RightPanelResizeHandle";
 import { resolveDiffThemeName } from "~/lib/diffRendering";
+import { observeResize } from "~/lib/observeResize";
 import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
 import { cn } from "~/lib/utils";
 import type { ChatFileAttachment } from "~/types";
-import { isAbsolutePath } from "@t3tools/shared/path";
-import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+import { isAbsolutePath } from "@alstead/shared/path";
+import { resolvePathLinkTarget } from "@alstead/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -104,8 +105,11 @@ import { resolveCenteredFileLineScrollTop } from "./fileLineReveal";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
 import { projectFileCacheKey } from "./fileContentRevision";
 import {
+  FILE_EXPLORER_MAX_WIDTH,
+  FILE_EXPLORER_MIN_WIDTH,
   filePreviewReadErrorMessage,
   isMarkdownPreviewFile,
+  resolveFileExplorerLayout,
   resolveFilePreviewPath,
   setMarkdownTaskChecked,
   shouldShowFileExplorer,
@@ -138,14 +142,12 @@ interface FilePreviewPanelProps {
   workspaceMutationId: string | null;
 }
 
-const FILE_EXPLORER_STORAGE_KEY = "t3code.fileExplorerOpen";
-const RENDER_MARKDOWN_STORAGE_KEY = "t3code.renderMarkdown";
-const FILE_EXPLORER_WIDTH_STORAGE_KEY = "t3code.fileExplorerWidth";
+const FILE_EXPLORER_STORAGE_KEY = "alstead.fileExplorerOpen";
+const RENDER_MARKDOWN_STORAGE_KEY = "alstead.renderMarkdown";
+const FILE_EXPLORER_WIDTH_STORAGE_KEY = "alstead.fileExplorerWidth";
 const FILE_EXPLORER_DEFAULT_WIDTH = 352;
-const FILE_EXPLORER_MIN_WIDTH = 200;
-const FILE_EXPLORER_MAX_WIDTH = 720;
-const RENDER_BROWSER_FILE_STORAGE_KEY = "t3code.renderBrowserFile";
-const RENDER_TABLE_STORAGE_KEY = "t3code.renderTable";
+const RENDER_BROWSER_FILE_STORAGE_KEY = "alstead.renderBrowserFile";
+const RENDER_TABLE_STORAGE_KEY = "alstead.renderTable";
 // Shared by the read-only and annotated surfaces, so it is generic over annotation metadata.
 type FilePostRender = <LAnnotation>(
   fileContainer: HTMLElement,
@@ -1111,6 +1113,26 @@ export default function FilePreviewPanel({
   // Everything preview-related keys off previewPath; a folder has no preview.
   const previewPath = isDirectory ? null : relativePath;
   const [explorerOpen, setExplorerOpen] = useState(initialExplorerOpen);
+  const [overlayExplorerOpen, setOverlayExplorerOpen] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [bodyWidth, setBodyWidth] = useState<number | null>(null);
+  useEffect(() => {
+    const element = bodyRef.current;
+    if (!element) return;
+    const updateWidth = (width: number) => {
+      if (width <= 0) return;
+      setBodyWidth((current) => (current === width ? current : width));
+      if (!resolveFileExplorerLayout({ containerWidth: width, previewOpen: true }).overlay) {
+        setOverlayExplorerOpen(false);
+      }
+    };
+    updateWidth(element.getBoundingClientRect().width);
+    return observeResize(element, (entries) => {
+      const entry = entries.at(-1);
+      if (!entry) return;
+      updateWidth(entry.contentRect.width);
+    });
+  }, []);
   // The file tree beside an open file is resizable; long names stay readable.
   // One width for every project, like the right panel itself.
   const explorerResize = useResizableWidth({
@@ -1120,11 +1142,35 @@ export default function FilePreviewPanel({
     maxWidth: FILE_EXPLORER_MAX_WIDTH,
     edge: "left",
   });
+  const explorerLayout = resolveFileExplorerLayout({
+    containerWidth: bodyWidth,
+    previewOpen: previewPath !== null,
+  });
+  const isExplorerOverlay = explorerLayout.overlay;
   const showExplorer = shouldShowFileExplorer({
     relativePath: previewPath,
-    explorerOpen,
+    explorerOpen: isExplorerOverlay ? overlayExplorerOpen : explorerOpen,
     attachmentOpen: attachment !== undefined,
   });
+  const clampedExplorerWidth =
+    explorerLayout.maxWidthPx !== null
+      ? Math.min(explorerResize.width, explorerLayout.maxWidthPx)
+      : explorerResize.width;
+  const explorerMaxWidthStyle = isExplorerOverlay
+    ? "85%"
+    : explorerLayout.maxWidthPx !== null
+      ? `${explorerLayout.maxWidthPx}px`
+      : "70%";
+  const explorerButtonPressed = isExplorerOverlay ? overlayExplorerOpen : explorerOpen;
+  const handleOpenFileFromBrowser = useCallback(
+    (nextPath: string) => {
+      if (isExplorerOverlay) {
+        setOverlayExplorerOpen(false);
+      }
+      onOpenFile(nextPath);
+    },
+    [isExplorerOverlay, onOpenFile],
+  );
   // Reading markdown rendered is a preference, not a property of one file. Keeping
   // it on the panel meant a thread switch dropped it and forced source back.
   const [renderMarkdownPreferred, setRenderMarkdownPreferred] = useLocalStorage(
@@ -1215,6 +1261,10 @@ export default function FilePreviewPanel({
   }, [relativePath]);
 
   const toggleExplorer = () => {
+    if (isExplorerOverlay) {
+      setOverlayExplorerOpen((current) => !current);
+      return;
+    }
     setExplorerOpen((current) => {
       const next = !current;
       try {
@@ -1345,8 +1395,8 @@ export default function FilePreviewPanel({
           ) : null}
           {!isHostFile && previewPath !== null ? (
             <FileSurfaceAction
-              label={explorerOpen ? "Hide file explorer" : "Show file explorer"}
-              pressed={explorerOpen}
+              label={explorerButtonPressed ? "Hide file explorer" : "Show file explorer"}
+              pressed={explorerButtonPressed}
               onPress={toggleExplorer}
             >
               <FolderTree className="size-3.5" />
@@ -1368,7 +1418,7 @@ export default function FilePreviewPanel({
           Preview limited to the first 1 MB of a {file.data.byteLength.toLocaleString()} byte file.
         </div>
       ) : null}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div ref={bodyRef} className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
           className={cn("min-w-0 flex-1 flex-col overflow-hidden", previewPath ? "flex" : "hidden")}
         >
@@ -1506,22 +1556,43 @@ export default function FilePreviewPanel({
             )
           ) : null}
         </div>
+        {showExplorer && isExplorerOverlay && previewPath ? (
+          <button
+            type="button"
+            aria-label="Close file explorer"
+            className="absolute inset-0 z-10 cursor-default border-0 bg-background/40 p-0"
+            onClick={() => setOverlayExplorerOpen(false)}
+          />
+        ) : null}
         {showExplorer ? (
           <aside
             className={cn(
               "flex min-h-0 shrink-0 bg-background",
-              previewPath ? "relative max-w-[70%] border-l border-border/60" : "min-w-0 flex-1",
+              previewPath
+                ? isExplorerOverlay
+                  ? "absolute inset-y-0 right-0 z-20 border-l border-border/60 shadow-lg"
+                  : "relative border-l border-border/60"
+                : "min-w-0 flex-1",
             )}
             style={
               previewPath
                 ? ({
-                    [RESIZABLE_WIDTH_PROPERTY]: `${explorerResize.width}px`,
+                    [RESIZABLE_WIDTH_PROPERTY]: `${clampedExplorerWidth}px`,
                     width: `var(${RESIZABLE_WIDTH_PROPERTY})`,
+                    maxWidth: explorerMaxWidthStyle,
                   } as CSSProperties)
                 : undefined
             }
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && isExplorerOverlay) {
+                event.stopPropagation();
+                setOverlayExplorerOpen(false);
+              }
+            }}
           >
-            {previewPath ? <RightPanelResizeHandle handlers={explorerResize.handlers} /> : null}
+            {previewPath && !isExplorerOverlay ? (
+              <RightPanelResizeHandle handlers={explorerResize.handlers} />
+            ) : null}
             <FileBrowserPanel
               key={`${environmentId}:${cwd}`}
               environmentId={environmentId}
@@ -1529,7 +1600,7 @@ export default function FilePreviewPanel({
               projectName={projectName}
               selectedPath={relativePath}
               selectedPathRevealId={revealRequestId}
-              onOpenFile={onOpenFile}
+              onOpenFile={handleOpenFileFromBrowser}
               workspaceMutationId={workspaceMutationId}
               {...(previewPath && !isMedia && !isPdf
                 ? { onRefreshSelectedFile: file.refresh }

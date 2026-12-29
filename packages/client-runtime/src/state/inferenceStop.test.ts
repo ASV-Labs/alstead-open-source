@@ -3,7 +3,7 @@ import {
   RunId,
   type InferenceServerSnapshot,
   type InferenceThreadStop,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { inferenceStopNotice, inferenceStopRunKey } from "./inference.ts";

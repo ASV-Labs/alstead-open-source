@@ -1,6 +1,6 @@
 # Alstead — Complete Frequently Asked Questions (FAQ)
 
-**Version:** 1.3.3 (Alstead Workshop OSS + Optional Alstead Anywhere; `main` source branch also previews `v1.4` Co-Work, `L0 Off` by default)  
+**Version:** 1.6.8 (`00bb8e596` — Alstead Workshop OSS + Optional Alstead Anywhere; Persistent Mode `ALPHA`, HALO + Kokoro-82M, Co-Work `L0–L4`, Windows 11 Native + WSL2, Foldable Mobile & Wear OS)  
 **Publisher:** ASV Labs (`alstead.asv-labs.com`)
 
 ---
@@ -23,7 +23,7 @@
 
 ### Q1. What is Alstead in one sentence?
 
-**Alstead** is a local-first, Apache-2.0 open-source autonomous coding and AI agent workstation (**Alstead Workshop**) that runs local models and 9 frontier coding CLIs side by side on your own hardware, with an optional managed companion (**Alstead Anywhere**) for turnkey cellular phone/watch relay, push notifications, encrypted backup, and team audit ledgers.
+**Alstead** is a local-first, Apache-2.0 open-source autonomous coding and AI agent workstation (**Alstead Workshop**) that runs local models and 9 frontier coding CLIs side by side on your own hardware, with an optional managed companion (**Alstead Anywhere**) for turnkey cellular phone relay, push notifications, encrypted backup, and team audit ledgers.
 
 ### Q2. Why does Alstead exist when Cursor, Claude Code, Codex, and LM Studio already exist?
 
@@ -38,8 +38,8 @@ Alstead unifies **local `$0` models + 9 frontier BYOS coding CLIs + Pro IDE tool
 
 Just like Obsidian gives away the full local-first core app free forever and charges only for optional Sync/Publish:
 
-- **Alstead Workshop is Apache-2.0 open source and `$0` forever** — zero mandatory account, zero feature paywalls, zero telemetry, plus a **free self-hostable Cloudflare Relay (`infra/relay`)**.
-- **Alstead Anywhere is strictly optional** — built for individuals and teams who prefer 1-click managed cellular relay, native push notifications / Live Activities, encrypted off-device `statev2.sqlite` backups, cross-machine `pgvector` memory sync, and append-only Team Audit Ledgers instead of operating their own infrastructure.
+- **Alstead Workshop is Apache-2.0 open source and `$0` forever** (`v1.6.8` source-verified across macOS Apple Silicon, Windows 11 Native + WSL2, iPhone Duo `iOS 27.3`, Android Foldables, and Wear OS; signed macOS `.dmg` feed on `v1.6.7`) — zero mandatory account, zero feature paywalls, zero telemetry, plus a **free self-hostable Cloudflare Relay (`infra/relay`)**.
+- **Alstead Online (`https://alstead.asv-labs.com` — also referred to as Alstead Anywhere) is strictly optional** — an optional hosted operating environment & PostgreSQL capability plane for multi-computer browser access, scoped `alst_` agent governance & `Needs you`, durable shared Memory over Streamable HTTP MCP, Team Agents (`RFC-001`) Cloud Shadow directory, append-only Ledger, operator-lab Board sync & bounded cloud Work, and planned 1-click managed remote access (`alstead connect`), push alerts, and encrypted off-device backup. Invite-gated and **free while in alpha** (nothing on sale yet). See [Alstead Online](./user/alstead-online.md).
 
 ### Q4. Do I ever have to create an Alstead account to use Workshop?
 
@@ -47,7 +47,7 @@ Just like Obsidian gives away the full local-first core app free forever and cha
 
 ### Q5. How is Alstead related to T3 Code?
 
-Alstead Workshop is derived from **T3 Code** (`Copyright (c) 2026 T3 Tools Inc.`, MIT License), with full upstream attribution preserved in `LICENSE` and `README.md`. Alstead extends that foundation with the JEV Task-Aware Local Model Router, 6-domain Stakes Guard, cross-platform Metal/CUDA VRAM telemetry + 1-click `Unload`, `$0` Local Model Auto-Tuner, `$0` Local Nightly Dreaming / Morning Desk Brief, `QuickRunsDeck` & effort pills, safe `contextIsolation` Live Preview Error Bridge, Foldable Mobile (`Z Fold` / `iPhone Duo`), Galaxy Watch Wear OS companion (Jetpack Compose 2D sprite stage + Bluetooth Data Layer quick-reply approvals), and security/reliability hardening (`SEC-001`–`SEC-022`).
+Alstead Workshop is derived from **T3 Code** (`Copyright (c) 2026 T3 Tools Inc.`, MIT License), with full upstream attribution preserved in `LICENSE` and `README.md`. Alstead extends that foundation with the JEV Task-Aware Local Model Router, 6-domain Stakes Guard, cross-platform Metal/CUDA VRAM telemetry + 1-click `Unload`, `$0` Local Model Auto-Tuner, `$0` Local Nightly Dreaming / Morning Desk Brief, `QuickRunsDeck` & effort pills, safe `contextIsolation` Live Preview Error Bridge, preview-tested Foldable Mobile (`Z Fold` / `iPhone Duo`) and native Jetpack Compose Galaxy Watch Wear OS companion (animated 2D sprite stage with tilt/Canvas effects), and security/reliability hardening (`SEC-001`–`SEC-022`).
 
 ---
 
@@ -55,10 +55,10 @@ Alstead Workshop is derived from **T3 Code** (`Copyright (c) 2026 T3 Tools Inc.`
 
 ### Q6. Which operating systems and GPUs does Alstead Workshop support?
 
-- **macOS Apple Silicon (M1 / M2 / M3 / M4 / M5):** First-class native support with Apple Metal Unified Memory telemetry (`vm_stat` + `memory_pressure`), Ollama/MLX/llama.cpp support, and Apple-notarized `arm64` `.dmg` packaging (`v1.3.3`).
-- **Linux & Windows (including NVIDIA CUDA GPUs):** Supported when built from source today; `nvidia-smi` VRAM + GPU utilization telemetry is implemented in `LocalComputeBar` and `TaskModelSwitcherPopover` for CUDA-capable hosts (unit-tested in CI; signed Windows/Linux desktop installers and bare-metal CUDA end-to-end validation are on the roadmap).
-- **Intel Macs (`x86_64`):** Supported with explicit `Intel Mac (CPU)` hardware detection and memory/speed advisory so Workshop never misreports unified GPU memory on Intel hardware.
-- **Mobile & Wearables:** Expo React Native iOS/Android app (with adaptive two-pane layouts for `Z Fold` / `iPhone Duo`) plus a Wear OS companion featuring a Jetpack Compose 2D sprite stage and Bluetooth Data Layer quick-reply approvals.
+- **macOS Apple Silicon (M1 / M2 / M3 / M4 / M5):** First-class, live-verified native support (`v1.6.8` / `00bb8e596`) with Apple Metal Unified Memory telemetry (`vm_stat` + `memory_pressure`), Ollama/MLX/llama.cpp support, HALO desktop control (`alstead-halo-hands` + `qwen2.5vl:7b` Grounder), bundled offline **Kokoro-82M** studio voices, and **Apple Developer ID signed & notarized `v1.6.7` `.dmg` (`Team 6KZQK3A2B3`) with live `latest-mac.yml` self-update feed**.
+- **Intel Macs (`x86_64` / `x64`):** Packaged as an Apple Developer ID signed & notarized `.dmg` (`Team 6KZQK3A2B3`) with explicit `Intel Mac (CPU)` hardware detection and memory/speed advisory; physical Intel Mac runtime verification remains queued.
+- **Windows 11 Native & WSL2 (`Ubuntu-24.04`):** Live-verified in `v1.6.8` (`00bb8e596`) on Surface Pro 9 (`Windows 11 X64`) in both Native mode (native Windows 11 top-right minimize/maximize/close controls matched to the active theme chrome, 4-provider initial setup with Codex/Claude/Grok/Gemini, NTFS Git worktrees with Developer Mode OFF, ConPTY terminals, `@napi-rs/keyring` DPAPI credential store, and platform-honest UI omitting macOS-only HALO/Kokoro) and **WSL2 Dual-Mode (`Ubuntu-24.04`)**. Linux desktop installers and physical NVIDIA `RTX 3080 Ti` CUDA hardware telemetry QA remain queued.
+- **Mobile & Wearables:** Expo React Native iOS/Android app verified in `v1.6.8` (`a062a3a06`, carried forward cleanly to `00bb8e596`) across all **5 `iPhone Duo` postures (`iOS 27.3`)**, **Android Foldables (`Alstead_Pixel_9_Pro_Fold`, `Alstead_ZFold_7_6_API36`, `Pixel_10_Pro`)**, plus native Jetpack Compose **Wear OS** unit-tested mascot stage (`apps/wear`). Physical store distribution hardening is ongoing.
 
 ### Q7. How much RAM / VRAM do I need for local models?
 
@@ -84,10 +84,10 @@ Yes. Run `alstead import-t3-state` once to copy your existing conversations and 
 
 ### Q10b. Can I add my own custom backgrounds or just use custom colors?
 
-**Yes — you can do either (or combine both), and all themes and backgrounds are 100% preserved in v1.3.3.** Open **Settings → Appearance**:
+**Yes — you can do either (or combine both) on desktop and web in `v1.6.8`.** Open **Settings → Appearance**:
 
 - **Custom Colors Only (No Background Photo Required):** Set Background to **`None`** (or **`Midnight`**) and choose from **7 built-in color themes** (_Workshop Classic_, _Alstead_, _Orchid_, _Grove_, _Ocean_, _Ember_, _Iris_) across `System`, `Light`, or `Dark` modes — you can even assign different color themes to your Light and Dark halves independently. Want your own exact palette? Click **`Create theme`** to open the live **Theme Color Picker** (with built-in readability contrast checks) and dial in your own custom colors, or click **`+ Add theme`** to import a custom theme file.
-- **Custom Backgrounds & Bundled Scenic Gallery (Frosted Glass):** Under **Background**, click **`Upload a photo`** to add any of your own `.jpg`, `.png`, or `.webp` images as a custom workspace background (kept strictly local on your device — never uploaded), or pick from **13 bundled offline photographs + Midnight** (_Forest mist_, _Alpine_, _Lake & clouds_, _Quiet boardwalk_, _Moss garden_, _Forest path_, _Autumn reflections_, _Open sky_, _Golden evening_, _Above the clouds_, _Coastal blue_, _Quiet shore_, _Winter waterfront_, plus _Midnight_). Workshop turns the sidebar and main workspace into translucent frosted glass, with live **Contrast** and **Glass opacity** sliders so text stays crisp at every setting.
+- **Custom Backgrounds & Bundled Scenic Gallery (Desktop & Web Frosted Glass):** Under **Background**, click **`Upload a photo`** to add any of your own `.jpg`, `.png`, or `.webp` images as a custom workspace background (kept strictly local on your device — never uploaded), or pick from **13 bundled offline photographs + Midnight** (_Forest mist_, _Alpine_, _Lake & clouds_, _Quiet boardwalk_, _Moss garden_, _Forest path_, _Autumn reflections_, _Open sky_, _Golden evening_, _Above the clouds_, _Coastal blue_, _Quiet shore_, and _Winter waterfront_, plus _Midnight_). Workshop turns the sidebar and main workspace into translucent frosted glass, with live **Contrast** and **Glass opacity** sliders so text stays crisp at every setting. On mobile, Workshop keeps the full 7 built-in color palettes plus Android **Material You** (background photos remain desktop/web-only).
 
 ---
 
@@ -113,7 +113,9 @@ Even if a prompt is short, certain topics carry severe real-world downside if ha
 5. `security` (e.g., leaked private keys, auth bypasses, CVEs)
 6. `irreversible` (e.g., `DROP TABLE`, production rollbacks, force deletes)
 
-When triggered, Stakes Guard forces escalation to your strongest **`Deep`** model (with `>= 96%` confidence) and clearly highlights the amber **Stakes Guard Active** badge in the top bar and **`RoutingReceipt`**.
+When triggered, Stakes Guard escalates the turn to your strongest **`Deep`** model (with `>= 96%` confidence) and highlights the amber **Stakes Guard Active** badge in the top bar and **`RoutingReceipt`**.
+
+> **Honest Heuristic Disclaimer:** Stakes Guard is a fast heuristic/pattern-based defense-in-depth tripwire — it catches common high-risk prompts and destructive cues, but it is **not** a formal guarantee against every phrasing or novel edge case. Always review high-impact actions in `Supervised` mode (or pin your `Deep` / frontier model directly).
 
 ### Q13. How do I know which model actually answered my turn and why?
 
@@ -140,9 +142,9 @@ Open **Settings → Local models** (or click **`Auto-Tune ($0)`** inside the top
 - **Stage-1 Heuristic (default, `<1ms`):** Zero-inference deterministic classifier + 6-domain Stakes Guard + conservative confidence bump (`< 0.55` escalates one lane). Works with every local server instantly.
 - **Stage-2 Local Logprob Scorer ("System One", opt-in):** Sends a 1-token classification request (`max_tokens: 1`, `temperature: 0`, `logprobs: true`, `top_logprobs: 20`, mirrored option orders to prevent position bias, `4000ms` timeout) to your loopback local server. If your server does not return `top_logprobs`, Workshop automatically falls back to Stage-1 and logs an explicit note in the receipt.
 
-### Q16. Can I use custom or fine-tuned local models (Ollama, llama.cpp, MLX)?
+### Q16. Can I use uncensored or abliterated local models (like Qwen4-abliterated)?
 
-**Yes.** Workshop discovers every model registered on your local Ollama, LM Studio, llama.cpp, or MLX server — including specialized coding, reasoning, and custom local weights — and lets you pin them to any JEV lane or switch to them manually in one click.
+**Yes.** Workshop discovers every model registered on your local Ollama, LM Studio, llama.cpp, or MLX server — including specialized coding, reasoning, uncensored, and abliterated local weights — and lets you pin them to any JEV lane or switch to them manually in one click.
 
 ### Q17. Why did my local model stay in RAM after finishing? How do I free RAM fast?
 
@@ -154,7 +156,10 @@ Ollama keeps the last-used model warm in memory for 5 minutes by default. Whenev
 
 ### Q18. Which 9 frontier coding CLIs does Workshop support?
 
-Workshop orchestrates **Claude Code, Codex, Gemini, Grok, Cursor, OpenCode, Pi, and Muse**, plus **Hermes** via Local ACP (**Settings → Providers → Add provider → ACP Registry → Local command → `hermes-acp`**), side by side with local models.
+Workshop orchestrates **9 frontier coding CLIs** side by side with local models (with **Codex / ChatGPT**, **Claude Code**, **Grok**, and **Gemini (Antigravity)** all ready to enable and sign in directly from the initial Welcome Wizard):
+
+- **Built-in drivers:** **Claude Code, Codex, Grok, Cursor, OpenCode, Antigravity (Gemini), Pi, and Muse**
+- **ACP Registry & Local ACP:** **Gemini CLI** and **Hermes (`hermes-acp`)** (configured via **Settings → Providers → Add provider → Local command**)
 
 ### Q19. Does Alstead charge any markup or per-token fee on frontier CLIs?
 
@@ -194,7 +199,7 @@ You can use **Claude Code** or **Codex** (`DEEP` effort) to design an architectu
 - Canonicalized `realPath` nested-symlink confinement so file tools cannot escape your project workspace root.
 - Role-scoped RPC authorization (`orchestration:read` vs `orchestration:operate`) enforced on every mutation and benchmark endpoint.
 - Atomic `0600` file permissions on local policy/brief files and `0700` on `userdata/secrets/`.
-- **`0` Critical CVEs** (`pnpm audit --audit-level=critical`) and `0` leaked secrets across all flagship v1.3 release commits (`gitleaks`).
+- **`0` Critical CVEs** (`pnpm audit --audit-level=critical`) and `0` leaked secrets across audited release commits (`gitleaks`).
 
 ### Q25. Does Alstead Workshop collect telemetry or analytics?
 
@@ -246,19 +251,32 @@ When previewing a local web app inside Workshop, runtime console/page errors are
 1. **Direct via LAN, SSH, or Tailscale** (`alstead serve --tailscale-serve` + `alstead pair --tailscale`).
 2. **Self-host `infra/relay`** — our Apache-2.0 open-source Cloudflare Worker relay included right in the repository.
 
-### Q34. Why would someone choose optional Alstead Anywhere instead of self-hosting?
+### Q34. What is Alstead Online (`https://alstead.asv-labs.com`), what is the hard security boundary, and what are all 6 integration bridges?
 
-Alstead Anywhere is for engineers and teams who value their time and want turnkey continuity:
+**Alstead Online** (also referred to as **Alstead Anywhere**) is the optional hosted operating environment & governance plane that sits beside local Workshop.
 
-- **1-Click Cellular Phone & Watch Relay (`alstead-connect.com`):** Works over 5G from anywhere with zero DNS, port-forwarding, or Cloudflare Worker maintenance.
-- **Push Notifications & Live Activities:** Instant phone/watch alerts the second an agent finishes a long run or hits an approval gate.
-- **Cross-Machine `pgvector` Memory Sync & Encrypted Off-Device Backup (Planned):** Search hybrid memory across machines (isolated by 48-table PostgreSQL Row-Level Security), with encrypted off-device `statev2.sqlite` backups planned on the roadmap.
-- **Team Governance & Append-Only Audit Ledger:** Immutable attribution and cost settlement receipts for engineering teams.
+**Hard Security Boundary:**
+
+- Alstead Online **never** runs your local Workshop agents.
+- Alstead Online **never** sees your local files, repositories, Workshop threads, or BYOS provider sign-ins.
+- Alstead Online **cannot** stop a process running locally on your computer.
+- For direct Workshop computers, Alstead Online stores **only the computer's name and origin address**; one-time pairing tokens stay in the browser URL fragment (`#token=...`) and pass directly from browser to local Workshop.
+
+**The 6 Integration Bridges:**
+
+1. **Direct pairing & embed (`@alstead/workshop-contract` v1):** Probes `/.well-known/alstead-workshop/environment`, frames with `?embed=alstead`, and syncs theme via `alstead:appearance` `postMessage`.
+2. **Optional managed remote access (`alstead connect`):** Short-lived `EdDSA` JWT (`connect:manage` / `connect:frame`), signed `POST /api/connect/allowance`, and `MessagePort` token transfer (relay never reads Online's Postgres DB; `infra/relay` stays self-hostable free forever).
+3. **Shared Memory via inbound Streamable HTTP MCP (`/api/plane/mcp`):** Uses `Bearer alst_...` keys scoped to `health` + `memory` via the 5-client selector (`Any MCP client`, `Claude Code`, `Codex`, `Cursor`, `Gemini CLI`, `OpenCode`) on `/workshop` Step 3 and `/agents`.
+4. **Operator-lab bi-directional Board sync (`board__sync` on `/api/plane/mcp`):** Uses a `board_sync` key wired to Workshop **Settings → Connections → Alstead Board sync** (calling JSON-RPC `tools/call` `board__sync` on `/api/plane/mcp`, while `/board` UI uses `/api/plane/board` and `/api/plane/board/workshop/[id]/decide`); local execution remains in Workshop.
+5. **Team Agents / Co-Work Directory (`RFC-001`, `/team/agents`):** `L0–L4` Cloud Shadow directory (up to 16 KB), deterministic keyword lookup with no cloud AI inference, auto-secret scrubber, and escalation inbox (`L3`/`L4` live remote execution not active yet in alpha).
+6. **Signed release update feed & public routes:** `/workshop-updates/latest-mac.yml` (`v1.6.7` signed `.dmg` feed) plus `/download` and `/sponsors` — build artifacts only, zero telemetry.
+
+**Honest Alpha Limits:** Alstead Online is invite-gated and **free while in alpha** (`Free ($0)` vs planned `Personal $25/mo`; nothing on sale yet). **Work** (`/work`) and **Board** (`/board`) are operator-lab gated; **Ledger** (`/ledger`) hides idle `schedule.tick` (`count=0 code=ok`) rows by default with raw audit toggleable; and `L3`/`L4` live remote co-work execution is not active yet. See [Alstead Online](./user/alstead-online.md).
 
 ### Q35. What makes the Foldable and Galaxy Watch experience different from generic SSH apps?
 
-- **Foldables (`Z Fold` / `iPhone Duo`):** Adaptive multi-pane UI sharing `packages/client-runtime` — view your agent thread alongside live diffs, Agent Board cards, and approval prompts without pinching or zooming.
-- **Galaxy Watch (Wear OS):** Jetpack Compose 2D sprite mascot stage showing live agent run status at a glance plus Bluetooth Data Layer quick-reply approval notifications away from your desk.
+- **Foldables (`Z Fold` / `iPhone Duo` — Preview-Tested):** Adaptive multi-pane UI sharing `packages/client-runtime` — view your agent thread alongside live diffs, Agent Board cards, and approval prompts without pinching or zooming (physical device & Play/App Store release hardening in progress).
+- **Galaxy Watch (Wear OS — Preview-Tested):** Native Jetpack Compose Wear OS mascot stage (animated 2D sprite stage with tilt/Canvas effects) showing live agent run status at a glance plus Bluetooth phone-paired Data Layer status & quick-reply approvals (standalone cellular watch push planned; physical device & Play/App Store release hardening in progress).
 
 ---
 
@@ -266,7 +284,7 @@ Alstead Anywhere is for engineers and teams who value their time and want turnke
 
 ### Q36. What license is Alstead Workshop released under?
 
-**Apache License 2.0** (with `NOTICE` attribution and trademark guidelines in `TRADEMARKS.md`). You can inspect, fork, self-host, modify, and use it commercially while preserving the Apache-2.0 copyright and `NOTICE` attributions (including upstream T3 Code MIT attribution to `T3 Tools Inc.`).
+**Apache License 2.0 (`Apache-2.0`).** You can inspect, fork, self-host, modify, and use Alstead Workshop and `infra/relay` commercially under the permissive Apache-2.0 license (including explicit patent grant), preserving the Apache-2.0 notice and upstream MIT License attribution to `T3 Tools Inc.`.
 
 ### Q37. How can individuals or companies sponsor Alstead Workshop?
 
@@ -278,7 +296,7 @@ Workshop enforces **ACP fast-fail** (immediately surfacing non-retryable auth/bi
 
 ### Q39. How do I report a security vulnerability?
 
-Follow `.github/SECURITY.md` in `ASV-Labs/alstead-open-source` to report vulnerabilities privately via GitHub Security Advisories (available publicly as soon as the repository flips public) or the security contact listed in `.github/SECURITY.md`. Please never open a public GitHub issue for an unpatched security vulnerability.
+Follow `.github/SECURITY.md` in `ASV-Labs/alstead-open-source` to report vulnerabilities privately via GitHub Security Advisories (available publicly as soon as the repository flips public) or the security contact listed in `SECURITY.md`. Please never open a public GitHub issue for an unpatched security vulnerability.
 
 ### Q40. What if I want to verify Alstead's speed on my own machine before trusting any benchmark?
 

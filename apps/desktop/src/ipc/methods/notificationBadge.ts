@@ -1,11 +1,12 @@
 import * as Electron from "electron";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 
 import * as ElectronApp from "../../electron/ElectronApp.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import { SET_NOTIFICATION_BADGE_CHANNEL } from "../channels.ts";
+import { isHaloOverlayWindow } from "../../halo/HaloOverlay.ts";
 import { isHerdPanelWindow } from "../../window/HerdPanel.ts";
 
 // Menu-bar glyph: a ring with a core, black on transparent, so macOS can tint
@@ -82,7 +83,7 @@ export function applyNotificationBadge(
     if (platform === "win32") {
       const overlay = count > 0 && image ? Electron.nativeImage.createFromDataURL(image) : null;
       for (const window of Electron.BrowserWindow.getAllWindows()) {
-        if (!window.isDestroyed()) {
+        if (!window.isDestroyed() && !isHaloOverlayWindow(window)) {
           window.setOverlayIcon(
             overlay?.isEmpty() ? null : overlay,
             count > 0 ? `${count} threads with new notifications` : "",
@@ -112,7 +113,7 @@ export const installNotificationBadge = Effect.fn("desktop.ipc.installNotificati
             return;
           }
           const window = Electron.BrowserWindow.getAllWindows().find(
-            (w) => !w.isDestroyed() && !isHerdPanelWindow(w),
+            (w) => !w.isDestroyed() && !isHerdPanelWindow(w) && !isHaloOverlayWindow(w),
           );
           if (window === undefined) {
             // No window open: the dock "activate" path creates the main one.
@@ -139,7 +140,9 @@ export const installNotificationBadge = Effect.fn("desktop.ipc.installNotificati
       applyNotificationBadge(platform, { count: 0, image: null });
       applyTrayCount(keep);
       for (const window of Electron.BrowserWindow.getAllWindows()) {
-        if (!window.isDestroyed()) window.webContents.send(SET_NOTIFICATION_BADGE_CHANNEL);
+        if (!window.isDestroyed() && !isHaloOverlayWindow(window)) {
+          window.webContents.send(SET_NOTIFICATION_BADGE_CHANNEL);
+        }
       }
     };
     yield* ipc.handle(

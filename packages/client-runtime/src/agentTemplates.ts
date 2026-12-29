@@ -1,4 +1,4 @@
-import type { AgentFaceShape, AgentPermissionMode } from "@t3tools/contracts";
+import type { AgentFaceShape, AgentPermissionMode } from "@alstead/contracts";
 
 /**
  * Vector portrait paths for each agent face shape (48x48 viewBox).

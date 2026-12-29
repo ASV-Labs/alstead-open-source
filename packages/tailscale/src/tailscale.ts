@@ -1,5 +1,5 @@
-import { LEGACY_DESCRIPTOR_PATH } from "@t3tools/contracts/alsteadContract";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import { LEGACY_DESCRIPTOR_PATH } from "@alstead/contracts/alsteadContract";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

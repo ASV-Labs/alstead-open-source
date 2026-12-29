@@ -1,11 +1,11 @@
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@alstead/client-runtime/state/models";
 import {
   isThreadWorking,
   sortInboxThreadsByReturn,
   sortWorkingThreadsBySend,
   threadNeedsYou,
-} from "@t3tools/client-runtime/state/thread-inbox";
-import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+} from "@alstead/client-runtime/state/thread-inbox";
+import { effectiveSnoozed } from "@alstead/client-runtime/state/thread-settled";
 
 import { hasUnseenCompletion, resolveSidebarThreadStatus } from "../Sidebar.logic";
 

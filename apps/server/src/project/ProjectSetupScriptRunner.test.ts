@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it, vi } from "@effect/vitest";
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId } from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -100,8 +100,8 @@ it.effect("resolves setup scripts through the standalone project service", () =>
     });
     assert.equal(open.mock.calls[0]?.[0].cwd, "/repo-worktree");
     assert.deepEqual(open.mock.calls[0]?.[0].env, {
-      T3CODE_PROJECT_ROOT: "/repo",
-      T3CODE_WORKTREE_PATH: "/repo-worktree",
+      ALSTEAD_PROJECT_ROOT: "/repo",
+      ALSTEAD_WORKTREE_PATH: "/repo-worktree",
       COLORTERM: "",
       NO_COLOR: "1",
       FORCE_COLOR: "0",

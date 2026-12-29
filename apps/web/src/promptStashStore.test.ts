@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@alstead/contracts";
 import {
   collectAssistantCitations,
   serializeAssistantCitation,
-} from "@t3tools/shared/assistantCitations";
+} from "@alstead/shared/assistantCitations";
 
 import { removeLocalStorageItem } from "./hooks/useLocalStorage";
 
@@ -12,6 +12,7 @@ import {
   PROMPT_STASH_STORAGE_KEY,
   MAX_STASH_ENTRY_ATTACHMENT_CHARS,
   partitionStashAttachments,
+  setPromptStashStorageForTest,
   usePromptStashStore,
   writePromptStashStorageForTest,
   type PromptStashEntry,
@@ -315,12 +316,147 @@ describe("prompt stash context records", () => {
     store.stashEntry({
       id: "entry-records",
       createdAt: "2026-01-01T00:00:00.000Z",
-      prompt: "see [Terminal 1 line 4](t3-context://v1/terminal/ctx-1)",
+      prompt: "see [Terminal 1 line 4](alstead-context://v1/terminal/ctx-1)",
       attachments: [],
       droppedImageNames: [],
       records,
     });
     const taken = usePromptStashStore.getState().takeEntry("entry-records");
     expect(taken.entry?.records).toEqual(records);
+  });
+});
+
+describe("promptStashStore quota handling", () => {
+  const FIVE_MB_CHARS = 5_000_000;
+
+  function createQuotaStorage(limitChars: number) {
+    const map = new Map<string, string>();
+    return {
+      storage: {
+        getItem: (key: string) => map.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          let totalOther = 0;
+          for (const [k, v] of map) {
+            if (k !== key) totalOther += v.length;
+          }
+          if (totalOther + value.length > limitChars) {
+            const error = new Error("The quota has been exceeded.");
+            error.name = "QuotaExceededError";
+            throw error;
+          }
+          map.set(key, value);
+        },
+        removeItem: (key: string) => {
+          map.delete(key);
+        },
+      },
+      readRaw: (key: string) => map.get(key) ?? null,
+    };
+  }
+
+  afterEach(() => {
+    setPromptStashStorageForTest();
+    resetPromptStashStore();
+  });
+
+  it("evicts older entry images on 2nd large image without wiping unrelated stashed prompts", () => {
+    const fake = createQuotaStorage(FIVE_MB_CHARS);
+    setPromptStashStorageForTest({ storage: fake.storage, durable: true });
+
+    const store = usePromptStashStore.getState();
+    const first = store.stashEntry(makeEntry({ id: "first", attachmentChars: 2_700_000 }));
+    expect(first).toMatchObject({ written: true, durable: true });
+
+    const textOnly = store.stashEntry(makeEntry({ id: "text-only", prompt: "keep this prompt" }));
+    expect(textOnly).toMatchObject({ written: true, durable: true });
+
+    const second = store.stashEntry(makeEntry({ id: "second", attachmentChars: 2_700_000 }));
+    expect(second).toMatchObject({ written: true, durable: true, evicted: null });
+
+    const entries = usePromptStashStore.getState().entries;
+    expect(entries.map((entry) => entry.id)).toEqual(["second", "text-only", "first"]);
+    expect(entries[0]?.attachments).toHaveLength(1);
+    expect(entries[1]?.prompt).toBe("keep this prompt");
+    expect(entries[2]?.prompt).toBe("prompt first");
+    expect(entries[2]?.attachments).toEqual([]);
+    expect(entries[2]?.droppedImageNames).toEqual(["shot.png"]);
+  });
+
+  it("evicts older entry images during finalizeEntryImages and persists the new image durably", () => {
+    const fake = createQuotaStorage(FIVE_MB_CHARS);
+    setPromptStashStorageForTest({ storage: fake.storage, durable: true });
+
+    const store = usePromptStashStore.getState();
+    store.stashEntry(makeEntry({ id: "older", attachmentChars: 2_700_000 }));
+    store.stashEntry(makeEntry({ id: "unrelated", prompt: "unrelated note" }));
+    store.stashEntry({ ...makeEntry({ id: "newer" }), pendingImageCount: 1 });
+
+    const result = store.finalizeEntryImages("newer", {
+      attachments: [
+        {
+          id: "newer-img",
+          name: "newer.png",
+          mimeType: "image/png",
+          sizeBytes: 2_700_000,
+          dataUrl: "y".repeat(2_700_000),
+        },
+      ],
+      droppedImageNames: [],
+      unreadableImageNames: [],
+    });
+
+    expect(result).toEqual({ attached: true, durable: true });
+    const entries = usePromptStashStore.getState().entries;
+    expect(entries.map((entry) => entry.id)).toEqual(["newer", "unrelated", "older"]);
+    expect(entries[0]?.attachments).toHaveLength(1);
+    expect(entries[0]?.pendingImageCount).toBe(0);
+    expect(entries[1]?.prompt).toBe("unrelated note");
+    expect(entries[2]?.attachments).toEqual([]);
+    expect(entries[2]?.droppedImageNames).toEqual(["shot.png"]);
+  });
+
+  it("clears pendingImageCount on disk when the new entry image itself cannot fit", () => {
+    const fake = createQuotaStorage(100_000);
+    setPromptStashStorageForTest({ storage: fake.storage, durable: true });
+
+    const store = usePromptStashStore.getState();
+    store.stashEntry({ ...makeEntry({ id: "too-big" }), pendingImageCount: 1 });
+
+    const result = store.finalizeEntryImages("too-big", {
+      attachments: [
+        {
+          id: "huge-img",
+          name: "huge.png",
+          mimeType: "image/png",
+          sizeBytes: 200_000,
+          dataUrl: "z".repeat(200_000),
+        },
+      ],
+      droppedImageNames: [],
+      unreadableImageNames: [],
+    });
+
+    expect(result).toEqual({ attached: true, durable: false });
+    const persisted = JSON.parse(fake.readRaw(PROMPT_STASH_STORAGE_KEY) ?? "{}") as {
+      state?: { entries?: PromptStashEntry[] };
+    };
+    expect(persisted.state?.entries?.[0]).toMatchObject({
+      id: "too-big",
+      pendingImageCount: 0,
+      attachments: [],
+      droppedImageNames: ["huge.png"],
+    });
+  });
+
+  it("rejects stashEntry cleanly without mutating state when storage rejects even without older images", () => {
+    const fake = createQuotaStorage(100_000);
+    setPromptStashStorageForTest({ storage: fake.storage, durable: true });
+
+    const store = usePromptStashStore.getState();
+    store.stashEntry(makeEntry({ id: "existing" }));
+
+    const result = store.stashEntry(makeEntry({ id: "oversized", attachmentChars: 200_000 }));
+    expect(result).toEqual({ evicted: null, written: false, durable: false });
+    expect(usePromptStashStore.getState().entries.map((entry) => entry.id)).toEqual(["existing"]);
   });
 });

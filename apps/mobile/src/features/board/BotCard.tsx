@@ -1,4 +1,4 @@
-import type { Agent, AgentBoardSnapshot, ProjectId } from "@t3tools/contracts";
+import type { Agent, AgentBoardSnapshot, ProjectId } from "@alstead/contracts";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/AppSymbol";

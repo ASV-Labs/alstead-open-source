@@ -1,5 +1,5 @@
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
+import type { EnvironmentProject } from "@alstead/client-runtime/state/shell";
+import { EnvironmentId, ProjectId, ProviderInstanceId } from "@alstead/contracts";
 import { assert, it } from "@effect/vitest";
 
 import {
@@ -10,9 +10,9 @@ import {
 const projects: ReadonlyArray<EnvironmentProject> = [
   {
     environmentId: EnvironmentId.make("moonbase-terminal"),
-    id: ProjectId.make("haven"),
-    title: "Haven",
-    workspaceRoot: "/workspace/haven",
+    id: ProjectId.make("alstead"),
+    title: "Alstead",
+    workspaceRoot: "/workspace/alstead",
     repositoryIdentity: null,
     defaultModelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
     scripts: [],
@@ -47,8 +47,8 @@ it("builds sendable-looking pending tasks against real showcase projects", () =>
     [
       {
         environmentId: "moonbase-terminal",
-        projectId: "haven",
-        title: "Haven",
+        projectId: "alstead",
+        title: "Alstead",
         branch: "feat/offline-launchpad",
         createdAt: "2026-07-16T08:52:00.000Z",
       },

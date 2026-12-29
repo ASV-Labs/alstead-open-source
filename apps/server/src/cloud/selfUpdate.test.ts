@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ServerSelfUpdateError, ThreadId } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import { ServerSelfUpdateError, ThreadId } from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -43,7 +43,7 @@ const releaseHttpClient = (order: string[]) =>
         ).join("");
         return HttpClientResponse.fromWeb(
           request,
-          new Response(`${hex}  t3-1.1.0-linux-x64.tar.gz\n`),
+          new Response(`${hex}  alstead-1.1.0-linux-x64.tar.gz\n`),
         );
       }
       order.push("download");
@@ -65,7 +65,9 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
           order.push("extract");
           const stagingDir = input.args[input.args.indexOf("-C") + 1];
           if (stagingDir === undefined) return yield* Effect.die("missing tar target");
-          yield* fs.writeFileString(path.join(stagingDir, "t3"), "#!/bin/sh\n").pipe(Effect.orDie);
+          yield* fs
+            .writeFileString(path.join(stagingDir, "alstead"), "#!/bin/sh\n")
+            .pipe(Effect.orDie);
           return {
             stdout: "",
             stderr: "",
@@ -132,7 +134,7 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
           ConfigProvider.fromUnknown(
             options.releaseSource === false
               ? {}
-              : { T3CODE_RELEASE_BASE_URL: "https://releases.example/download" },
+              : { ALSTEAD_RELEASE_BASE_URL: "https://releases.example/download" },
           ),
         ),
       ),

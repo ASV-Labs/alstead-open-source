@@ -169,6 +169,51 @@ describe("ElectronShell", () => {
     }).pipe(Effect.provide(ElectronShell.layer)),
   );
 
+  it.effect("rejects leading-dash or control characters in remote editor SSH hosts", () =>
+    Effect.gen(function* () {
+      const electronShell = yield* ElectronShell.ElectronShell;
+      const malicious = [
+        "vscode://vscode-remote/ssh-remote+-oProxyCommand=id/tmp",
+        "vscode://vscode-remote/ssh-remote+%2doProxyCommand=id/tmp",
+        "vscode://vscode-remote/ssh-remote+host%20evil/tmp",
+        "vscode://vscode-remote/ssh-remote+user@-oProxyCommand=id/tmp",
+        "vscode://vscode-remote/ssh-remote+user%40-oProxyCommand=id/tmp",
+        "vscode://vscode-remote/ssh-remote+%2fetc/tmp",
+        "vscode://vscode-remote/ssh-remote+host%5cevil/tmp",
+        "vscode://vscode-remote/ssh-remote+host%7fevil/tmp",
+        "zed://ssh/-oProxyCommand=id/tmp",
+        "zed://ssh/%2doProxyCommand=id/tmp",
+        "zed://ssh/user%40-oProxyCommand=id/path",
+        "zed://ssh/user%40example.com/path",
+        "zed://ssh/%2fhost/path",
+        "zed://ssh/host%7fevil/path",
+        "jetbrains://gateway/ssh/environment?h=-oProxyCommand=id",
+        "jetbrains://gateway/ssh/environment?h=host%0a-oProxyCommand=id",
+        "jetbrains://gateway/ssh/environment?h=user@-oProxyCommand=id",
+        "jetbrains://gateway/ssh/environment?h=example.com&u=-oProxyCommand=id",
+        "jetbrains://gateway/ssh/environment?h=example.com&u=alice&u=-oProxyCommand=id",
+        "jetbrains://gateway/ssh/environment?h=example.com&p=-oProxyCommand=id",
+        "jetbrains://gateway/ssh/environment?h=example.com&p=99999",
+      ];
+      for (const url of malicious) {
+        const result = yield* electronShell.openExternal(url);
+        assert.equal(result, false, `expected ${url} to be rejected`);
+      }
+      assert.equal(openExternalMock.mock.calls.length, 0);
+    }).pipe(Effect.provide(ElectronShell.layer)),
+  );
+
+  it.effect("allows valid JetBrains u and p query parameters", () =>
+    Effect.gen(function* () {
+      openExternalMock.mockResolvedValue(undefined);
+      const url = "jetbrains://gateway/ssh/environment?h=example.com&u=alice&p=2222";
+      const electronShell = yield* ElectronShell.ElectronShell;
+      const result = yield* electronShell.openExternal(url);
+      assert.equal(result, true);
+      assert.deepEqual(openExternalMock.mock.calls, [[url]]);
+    }).pipe(Effect.provide(ElectronShell.layer)),
+  );
+
   it.effect("does not open non-remote editor URLs", () =>
     Effect.gen(function* () {
       openExternalMock.mockResolvedValue(undefined);

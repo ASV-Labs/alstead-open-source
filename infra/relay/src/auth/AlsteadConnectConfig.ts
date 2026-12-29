@@ -1,5 +1,5 @@
 import { ed25519 } from "@noble/curves/ed25519";
-import { CONNECT_RELAY_KID_PATTERN } from "@t3tools/contracts/alsteadContract";
+import { CONNECT_RELAY_KID_PATTERN } from "@alstead/contracts/alsteadContract";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";

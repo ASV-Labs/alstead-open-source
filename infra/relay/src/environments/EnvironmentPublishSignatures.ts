@@ -2,14 +2,14 @@ import {
   RelayAgentActivityPublishProofPayload,
   RelayAgentActivityPublishProofInvalidReason,
   type RelayAgentActivityPublishRequest,
-} from "@t3tools/contracts/relay";
+} from "@alstead/contracts/relay";
 import {
   decodeRelayJwt,
   normalizeRelayIssuer,
   RELAY_ACTIVITY_PUBLISH_TYP,
   verifyRelayJwt,
-} from "@t3tools/shared/relayJwt";
-import { stableStringify } from "@t3tools/shared/relaySigning";
+} from "@alstead/shared/relayJwt";
+import { stableStringify } from "@alstead/shared/relaySigning";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -129,10 +129,19 @@ const make = Effect.gen(function* () {
         typeof decoded.exp === "number" &&
         decoded.exp <= Math.floor(now.epochMilliseconds / 1_000)
       ) {
+        const candidateExpiresAt = DateTime.make(decoded.exp * 1_000);
+        if (candidateExpiresAt._tag === "None") {
+          return yield* new EnvironmentPublishSignatureInvalid({
+            environmentId: input.environmentId,
+            threadId: input.threadId,
+            reason: "invalid_signature_or_payload",
+            stage: "validate_expiration",
+          });
+        }
         return yield* new EnvironmentPublishSignatureExpired({
           environmentId: input.environmentId,
           threadId: input.threadId,
-          expiresAt: DateTime.formatIso(DateTime.makeUnsafe(decoded.exp * 1_000)),
+          expiresAt: DateTime.formatIso(candidateExpiresAt.value),
         });
       }
       const proof = yield* verifyRelayJwt({

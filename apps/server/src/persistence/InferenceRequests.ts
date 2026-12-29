@@ -16,7 +16,7 @@ import {
   type InferenceUsageWindow,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -80,7 +80,7 @@ export class InferenceRequestLog extends Context.Service<
       threadId: ThreadId,
     ) => Effect.Effect<InferenceThreadLastRequest | null>;
   }
->()("t3/persistence/InferenceRequests/InferenceRequestLog") {}
+>()("@alstead/server/persistence/InferenceRequests/InferenceRequestLog") {}
 
 const Row = Schema.Struct({
   request_id: Schema.String,

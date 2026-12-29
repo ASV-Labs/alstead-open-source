@@ -16,9 +16,9 @@ export const CLI_RELEASE_CHECKSUMS_SIGNATURE_FILE = "SHA256SUMS.sig";
  * The public keys a `SHA256SUMS` signature must verify with: base64 of each
  * key's DER SubjectPublicKeyInfo (`openssl pkey -pubout -outform DER | base64`),
  * comma separated so a key can be rotated. Release builds bake it beside
- * `T3CODE_RELEASE_BASE_URL`; a run-time value replaces the baked one.
+ * `ALSTEAD_RELEASE_BASE_URL`; a run-time value replaces the baked one.
  */
-export const CLI_RELEASE_SIGNING_PUBLIC_KEY_ENV = "T3CODE_RELEASE_SIGNING_PUBLIC_KEY";
+export const CLI_RELEASE_SIGNING_PUBLIC_KEY_ENV = "ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY";
 /**
  * Where Workshop release archives are downloaded from. Source builds have no
  * default: without this, nothing downloads or installs a runtime and servers
@@ -27,7 +27,7 @@ export const CLI_RELEASE_SIGNING_PUBLIC_KEY_ENV = "T3CODE_RELEASE_SIGNING_PUBLIC
  * Workshop's version numbers still match upstream T3 Code's, so a default
  * pointing at T3 Code's releases would silently install its binaries.
  */
-export const CLI_RELEASE_BASE_URL_ENV = "T3CODE_RELEASE_BASE_URL";
+export const CLI_RELEASE_BASE_URL_ENV = "ALSTEAD_RELEASE_BASE_URL";
 
 /**
  * The archives a release attaches. Kept in step with the build_linux_cli
@@ -70,7 +70,7 @@ export function cliArchiveTarCommand(
 }
 
 export function cliArchiveFileName(version: string, platformKey: CliArchivePlatformKey): string {
-  return `t3-${version}-${platformKey}.${platformKey.startsWith("win32") ? "zip" : "tar.gz"}`;
+  return `alstead-${version}-${platformKey}.${platformKey.startsWith("win32") ? "zip" : "tar.gz"}`;
 }
 
 /**

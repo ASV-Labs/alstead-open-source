@@ -6,7 +6,7 @@ import {
   ThreadId,
   type OrchestrationV2ThreadShell,
   type Project as ProjectRecord,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -94,7 +94,7 @@ it.effect("attributes a launched thread's first message to the calling thread", 
       ),
     );
     const result = yield* toolkit
-      .handle("t3_thread_launch", { title: "Audit", message: "Review the change" })
+      .handle("alstead_thread_launch", { title: "Audit", message: "Review the change" })
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
     expect(result.at(-1)?.result).toMatchObject({ projectId, modelSelection });
     expect(launchedSender).toBe(sourceThreadId);
@@ -168,9 +168,9 @@ it.effect("launches a scratch thread into the Scratch project", () =>
         ),
       ),
     );
-    const handle = (params: Parameters<typeof toolkit.handle<"t3_thread_launch">>[1]) =>
+    const handle = (params: Parameters<typeof toolkit.handle<"alstead_thread_launch">>[1]) =>
       toolkit
-        .handle("t3_thread_launch", params)
+        .handle("alstead_thread_launch", params)
         .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
 
     const result = yield* handle({ title: "Notes", scratch: true, message: "Draft a list" });
@@ -272,9 +272,9 @@ it.effect("starts a project from just a title when workspaceRoot is omitted", ()
         ),
       ),
     );
-    const handle = (params: Parameters<typeof toolkit.handle<"t3_project_create">>[1]) =>
+    const handle = (params: Parameters<typeof toolkit.handle<"alstead_project_create">>[1]) =>
       toolkit
-        .handle("t3_project_create", params)
+        .handle("alstead_project_create", params)
         .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
 
     const result = yield* handle({ title: "Pinball Stats" });
@@ -388,9 +388,9 @@ it.effect("a client launches at its ceiling with the project's default model", (
         McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
       ),
     );
-    const handle = (params: Parameters<typeof toolkit.handle<"t3_thread_launch">>[1]) =>
+    const handle = (params: Parameters<typeof toolkit.handle<"alstead_thread_launch">>[1]) =>
       toolkit
-        .handle("t3_thread_launch", params)
+        .handle("alstead_thread_launch", params)
         .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
 
     const result = yield* handle({ title: "Fix", projectId, message: "Fix the bug" });
@@ -439,7 +439,7 @@ it.effect("a launch binds only an existing checkout that is one of the project's
     );
     const launchInto = (worktreePath: string) =>
       toolkit
-        .handle("t3_thread_launch", {
+        .handle("alstead_thread_launch", {
           title: "Fix",
           projectId,
           workspaceStrategy: { type: "existing_worktree", worktreePath },
@@ -493,7 +493,7 @@ it.effect("a launch into a new worktree creates nothing when its base ref has no
     );
     const launchFrom = (baseRef: string) =>
       toolkit
-        .handle("t3_thread_launch", {
+        .handle("alstead_thread_launch", {
           title: "Fix",
           projectId,
           workspaceStrategy: { type: "worktree", baseRef, startFromOrigin: false },
@@ -510,4 +510,127 @@ it.effect("a launch into a new worktree creates nothing when its base ref has no
     expect((yield* launchFrom("main")).at(-1)?.result).toMatchObject({ projectId });
     expect(launched).toHaveLength(1);
   }),
+);
+
+it.effect(
+  "confines alstead_project_list and alstead_project_read to the calling thread's project",
+  () =>
+    Effect.gen(function* () {
+      const ownProjectId = ProjectId.make("project:own");
+      const foreignProjectId = ProjectId.make("project:foreign");
+      const threadId = ThreadId.make("thread:own");
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const ownProject = {
+        id: ownProjectId,
+        title: "Own Project",
+        workspaceRoot: "/projects/own",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        deletedAt: null,
+      } as unknown as ProjectRecord;
+      const foreignProject = {
+        id: foreignProjectId,
+        title: "Foreign Secret Project",
+        workspaceRoot: "/projects/foreign",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        deletedAt: null,
+      } as unknown as ProjectRecord;
+
+      const caller = {
+        id: threadId,
+        projectId: ownProjectId,
+        providerInstanceId,
+        modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        activeRunId: "active-run",
+        archivedAt: null,
+        deletedAt: null,
+      } as unknown as OrchestrationV2ThreadShell;
+
+      const threadScope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-project-scope"),
+        requestNamespace: "provider:own",
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+        thread: { threadId, providerSessionId: "session:own", providerInstanceId },
+        client: undefined,
+      };
+
+      const dependencies = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, threadScope),
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed(id === threadId ? caller : null),
+        }),
+        Layer.mock(Project.ProjectService)({
+          snapshot: Effect.succeed({ projects: [ownProject, foreignProject] } as never),
+          getById: (id) =>
+            Effect.succeed(
+              id === ownProjectId
+                ? Option.some(ownProject)
+                : id === foreignProjectId
+                  ? Option.some(foreignProject)
+                  : Option.none(),
+            ),
+          update: (input) =>
+            Effect.succeed({
+              ...ownProject,
+              id: input.projectId,
+              title: input.title ?? ownProject.title,
+            }),
+          delete: () => Effect.succeed(ownProject),
+        }),
+        NodeCrypto.layer,
+      );
+
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+
+      const listed = (yield* toolkit
+        .handle("alstead_project_list", {})
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result as {
+        readonly projects: ReadonlyArray<{ readonly id: ProjectId }>;
+      };
+      expect(listed.projects.map((p) => p.id)).toEqual([ownProjectId]);
+
+      const ownRead = (yield* toolkit
+        .handle("alstead_project_read", { projectId: ownProjectId })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result as {
+        readonly id: ProjectId;
+      };
+      expect(ownRead.id).toBe(ownProjectId);
+
+      const foreignRead = (yield* toolkit
+        .handle("alstead_project_read", { projectId: foreignProjectId })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result;
+      expect(foreignRead).toMatchObject({ code: "capability_denied" });
+
+      // MAJOR-11: thread-scoped callers cannot update or delete another project.
+      const foreignUpdate = (yield* toolkit
+        .handle("alstead_project_update", { projectId: foreignProjectId, title: "Hijacked" })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result;
+      expect(foreignUpdate).toMatchObject({ code: "capability_denied" });
+
+      const foreignDelete = (yield* toolkit
+        .handle("alstead_project_delete", { projectId: foreignProjectId })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result;
+      expect(foreignDelete).toMatchObject({ code: "capability_denied" });
+
+      const ownUpdate = (yield* toolkit
+        .handle("alstead_project_update", { projectId: ownProjectId, title: "Renamed Own" })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result as {
+        readonly title: string;
+      };
+      expect(ownUpdate.title).toBe("Renamed Own");
+    }),
 );

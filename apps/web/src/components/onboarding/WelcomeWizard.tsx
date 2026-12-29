@@ -8,20 +8,21 @@ import type {
   ScopedProjectRef,
   ServerConfig,
   ServerProvider,
-} from "@t3tools/contracts";
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+} from "@alstead/contracts";
+import { scopeProjectRef, scopeThreadRef } from "@alstead/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import {
+  AuthSettingsWriteScope,
   AuthTerminalOperateScope,
   CommandId,
   defaultInstanceIdForDriver,
   AuthOrchestrationOperateScope,
   ProviderDriverKind,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Schema from "effect/Schema";
 import {
   ArrowRightIcon,
@@ -76,6 +77,7 @@ import { getProviderSummary } from "../settings/providerStatus";
 import { providerClients } from "../settings/providerDriverMeta";
 import { ChatGptWelcomeCoordinator } from "../settings/ChatGptWelcomeCoordinator";
 import { ProviderAuthenticationSection } from "../settings/ProviderAuthenticationSection";
+import { ProviderSetupSection, readAntigravityAuthMethod } from "../settings/ProviderSetupSection";
 import { AddManagedCodexAccountDialog, CodexSetupSection } from "../settings/CodexSetupSection";
 import { readCodexSetupMode } from "../settings/CodexSetupSection.logic";
 import { buildProviderInstanceUpdatePatch } from "../settings/SettingsPanels.logic";
@@ -694,13 +696,15 @@ function PairingForm({
 
 // ── Step 3: agents ───────────────────────────────────────────
 
-const PRIMARY_AGENT_DRIVERS = ["codex", "claudeAgent"] as const;
+const TERMINAL_AGENT_DRIVERS = ["codex", "claudeAgent", "grok"] as const;
+type OnboardingTerminalAgentDriver = (typeof TERMINAL_AGENT_DRIVERS)[number];
+const PRIMARY_AGENT_DRIVERS = ["codex", "claudeAgent", "grok", "antigravity"] as const;
 type OnboardingAgentDriver = (typeof PRIMARY_AGENT_DRIVERS)[number];
 
 /** Setup values stay fixed while provider probes refresh the surrounding cards. */
 interface AgentTerminalSession {
   readonly environmentId: EnvironmentId;
-  readonly driver: OnboardingAgentDriver;
+  readonly driver: OnboardingTerminalAgentDriver;
   readonly providerInstanceId: ServerProvider["instanceId"];
   readonly cwd: string;
   readonly command: string;
@@ -774,7 +778,11 @@ function ConnectedAgentsStep({
 
   const byDriver = useMemo(() => selectOnboardingProvidersByDriver(providers), [providers]);
 
-  const primaryAgents = PRIMARY_AGENT_DRIVERS.flatMap((driver) => {
+  const primaryAgents = PRIMARY_AGENT_DRIVERS.filter(
+    (driver) =>
+      driver !== "antigravity" ||
+      providerClients.get(ProviderDriverKind.make("antigravity")) !== undefined,
+  ).flatMap((driver) => {
     const instances =
       driver === "codex" ? providers?.filter((provider) => provider.driver === driver) : undefined;
     return instances?.length
@@ -848,6 +856,53 @@ function ConnectedAgentsStep({
               environmentLabel={machineLabel}
               provider={provider}
             />
+          ) : driver === "grok" && serverConfig !== null ? (
+            <OnboardingGrokSetup
+              key={instanceId ?? driver}
+              environmentId={environmentId}
+              provider={provider}
+              serverConfig={serverConfig}
+              terminalOpen={terminalSession?.driver === driver}
+              terminalAvailable={canOperateTerminal}
+              onEnabled={() => {
+                void refreshProviders({ environmentId, input: {} });
+              }}
+              onOpenTerminal={() => {
+                if (
+                  provider === undefined ||
+                  !readEnvironmentScope(environmentId, AuthTerminalOperateScope)
+                )
+                  return;
+                setTerminalSession({
+                  environmentId,
+                  driver,
+                  providerInstanceId: provider.instanceId,
+                  cwd: serverConfig.cwd,
+                  command: provider.installed
+                    ? resolveOnboardingProviderLoginCommand(
+                        provider,
+                        serverConfig.settings,
+                        serverConfig.environment.platform.os,
+                      )
+                    : resolveOnboardingProviderInstallCommand(
+                        driver,
+                        serverConfig.environment.platform.os,
+                      ),
+                  keybindings: serverConfig.keybindings,
+                });
+              }}
+            />
+          ) : driver === "antigravity" && serverConfig !== null ? (
+            <OnboardingAntigravitySetup
+              key={instanceId ?? driver}
+              environmentId={environmentId}
+              environmentLabel={machineLabel}
+              provider={provider}
+              serverConfig={serverConfig}
+              onEnabled={() => {
+                void refreshProviders({ environmentId, input: {} });
+              }}
+            />
           ) : (
             <AgentCard
               key={driver}
@@ -857,6 +912,7 @@ function ConnectedAgentsStep({
               terminalAvailable={serverConfig !== null && canOperateTerminal}
               onOpenTerminal={() => {
                 if (
+                  driver === "antigravity" ||
                   provider === undefined ||
                   serverConfig === null ||
                   !readEnvironmentScope(environmentId, AuthTerminalOperateScope)
@@ -1062,25 +1118,218 @@ function OnboardingClaudeSignIn({
   );
 }
 
+function OnboardingGrokSetup({
+  environmentId,
+  provider,
+  serverConfig,
+  terminalOpen,
+  terminalAvailable,
+  onEnabled,
+  onOpenTerminal,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly provider: ServerProvider | undefined;
+  readonly serverConfig: ServerConfig;
+  readonly terminalOpen: boolean;
+  readonly terminalAvailable: boolean;
+  readonly onEnabled: () => void;
+  readonly onOpenTerminal: () => void;
+}) {
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const update = useAtomCommand(serverEnvironment.updateSettings, "Grok setup settings");
+  const [enabling, setEnabling] = useState(false);
+  const instanceId =
+    provider?.instanceId ?? defaultInstanceIdForDriver(ProviderDriverKind.make("grok"));
+  const settings = serverConfig.settings;
+  const instance = settings.providerInstances[instanceId] ?? {
+    driver: ProviderDriverKind.make("grok"),
+    config: {},
+  };
+
+  const handleEnable = () => {
+    if (enabling || !canWriteSettings) return;
+    setEnabling(true);
+    void update({
+      environmentId,
+      input: {
+        patch: buildProviderInstanceUpdatePatch({
+          settings,
+          instanceId,
+          instance: {
+            ...instance,
+            enabled: true,
+            config: {
+              ...(instance.config !== null && typeof instance.config === "object"
+                ? instance.config
+                : {}),
+              enabled: true,
+            },
+          },
+        }),
+      },
+    })
+      .then((result) => {
+        if (result._tag === "Success") {
+          onEnabled();
+        }
+      })
+      .finally(() => setEnabling(false));
+  };
+
+  return (
+    <AgentCard
+      driver="grok"
+      provider={provider}
+      terminalOpen={terminalOpen}
+      terminalAvailable={terminalAvailable}
+      onOpenTerminal={onOpenTerminal}
+      enableAvailable={canWriteSettings && !enabling}
+      enabling={enabling}
+      onEnable={handleEnable}
+    />
+  );
+}
+
+/**
+ * Gemini (Antigravity) uses the environment's managed runtime and Google / Gemini
+ * sign-in flow via ProviderSetupSection so it can be enabled, installed, and
+ * authenticated directly from initial setup.
+ */
+function OnboardingAntigravitySetup({
+  environmentId,
+  environmentLabel,
+  provider,
+  serverConfig,
+  onEnabled,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly provider: ServerProvider | undefined;
+  readonly serverConfig: ServerConfig;
+  readonly onEnabled: () => void;
+}) {
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const update = useAtomCommand(serverEnvironment.updateSettings, "Antigravity setup settings");
+  const [open, setOpen] = useState(false);
+  const [enabling, setEnabling] = useState(false);
+  const instanceId =
+    provider?.instanceId ?? defaultInstanceIdForDriver(ProviderDriverKind.make("antigravity"));
+  const settings = serverConfig.settings;
+  const instance = settings.providerInstances[instanceId] ?? {
+    driver: ProviderDriverKind.make("antigravity"),
+    config: {},
+  };
+  const binaryPath =
+    instance.config !== null &&
+    typeof instance.config === "object" &&
+    "binaryPath" in instance.config &&
+    typeof instance.config.binaryPath === "string"
+      ? instance.config.binaryPath
+      : undefined;
+  const authMethod = readAntigravityAuthMethod(instance.config);
+  const providerState = getOnboardingProviderState(provider);
+  const ready = providerState === "ready";
+
+  const handleEnable = () => {
+    if (enabling || !canWriteSettings) return;
+    setEnabling(true);
+    setOpen(true);
+    void update({
+      environmentId,
+      input: {
+        patch: buildProviderInstanceUpdatePatch({
+          settings,
+          instanceId,
+          instance: {
+            ...instance,
+            enabled: true,
+            config: {
+              ...(instance.config !== null && typeof instance.config === "object"
+                ? instance.config
+                : {}),
+              enabled: true,
+            },
+          },
+        }),
+      },
+    })
+      .then((result) => {
+        if (result._tag === "Success") {
+          onEnabled();
+        }
+      })
+      .finally(() => setEnabling(false));
+  };
+
+  return (
+    <div>
+      <AgentCard
+        driver="antigravity"
+        provider={provider}
+        inAppSignIn
+        setupExpandable
+        terminalOpen={open && !ready}
+        terminalAvailable
+        enableAvailable={canWriteSettings && !enabling}
+        enabling={enabling}
+        onEnable={handleEnable}
+        onOpenTerminal={() => setOpen((current) => !current)}
+      />
+      {open && !ready ? (
+        <div className="px-4 py-2">
+          <ProviderSetupSection
+            environmentId={environmentId}
+            environmentLabel={environmentLabel}
+            instanceId={instanceId}
+            provider={provider}
+            binaryPath={binaryPath}
+            authMethod={authMethod}
+            enabled={provider?.enabled ?? false}
+            readOnly={!canWriteSettings}
+            onEnable={handleEnable}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function AgentCard({
   driver,
   provider,
   inAppSignIn = false,
+  setupExpandable = false,
   terminalOpen,
   terminalAvailable,
   onOpenTerminal,
+  enableAvailable = false,
+  enabling = false,
+  onEnable,
 }: {
   readonly driver: OnboardingAgentDriver;
   readonly provider: ServerProvider | undefined;
   /** Sign in through the provider's in-app flow instead of a CLI terminal. */
   readonly inAppSignIn?: boolean;
+  /** Allow expanding an inline setup panel even when the provider needs attention. */
+  readonly setupExpandable?: boolean;
   readonly terminalOpen: boolean;
   readonly terminalAvailable: boolean;
   readonly onOpenTerminal: () => void;
+  readonly enableAvailable?: boolean;
+  readonly enabling?: boolean;
+  readonly onEnable?: () => void;
 }) {
   const meta = providerClients.get(ProviderDriverKind.make(driver));
+  const defaultDisplayName =
+    driver === "claudeAgent"
+      ? "Claude Code"
+      : driver === "antigravity"
+        ? "Gemini (Antigravity)"
+        : (meta?.label ?? driver);
   const displayName =
-    provider?.displayName || (driver === "claudeAgent" ? "Claude Code" : (meta?.label ?? driver));
+    driver === "antigravity" && (!provider?.displayName || provider.displayName === "Antigravity")
+      ? defaultDisplayName
+      : provider?.displayName || defaultDisplayName;
   const summary = getProviderSummary(provider);
   const providerState = getOnboardingProviderState(provider);
 
@@ -1107,9 +1356,22 @@ function AgentCard({
         ) : providerState === "checking" ? (
           <span className="text-xs text-muted-foreground">Checking...</span>
         ) : providerState === "disabled" ? (
-          <span className="text-xs text-muted-foreground">Disabled</span>
+          onEnable ? (
+            <Button size="xs" variant="ghost" onClick={onEnable} disabled={!enableAvailable}>
+              {enabling ? "Enabling..." : "Enable"}
+            </Button>
+          ) : (
+            <span className="text-xs text-muted-foreground">Disabled</span>
+          )
         ) : providerState === "attention" ? (
-          <span className="text-xs text-muted-foreground">{summary.headline}</span>
+          setupExpandable ? (
+            <Button size="xs" variant="ghost" onClick={onOpenTerminal} disabled={terminalOpen}>
+              <LogInIcon className="size-3.5" />
+              Set up
+            </Button>
+          ) : (
+            <span className="text-xs text-muted-foreground">{summary.headline}</span>
+          )
         ) : (
           <Button
             size="xs"
@@ -1716,6 +1978,7 @@ function ImportCandidateList({
         <Collapsible>
           <div className="flex items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-muted/40">
             <Checkbox
+              aria-label="Select all other folders"
               checked={otherSelected === other.length}
               indeterminate={otherSelected > 0 && otherSelected < other.length}
               onCheckedChange={(checked) =>
@@ -1779,6 +2042,7 @@ function ImportRepositoryGroup({
     <Collapsible defaultOpen>
       <div className="flex items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-muted/40">
         <Checkbox
+          aria-label={`Select all ${group.label} checkouts`}
           checked={selectedCount === keys.length}
           indeterminate={selectedCount > 0 && selectedCount < keys.length}
           onCheckedChange={(checked) => onToggle(keys, checked === true)}

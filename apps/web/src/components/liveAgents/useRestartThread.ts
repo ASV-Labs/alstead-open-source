@@ -1,6 +1,6 @@
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { squashAtomCommandFailure } from "@alstead/client-runtime/state/runtime";
+import type { EnvironmentThreadShell } from "@alstead/client-runtime/state/models";
+import { EnvironmentId, ThreadId } from "@alstead/contracts";
 import { useCallback } from "react";
 
 import { newMessageId } from "~/lib/utils";

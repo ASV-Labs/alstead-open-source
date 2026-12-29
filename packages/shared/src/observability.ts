@@ -149,6 +149,11 @@ export interface TraceSinkFlushStats {
 
 export interface TraceSink {
   readonly filePath: string;
+  readonly shouldPushSpan?: (
+    durationMs: number,
+    failed: boolean,
+    attributes: ReadonlyMap<string, unknown>,
+  ) => boolean;
   push: (record: TraceRecord) => void;
   flush: Effect.Effect<void>;
   close: () => Effect.Effect<void>;
@@ -503,14 +508,17 @@ class LocalFileSpan implements Tracer.Span {
   events: Array<[name: string, startTime: bigint, attributes: Record<string, unknown>]>;
   private readonly delegate: Tracer.Span;
   private readonly push: (record: EffectTraceRecord) => void;
+  private readonly shouldPushSpan: TraceSink["shouldPushSpan"];
 
   constructor(
     options: Parameters<Tracer.Tracer["span"]>[0],
     delegate: Tracer.Span,
     push: (record: EffectTraceRecord) => void,
+    shouldPushSpan?: TraceSink["shouldPushSpan"],
   ) {
     this.delegate = delegate;
     this.push = push;
+    this.shouldPushSpan = shouldPushSpan;
     this.name = delegate.name;
     this.spanId = delegate.spanId;
     this.traceId = delegate.traceId;
@@ -539,6 +547,12 @@ class LocalFileSpan implements Tracer.Span {
     this.delegate.end(endTime, traceExit);
 
     if (this.sampled) {
+      if (this.shouldPushSpan !== undefined) {
+        const durationMs = Number(endTime - this.status.startTime) / 1_000_000;
+        if (!this.shouldPushSpan(durationMs, !ExitRuntime.isSuccess(traceExit), this.attributes)) {
+          return;
+        }
+      }
       this.push(spanToTraceRecord(this));
     }
   }
@@ -563,7 +577,7 @@ class LocalFileSpan implements Tracer.Span {
 export const makeLocalFileTracer = Effect.fn("makeLocalFileTracer")(function* (
   options: LocalFileTracerOptions,
 ) {
-  const sink =
+  const sink: TraceSink =
     options.sink ??
     (yield* makeTraceSink({
       filePath: options.filePath,
@@ -581,7 +595,12 @@ export const makeLocalFileTracer = Effect.fn("makeLocalFileTracer")(function* (
 
   return Tracer.make({
     span(spanOptions) {
-      return new LocalFileSpan(spanOptions, delegate.span(spanOptions), sink.push);
+      return new LocalFileSpan(
+        spanOptions,
+        delegate.span(spanOptions),
+        sink.push,
+        sink.shouldPushSpan,
+      );
     },
     ...(delegate.context ? { context: delegate.context } : {}),
   });
@@ -745,11 +764,24 @@ function parseBigInt(input: string): bigint {
 
 /**
  * Parses the `OTEL_EXPORTER_OTLP_HEADERS` wire format used by
- * `T3CODE_OTLP_HEADERS`: W3C Baggage `key=value` pairs joined by commas, with
+ * `ALSTEAD_OTLP_HEADERS`: W3C Baggage `key=value` pairs joined by commas, with
  * percent-encoded values. Each pair splits at its first `=` so an encoded or
  * literal `=` inside a value survives, and whitespace around the separators is
  * ignored.
  */
+/**
+ * Strips credentials (`username`/`password`), query strings (which may carry intake API keys),
+ * and fragments from an endpoint URL before logging or exposing it to read-only clients.
+ */
+export function redactEndpointUrlCredentials(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    return "[redacted-url]";
+  }
+}
+
 export const OtlpHeadersFromString = Schema.String.pipe(
   Schema.decodeTo(
     Schema.Record(Schema.String, Schema.String),
@@ -765,7 +797,7 @@ export const OtlpHeadersFromString = Schema.String.pipe(
           if (key === "") {
             return Effect.fail(
               new SchemaIssue.InvalidValue({
-                message: `Expected key=value but received ${JSON.stringify(pair.trim())}.`,
+                message: "Expected comma-separated key=value pairs.",
               }),
             );
           }

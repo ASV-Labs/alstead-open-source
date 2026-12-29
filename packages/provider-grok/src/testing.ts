@@ -23,6 +23,7 @@ export {
   buildGrokModelsFromSessionModelState,
   buildInitialGrokProviderSnapshot,
   checkGrokProviderStatus,
+  grokAcpInitializeHasCachedToken,
   grokSlashCommandsFromInitialize,
   parseGrokModelsCliOutput,
 } from "./server/status.ts";

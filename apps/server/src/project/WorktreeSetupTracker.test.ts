@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { ThreadId, WorktreeSetupSnapshot } from "@t3tools/contracts";
+import { ThreadId, WorktreeSetupSnapshot } from "@alstead/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -221,6 +221,32 @@ describe("WorktreeSetupTracker", () => {
       expect(snapshot?.error?.length).toBe(1000);
       // The wire schema must accept what the tracker publishes.
       expect(Schema.is(WorktreeSetupSnapshot)(snapshot)).toBe(true);
+    }),
+  );
+
+  it.effect("tracks workspace holds and launch failures until cleared by a new hold", () =>
+    Effect.gen(function* () {
+      const tracker = yield* WorktreeSetupTracker.make;
+      expect(yield* tracker.workspaceIsHeld(threadId)).toBe(false);
+      expect(yield* tracker.workspaceFailure(threadId)).toBeNull();
+
+      const release = yield* tracker.holdWorkspace(threadId);
+      expect(yield* tracker.workspaceIsHeld(threadId)).toBe(true);
+
+      const waiter = yield* Effect.forkChild(tracker.awaitWorkspaceRelease(threadId));
+      yield* tracker.failWorkspace(threadId, "fatal: could not create work tree dir");
+      yield* release;
+      yield* Fiber.join(waiter);
+
+      expect(yield* tracker.workspaceIsHeld(threadId)).toBe(false);
+      expect(yield* tracker.workspaceFailure(threadId)).toBe(
+        "fatal: could not create work tree dir",
+      );
+
+      // A new workspace hold clears the prior failure.
+      const releaseAgain = yield* tracker.holdWorkspace(threadId);
+      expect(yield* tracker.workspaceFailure(threadId)).toBeNull();
+      yield* releaseAgain;
     }),
   );
 });

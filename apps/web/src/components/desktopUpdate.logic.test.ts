@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { DesktopUpdateActionResult, DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateActionResult, DesktopUpdateState } from "@alstead/contracts";
 
 import {
   canCheckForUpdate,
@@ -8,6 +8,7 @@ import {
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateInstallConfirmationMessage,
   getDesktopUpdateNoticeDescription,
+  getDesktopUpdateNoticeSummary,
   getDesktopUpdateNoticeVersion,
   getDesktopUpdateReleaseHistoryUrl,
   getDesktopUpdateReleaseUrl,
@@ -392,5 +393,25 @@ describe("desktop update launch notice", () => {
     expect(getDesktopUpdateNoticeDescription(state, "1.0.10")).toBe(
       "A new version of Workshop is ready to install.",
     );
+  });
+
+  it("summarizes up to 4 release note highlights and reports remaining change count", () => {
+    const state = {
+      releaseNotes: [
+        {
+          version: "1.6.0",
+          items: ["Change 1", "Change 2", "Change 3", "Change 4", "Change 5"],
+          totalItems: 6,
+        },
+      ],
+    };
+    expect(getDesktopUpdateNoticeSummary(state, "1.6.0")).toEqual({
+      items: ["Change 1", "Change 2", "Change 3", "Change 4"],
+      remainingCount: 2,
+    });
+    expect(getDesktopUpdateNoticeSummary({ releaseNotes: [] }, "1.6.0")).toEqual({
+      items: [],
+      remainingCount: 0,
+    });
   });
 });

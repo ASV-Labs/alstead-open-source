@@ -8,10 +8,10 @@ import {
   extractCopilotSubagentUpdate,
   makeCopilotSubagentRouting,
 } from "./copilotAcp.ts";
-import { defaultInstanceIdForDriver, ProviderDriverKind } from "@t3tools/contracts";
+import { defaultInstanceIdForDriver, ProviderDriverKind } from "@alstead/contracts";
 import { AcpRegistrySettings } from "../settings.ts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { resolveSelfInvocation, type SelfInvocation } from "@alstead/shared/nodeRuntime";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -23,8 +23,8 @@ import type * as Scope from "effect/Scope";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
 
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as McpProviderSessions from "@alstead/provider-core/server/McpProviderSessions";
+import * as ProviderHost from "@alstead/provider-core/server/ProviderHost";
 import {
   normalizeAcpRegistryCommands,
   normalizeAcpRegistryLiveConfiguration,
@@ -32,27 +32,28 @@ import {
 } from "./probe.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
-import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeLogging";
-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as AcpSessionRuntime from "@alstead/provider-acp/server/AcpSessionRuntime";
+import { makeAcpNativeLoggerFactory } from "@alstead/provider-acp/server/nativeLogging";
+import * as ProviderEventLoggers from "@alstead/provider-core/server/ProviderEventLoggers";
+import { mergeProviderInstanceEnvironment } from "@alstead/provider-core/server/instanceEnvironment";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
 import {
+  classifyProviderFailure,
   extractProviderFailureDetail,
   makeProviderFailure,
-} from "@t3tools/provider-core/server/failure";
+} from "@alstead/provider-core/server/failure";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriver,
   type ProviderAdapterDriverCreateInput,
-} from "@t3tools/provider-core/server/adapterDriver";
+} from "@alstead/provider-core/server/adapterDriver";
 import {
   AcpProviderCapabilitiesV2,
   makeAcpAdapterV2,
   type AcpAdapterV2ExtensionContext,
   type AcpAdapterV2Flavor,
   type AcpAdapterV2RuntimeInput,
-} from "@t3tools/provider-acp/server/adapter";
+} from "@alstead/provider-acp/server/adapter";
 
 export const ACP_REGISTRY_PROVIDER = ProviderDriverKind.make("acpRegistry");
 export const ACP_REGISTRY_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(ACP_REGISTRY_PROVIDER);
@@ -120,20 +121,19 @@ export function registerMistralVibeAcpExtensions(context: AcpAdapterV2ExtensionC
 // ─── End per-agent exceptions (Devin's gates are marked in makeAcpRegistryAdapterV2) ───
 
 export function acpRegistryPromptFailure(agentId: string, cause: unknown) {
-  return makeProviderFailure({
-    cause,
-    ...(isAcpRequestError(cause)
-      ? {
-          message: extractProviderFailureDetail(cause) ?? cause.errorMessage,
-          code: String(cause.code),
-          class:
-            // Per-agent exception: see the note above registerMistralVibeAcpExtensions.
-            agentId === "mistral-vibe" && cause.code === MISTRAL_VIBE_RATE_LIMITED
-              ? ("usage_limit" as const)
-              : ("provider_error" as const),
-        }
-      : { class: "provider_error" as const }),
-  });
+  if (isAcpRequestError(cause)) {
+    return classifyProviderFailure(cause, {
+      message: extractProviderFailureDetail(cause) ?? cause.errorMessage,
+      code: String(cause.code),
+      class:
+        // Per-agent exception: see the note above registerMistralVibeAcpExtensions.
+        agentId === "mistral-vibe" && cause.code === MISTRAL_VIBE_RATE_LIMITED
+          ? "usage_limit"
+          : "provider_error",
+    }).failure;
+  }
+  // Preserve generic safe message and avoid leaking/reclassifying arbitrary non-ACP defects.
+  return makeProviderFailure({ cause, class: "provider_error" });
 }
 
 function makeAcpRegistryRuntime(
@@ -149,6 +149,7 @@ function makeAcpRegistryRuntime(
   > =>
     Effect.gen(function* () {
       const { processEnvironment, ...runtimeInput } = input;
+      const processGroupPlatform = yield* HostProcess.Platform;
       const resolved = yield* catalog
         .resolve(options.settings, input.cwd, options.environment)
         .pipe(
@@ -163,6 +164,8 @@ function makeAcpRegistryRuntime(
       const context = yield* Layer.build(
         AcpSessionRuntime.layer({
           ...runtimeInput,
+          ownDetachedProcessGroup: true,
+          processGroupPlatform,
           spawn:
             processEnvironment === undefined
               ? resolved.spawn

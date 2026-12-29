@@ -8,8 +8,8 @@ import type {
   SettingSource,
   ToolCall,
 } from "@cursor/sdk";
-import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivity";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import { formatReadToolLabel, formatSearchToolLabel } from "@alstead/shared/toolActivity";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import {
   isOrchestrationV2WorkActive,
   defaultInstanceIdForDriver,
@@ -28,7 +28,7 @@ import {
   type OrchestrationV2TurnItem,
   type ProviderInstanceId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { CursorSettings } from "../settings.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -41,11 +41,11 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import type { McpToolProfile } from "@t3tools/provider-core/server/mcpToolProfile";
+import * as ProviderHost from "@alstead/provider-core/server/ProviderHost";
+import { mcpToolPresentation } from "@alstead/provider-core/server/mcpToolPresentation";
+import * as McpProviderSessions from "@alstead/provider-core/server/McpProviderSessions";
+import * as McpProviderSession from "@alstead/provider-core/server/mcpSession";
+import type { McpToolProfile } from "@alstead/provider-core/server/mcpToolProfile";
 import { CursorTransportFailure } from "./transportFailure.ts";
 import { cursorSdkModelSelection } from "./sdkModel.ts";
 import {
@@ -53,27 +53,33 @@ import {
   hasCursorSkillMention,
   rewriteCursorSkillMentions,
 } from "./skills.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import { t3OrchestrationPromptForFirstRun } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+import {
+  mergeProviderInstanceEnvironment,
+  providerEnvAllowlistForDriver,
+} from "@alstead/provider-core/server/instanceEnvironment";
+import { t3OrchestrationPromptForFirstRun } from "@alstead/provider-core/server/orchestrationInstructions";
+import { buildRuntimeInstructions } from "@alstead/provider-core/server/runtimeInstructions";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
+import {
+  classifyProviderFailure,
+  makeProviderFailure,
+} from "@alstead/provider-core/server/failure";
+import { turnScopedSelectionTransition } from "@alstead/provider-core/server/selectionTransition";
 import {
   isProviderNativeImageAttachment,
   providerMessageTextWithAttachmentPaths,
-} from "@t3tools/provider-core/server/attachmentPrompt";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+} from "@alstead/provider-core/server/attachmentPrompt";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriver,
   type ProviderAdapterDriverCreateInput,
-} from "@t3tools/provider-core/server/adapterDriver";
+} from "@alstead/provider-core/server/adapterDriver";
 import {
   makeSubagentChildThread,
   makeSubagentConversationArtifacts,
   subagentThreadTitle,
-} from "@t3tools/provider-core/server/subagentProjection";
+} from "@alstead/provider-core/server/subagentProjection";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 export { cursorSdkModelSelection } from "./sdkModel.ts";
 
@@ -209,7 +215,7 @@ export function cursorMcpServers(
     return undefined;
   }
   return {
-    "t3-code": {
+    alstead: {
       type: "http",
       url: session.endpoint,
       headers: {
@@ -2307,14 +2313,15 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                       status,
                       ...(status === "failed"
                         ? {
-                            failure: makeProviderFailure({
-                              cause:
-                                transportFailure ?? (result as { readonly error?: unknown }).error,
-                              class:
-                                transportFailure === undefined
-                                  ? "provider_error"
-                                  : "transport_error",
-                            }),
+                            failure: classifyProviderFailure(
+                              transportFailure ?? (result as { readonly error?: unknown }).error,
+                              {
+                                class:
+                                  transportFailure === undefined
+                                    ? "provider_error"
+                                    : "transport_error",
+                              },
+                            ).failure,
                           }
                         : {}),
                     });
@@ -2330,7 +2337,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                       ...(context.interrupted
                         ? {}
                         : {
-                            failure: makeProviderFailure({ cause, class: "transport_error" }),
+                            failure: classifyProviderFailure(cause, {
+                              class: "transport_error",
+                            }).failure,
                           }),
                     });
                   }
@@ -2635,7 +2644,9 @@ export const CursorAdapterV2Driver: ProviderAdapterDriver<
           ...input.config,
           enabled: input.enabled,
         },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment, {
+          allowlist: providerEnvAllowlistForDriver(CURSOR_DRIVER_KIND),
+        }),
       });
     },
     (effect, input) =>

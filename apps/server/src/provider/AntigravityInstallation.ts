@@ -1,8 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off - Effect has no incremental digest or free-space query.
 import * as EffectNodeStream from "@effect/platform-node/NodeStream";
-import { ProviderDriverKind, type ProviderInstallState } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
+import { ProviderDriverKind, type ProviderInstallState } from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@alstead/shared/nodeRuntime";
 import * as Clock from "effect/Clock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -24,6 +24,10 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 
+import {
+  providerEnvAllowlistForDriver,
+  sanitizeProviderBaseEnvironment,
+} from "@alstead/provider-core/server/instanceEnvironment";
 import * as ServerConfig from "../config.ts";
 import { openZipArchive } from "../zipArchive.ts";
 import { makeAntigravityAcpRuntime } from "./acp/AntigravityAcpSupport.ts";
@@ -102,7 +106,7 @@ interface AntigravityInstallationService {
 export class AntigravityInstallation extends Context.Service<
   AntigravityInstallation,
   AntigravityInstallationService
->()("t3/provider/AntigravityInstallation") {
+>()("@alstead/server/provider/AntigravityInstallation") {
   static readonly layer = Layer.effect(
     AntigravityInstallation,
     Effect.gen(function* () {
@@ -352,10 +356,14 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         const profileDirectory = yield* fs.makeTempDirectoryScoped({
           prefix: "t3-antigravity-validate-",
         });
+        const sanitizedEnvironment = sanitizeProviderBaseEnvironment(
+          environment,
+          providerEnvAllowlistForDriver("antigravity"),
+        );
         const profile = yield* prepareAntigravityProfile({
           profileDirectory,
           platform,
-          baseEnv: environment,
+          baseEnv: sanitizedEnvironment,
           // The profile is scoped, so it cleans up the unpack; a shallow
           // root keeps it under Windows' path limit.
           tempDirectory: profileDirectory,
@@ -365,11 +373,11 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
             installation: executable,
             profile,
             cwd: profileDirectory,
-            baseEnv: environment,
+            baseEnv: sanitizedEnvironment,
           }),
           cwd: profileDirectory,
           childProcessSpawner: spawner,
-          clientInfo: { name: "t3-code", version: "0.0.0" },
+          clientInfo: { name: "alstead", version: "0.0.0" },
         });
         const initialized = yield* runtime.initialize();
         if (

@@ -1,4 +1,4 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@alstead/contracts";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -15,11 +15,11 @@ import {
   type ChangeRequest,
   type SourceControlProviderDiscoveryItem,
   type SourceControlRepositoryCloneUrls,
-} from "@t3tools/contracts";
-import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { decodeJsonResult } from "@t3tools/shared/schemaJson";
-import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
+} from "@alstead/contracts";
+import { normalizeGitRemoteUrl } from "@alstead/shared/git";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { decodeJsonResult } from "@alstead/shared/schemaJson";
+import { isSshRemoteUrl } from "@alstead/shared/sourceControl";
 
 import * as GitHubApi from "./GitHubApi.ts";
 import * as GitHubChangeRequestTemplate from "./gitHubChangeRequestTemplate.ts";
@@ -35,14 +35,14 @@ import {
   resolveGitHubRepository,
   type GitHubRepositoryLocator,
 } from "./gitHubRepositoryResolution.ts";
-import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as SourceControlRateLimit from "@alstead/source-control-core/server/SourceControlRateLimit";
 import {
   effectiveGitHubAccount,
   findAuthenticatedGitHubAccount,
   parseGitHubAuthStatus,
   type GitHubAuthStatusAccount,
 } from "./gitHubAuthStatus.ts";
-import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
+import * as SourceControlProvider from "@alstead/source-control-core/server/SourceControlProvider";
 import {
   combinedAuthOutput,
   firstSafeAuthLine,
@@ -51,11 +51,36 @@ import {
   type SourceControlAuthProbeInput,
   type SourceControlCliDiscoverySpec,
   type SourceControlManagedCliDiscoverySpec,
-} from "@t3tools/source-control-core/server/discovery";
-import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
-import { readSourceControlHostSettings } from "@t3tools/source-control-core/client/definition";
+} from "@alstead/source-control-core/server/discovery";
+import * as SourceControlHost from "@alstead/source-control-core/server/SourceControlHost";
+import { readSourceControlHostSettings } from "@alstead/source-control-core/client/definition";
 
 import * as GitHubClient from "../client/definition.ts";
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isSafeGitRefOrRemote(value: string): boolean {
+  const trimmed = value.trim();
+  return (
+    trimmed.length > 0 &&
+    trimmed === value &&
+    !trimmed.startsWith("-") &&
+    !trimmed.startsWith("+") &&
+    !hasControlChar(trimmed) &&
+    !/\s/.test(trimmed) &&
+    !trimmed.includes("..") &&
+    !trimmed.includes(":") &&
+    !trimmed.includes("@{") &&
+    !trimmed.includes("^") &&
+    !trimmed.includes("~")
+  );
+}
 
 const decodeLinkSubject = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -801,6 +826,10 @@ export const make = Effect.gen(function* () {
         defaultBranch,
       });
 
+      if (!isSafeGitRefOrRemote(pullRequest.headRefName) || !isSafeGitRefOrRemote(localBranch)) {
+        return yield* failure("The pull request branch name is not safe for git checkout.");
+      }
+
       /** The remote the head branch lives on; a fork the checkout does not know yet is added. */
       const headRemote = Effect.gen(function* () {
         if (!isCrossRepository) return yield* baseRemote;
@@ -824,6 +853,9 @@ export const make = Effect.gen(function* () {
       // The commit to check out, fetched from the head branch where it still exists.
       const target = yield* Effect.gen(function* () {
         const remoteName = yield* headRemote;
+        if (!isSafeGitRefOrRemote(remoteName)) {
+          return yield* failure("The pull request remote name is not safe for git checkout.");
+        }
         yield* git.fetchRemoteTrackingBranch({
           cwd: input.cwd,
           remoteName,
@@ -834,13 +866,27 @@ export const make = Effect.gen(function* () {
           upstream: { remoteName, remoteBranch: pullRequest.headRefName },
         };
       }).pipe(
-        Effect.catch(() =>
-          Effect.gen(function* () {
+        Effect.catch((error) => {
+          if (
+            Schema.is(SourceControlProviderError)(error) ||
+            (error instanceof Error &&
+              "detail" in error &&
+              typeof error.detail === "string" &&
+              error.detail.startsWith("Invalid Git "))
+          ) {
+            return Effect.fail(error);
+          }
+          return Effect.gen(function* () {
+            const resolvedBaseRemote = yield* baseRemote;
+            if (!isSafeGitRefOrRemote(resolvedBaseRemote)) {
+              return yield* failure("The pull request remote name is not safe for git checkout.");
+            }
             yield* runGit(input.cwd, "fetchPullRef", [
               "fetch",
               "--quiet",
               "--no-tags",
-              yield* baseRemote,
+              "--",
+              resolvedBaseRemote,
               `refs/pull/${pullRequest.number}/head`,
             ]);
             const { commitSha } = yield* git.resolveCommit({
@@ -848,13 +894,19 @@ export const make = Effect.gen(function* () {
               revision: "FETCH_HEAD",
             });
             return { ref: commitSha, upstream: null };
-          }),
+          });
+        }),
+        Effect.mapError((error) =>
+          Schema.is(SourceControlProviderError)(error) ? error : gitFailure(error),
         ),
-        Effect.mapError(gitFailure),
       );
 
+      if (!isSafeGitRefOrRemote(target.ref)) {
+        return yield* failure("The pull request target ref is not safe for git checkout.");
+      }
+
       yield* Effect.gen(function* () {
-        if (!exists) yield* runGit(input.cwd, "branch", ["branch", localBranch, target.ref]);
+        if (!exists) yield* runGit(input.cwd, "branch", ["branch", "--", localBranch, target.ref]);
         yield* Effect.scoped(git.switchRef({ cwd: input.cwd, refName: localBranch }));
         if (exists) {
           yield* runGit(
@@ -862,7 +914,7 @@ export const make = Effect.gen(function* () {
             "sync",
             input.force === true
               ? ["reset", "--hard", "--quiet", target.ref]
-              : ["merge", "--ff-only", "--quiet", target.ref],
+              : ["merge", "--ff-only", "--quiet", "--", target.ref],
           );
         }
         // Tracking is set once the branch is the pull request's, so a sync that fails leaves an

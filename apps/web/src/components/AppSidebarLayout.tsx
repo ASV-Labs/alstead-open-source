@@ -49,6 +49,7 @@ import {
   resolveThreadSidebarMaximumWidth,
   resolveThreadSidebarMinimumWidth,
   THREAD_MAIN_CONTENT_MIN_WIDTH,
+  THREAD_SIDEBAR_MIN_WIDTH,
   THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
 } from "./threadSidebarWidth";
 import {
@@ -63,6 +64,38 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { useResolvedScene } from "./SceneBackdrop";
 
 const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
+export const SIDEBAR_TOGGLE_EVENT = "alstead:sidebar:toggle";
+export const MAIN_CONTENT_LANDMARK_ID = "main-content";
+export const SIDEBAR_DRAWER_BREAKPOINT_PX =
+  THREAD_SIDEBAR_MIN_WIDTH + THREAD_MAIN_CONTENT_MIN_WIDTH;
+const MAIN_LANDMARK_FOCUS_CLASS =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+const MAIN_LANDMARK_FOCUS_CLASSES = MAIN_LANDMARK_FOCUS_CLASS.split(" ");
+
+export function attachMainContentLandmarkTarget(root: ParentNode): HTMLElement | null {
+  const mainTarget = root.querySelector<HTMLElement>("main, [role='main']");
+  if (!mainTarget) return null;
+  if (!mainTarget.id) {
+    mainTarget.id = MAIN_CONTENT_LANDMARK_ID;
+  }
+  if (!mainTarget.hasAttribute("tabindex")) {
+    mainTarget.setAttribute("tabindex", "-1");
+  }
+  mainTarget.classList.add(...MAIN_LANDMARK_FOCUS_CLASSES);
+  return mainTarget;
+}
+
+export function focusMainContentLandmark(doc: Document): HTMLElement | null {
+  const mainTarget =
+    attachMainContentLandmarkTarget(doc) ?? doc.getElementById(MAIN_CONTENT_LANDMARK_ID);
+  if (!mainTarget) return null;
+  if (!mainTarget.hasAttribute("tabindex")) {
+    mainTarget.setAttribute("tabindex", "-1");
+  }
+  mainTarget.classList.add(...MAIN_LANDMARK_FOCUS_CLASSES);
+  mainTarget.focus();
+  return mainTarget;
+}
 
 function subscribeToViewportWidth(onChange: () => void): () => void {
   window.addEventListener("resize", onChange);
@@ -129,12 +162,15 @@ function SidebarControl({ showTrigger }: { showTrigger: boolean }) {
 
     // Capture before focused editors consume commands such as Mod+B for rich-text formatting.
     window.addEventListener("keydown", onKeyDown, true);
+    const onToggleEvent = () => toggleSidebar();
+    window.addEventListener(SIDEBAR_TOGGLE_EVENT, onToggleEvent);
     // A focused desktop browser page forwards the chord as a menu action.
     const unsubscribe = window.desktopBridge?.onMenuAction((action) => {
       if (action === "sidebar.toggle") toggleSidebar();
     });
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener(SIDEBAR_TOGGLE_EVENT, onToggleEvent);
       unsubscribe?.();
     };
   }, [keybindings, toggleSidebar, usagePageOpen]);
@@ -328,14 +364,29 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
     };
   }, [navigate, pathname]);
 
+  useEffect(() => {
+    attachMainContentLandmarkTarget(document);
+  }, [pathname]);
+
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
       <SidebarProvider
         className="h-dvh! min-h-0!"
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         defaultOpen
+        mobileBreakpoint={SIDEBAR_DRAWER_BREAKPOINT_PX}
         style={sidebarProviderStyle}
       >
+        <a
+          href={`#${MAIN_CONTENT_LANDMARK_ID}`}
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-1.5 focus:text-sm focus:font-medium focus:text-foreground focus:shadow-md focus:ring-2 focus:ring-inset focus:ring-ring focus:outline-none"
+          onClick={(event) => {
+            event.preventDefault();
+            focusMainContentLandmark(document);
+          }}
+        >
+          Skip to main content
+        </a>
         <SidebarBrandWidthProbe onWidthChange={setBrandWidth} />
         <ProjectProjectionRetention />
         <Sidebar

@@ -1,9 +1,10 @@
-import type { Agent, AgentId, AgentPermissionMode, ProjectId } from "@t3tools/contracts";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import type { Agent, AgentId, AgentPermissionMode, ProjectId } from "@alstead/contracts";
+import type { EnvironmentProject } from "@alstead/client-runtime/state/shell";
 import * as Haptics from "expo-haptics";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
+import { SymbolView } from "../../components/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
 import { cn } from "../../lib/cn";
 import { AgentFace } from "./AgentFace";
@@ -111,11 +112,7 @@ export function NewBoardCardForm(props: {
           <Text className="text-2xs font-t3-bold uppercase tracking-wide text-foreground-muted">
             Assign to bot
           </Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: 6 }}
-          >
+          <View className="flex-row flex-wrap gap-1.5">
             <Pressable
               accessibilityRole="button"
               onPress={() => setAgentId(null)}
@@ -157,7 +154,7 @@ export function NewBoardCardForm(props: {
                 </Pressable>
               );
             })}
-          </ScrollView>
+          </View>
         </View>
       ) : null}
 
@@ -185,35 +182,54 @@ export function NewBoardCardForm(props: {
       </View>
 
       {props.projects.length > 1 ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: 6 }}
-        >
-          {props.projects.map((project) => {
-            const picked = effectiveProjectId === project.id;
-            return (
-              <Pressable
-                key={project.id}
-                accessibilityRole="button"
-                onPress={() => setProjectId(project.id)}
-                className={cn(
-                  "min-h-8 items-center justify-center rounded-full px-3 py-1",
-                  picked ? "bg-primary" : "bg-subtle",
-                )}
-              >
-                <Text
-                  className={cn(
-                    "text-2xs font-t3-medium",
-                    picked ? "text-primary-foreground" : "text-foreground",
-                  )}
-                >
-                  {project.title}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+        <View className="gap-1.5">
+          <Text className="text-2xs font-t3-bold uppercase tracking-wide text-foreground-muted">
+            Project ({props.projects.length})
+          </Text>
+          <View className="overflow-hidden rounded-xl border border-border bg-screen">
+            <ScrollView
+              nestedScrollEnabled
+              style={{ maxHeight: 176 }}
+              contentContainerStyle={{ padding: 6, gap: 4 }}
+            >
+              {props.projects.map((project) => {
+                const picked = effectiveProjectId === project.id;
+                return (
+                  <Pressable
+                    key={project.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: picked }}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setProjectId(project.id);
+                    }}
+                    className={cn(
+                      "min-h-10 flex-row items-center justify-between gap-2 rounded-lg px-3 py-2 active:opacity-80",
+                      picked ? "bg-primary" : "bg-transparent",
+                    )}
+                  >
+                    <Text
+                      className={cn(
+                        "flex-1 text-xs font-t3-medium",
+                        picked ? "text-primary-foreground" : "text-foreground",
+                      )}
+                      numberOfLines={1}
+                    >
+                      {project.title}
+                    </Text>
+                    {picked ? (
+                      <SymbolView
+                        name="checkmark"
+                        size={13}
+                        tintColorClassName="accent-primary-foreground"
+                      />
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
       ) : null}
 
       <Pressable

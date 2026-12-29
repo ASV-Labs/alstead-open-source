@@ -1,8 +1,8 @@
-import { AuthOrchestrationReadScope, AuthSettingsWriteScope } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, AuthSettingsWriteScope } from "@alstead/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import { useState } from "react";
 
 import { useEnvironmentQuery } from "../../state/query";
@@ -86,11 +86,13 @@ export function AlsteadBoardSyncSettings() {
           <SettingsRow
             title={`Syncing as ${status.computer ?? "this computer"}`}
             description={
-              status.lastError
-                ? status.lastError
-                : status.lastSyncAt
-                  ? `With ${status.alsteadUrl}. Last synced ${formatRelativeTimeLabel(new Date(status.lastSyncAt).toISOString())}.`
-                  : `With ${status.alsteadUrl}. Waiting for the first sync.`
+              status.lastError ? (
+                <span role="alert">{status.lastError}</span>
+              ) : status.lastSyncAt ? (
+                `With ${status.alsteadUrl}. Last synced ${formatRelativeTimeLabel(new Date(status.lastSyncAt).toISOString())}.`
+              ) : (
+                `With ${status.alsteadUrl}. Waiting for the first sync.`
+              )
             }
             control={
               <Button
@@ -118,6 +120,8 @@ export function AlsteadBoardSyncSettings() {
             title="Alstead address"
             control={
               <Input
+                aria-label="Alstead address"
+                className="w-full min-w-0 @min-[32rem]/settings-row:w-72"
                 value={alsteadUrl}
                 onChange={(event) => setAlsteadUrl(event.target.value)}
                 disabled={busy || !canWrite}
@@ -129,9 +133,11 @@ export function AlsteadBoardSyncSettings() {
             description="Shown on the Alstead Online Board next to its cards."
             control={
               <Input
+                aria-label="This computer's name"
+                className="w-full min-w-0 @min-[32rem]/settings-row:w-72"
                 value={computer}
                 onChange={(event) => setComputer(event.target.value)}
-                placeholder="MacBook"
+                placeholder="Workstation"
                 maxLength={60}
                 disabled={busy || !canWrite}
               />
@@ -142,6 +148,8 @@ export function AlsteadBoardSyncSettings() {
             description="Kept on this computer as a secret and never shown again."
             control={
               <Input
+                aria-label="Board sync key"
+                className="w-full min-w-0 @min-[32rem]/settings-row:w-72"
                 type="password"
                 value={key}
                 onChange={(event) => setKey(event.target.value)}
@@ -166,7 +174,11 @@ export function AlsteadBoardSyncSettings() {
           />
         </>
       )}
-      {error ? <SettingsRow title="That didn't work" description={error} /> : null}
+      {error ? (
+        <div role="alert">
+          <SettingsRow title="That didn't work" description={error} />
+        </div>
+      ) : null}
     </SettingsSection>
   );
 }

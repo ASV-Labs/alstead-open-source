@@ -3,7 +3,7 @@ import {
   dynamicToolTitle,
   formatReadToolLabel,
   formatSearchToolLabel,
-} from "@t3tools/shared/toolActivity";
+} from "@alstead/shared/toolActivity";
 import { field, text } from "../unknownField.ts";
 import { readWorkflowAgentAnswers } from "../workflowAgentAnswers.ts";
 import {
@@ -13,7 +13,7 @@ import {
   parseClaudeWorkflowRunHandles,
 } from "./claudeWorkflowProgress.ts";
 
-import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
+import { isWorkspaceImagePreviewPath } from "@alstead/shared/filePreview";
 import { normalizeClaudeTurnTokenUsage } from "../../provider/ClaudeTurnTokenUsage.ts";
 import {
   type CanUseTool,
@@ -39,14 +39,14 @@ import type {
   AskUserQuestionInput,
   WebSearchOutput,
 } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
-import { parseCliArgs } from "@t3tools/shared/cliArgs";
-import { AgentScope } from "@t3tools/shared/AgentScope";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { applyClaudePromptEffortPrefix } from "@t3tools/shared/model";
+import { parseCliArgs } from "@alstead/shared/cliArgs";
+import { AgentScope } from "@alstead/shared/AgentScope";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { applyClaudePromptEffortPrefix } from "@alstead/shared/model";
 import {
   CLAUDE_RESUME_COMPACTION_NEVER_ANSWER,
   formatClaudeResumeCompactionQuestion,
-} from "@t3tools/shared/claudeCompaction";
+} from "@alstead/shared/claudeCompaction";
 import {
   type ChatAttachment,
   ClaudeSettings,
@@ -80,7 +80,7 @@ import {
   type ProviderThreadId,
   type RunId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -107,7 +107,7 @@ import { planClaudeSkillDispatch } from "../../provider/Drivers/ClaudeSkillDispa
 import { discoverClaudeSkills } from "../../provider/Drivers/ClaudeSkills.ts";
 import { compileClaudeModelSelection } from "../../claudeModelOptions.ts";
 import * as ServerConfig from "../../config.ts";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { expandHomePath } from "@alstead/provider-core/server/pathExpansion";
 import {
   claudeSignedOutMessage,
   makeClaudeEnvironment,
@@ -124,45 +124,50 @@ import {
   boundProviderEventForLogging,
   shouldPersistProviderEvent,
 } from "../../provider/EventNdjsonLogger.ts";
-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ProviderEventLoggers from "@alstead/provider-core/server/ProviderEventLoggers";
 import {
   claudeRateLimitEventToUpdate,
   type ClaudeScopedLimitNames,
 } from "../../provider/claudeUsageLimits.ts";
-import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import type { McpToolProfile } from "@t3tools/provider-core/server/mcpToolProfile";
-import { t3OrchestrationInstructionsFor } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import type { ManagedServerProvider } from "@alstead/provider-core/server/snapshot";
+import {
+  mergeProviderInstanceEnvironment,
+  providerEnvAllowlistForDriver,
+  sanitizeProviderBaseEnvironment,
+} from "@alstead/provider-core/server/instanceEnvironment";
+import type { McpToolProfile } from "@alstead/provider-core/server/mcpToolProfile";
+import { t3OrchestrationInstructionsFor } from "@alstead/provider-core/server/orchestrationInstructions";
+import { buildRuntimeInstructions } from "@alstead/provider-core/server/runtimeInstructions";
 import {
   mcpToolPresentation,
   normalizeMcpText,
-} from "@t3tools/provider-core/server/mcpToolPresentation";
-import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+} from "@alstead/provider-core/server/mcpToolPresentation";
+import * as McpProviderSession from "@alstead/provider-core/server/mcpSession";
+import * as McpProviderSessions from "@alstead/provider-core/server/McpProviderSessions";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
 import {
+  classifyProviderFailure,
   makeProviderFailure,
   makeProviderRetryTurnItem,
-} from "@t3tools/provider-core/server/failure";
-import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
-import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+} from "@alstead/provider-core/server/failure";
+import { turnScopedSelectionTransition } from "@alstead/provider-core/server/selectionTransition";
+import { providerMessageTextWithAttachmentPaths } from "@alstead/provider-core/server/attachmentPrompt";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriver,
   type ProviderAdapterDriverCreateInput,
-} from "@t3tools/provider-core/server/adapterDriver";
+} from "@alstead/provider-core/server/adapterDriver";
 import {
   type BackgroundWorkReport,
   backgroundWorkNotification,
-} from "@t3tools/provider-core/server/notification";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+} from "@alstead/provider-core/server/notification";
+import * as ProviderContinuationRequests from "@alstead/provider-core/server/ProviderContinuationRequests";
 import {
   makeSubagentChildThread,
   makeSubagentConversationArtifacts,
   subagentThreadTitle,
-} from "@t3tools/provider-core/server/subagentProjection";
+} from "@alstead/provider-core/server/subagentProjection";
 
 export const CLAUDE_PROVIDER = ProviderDriverKind.make("claudeAgent");
 export const CLAUDE_AGENT_SDK_QUERY_PROTOCOL = "claude-agent-sdk.query" as const;
@@ -428,7 +433,7 @@ export interface ClaudeAgentSdkQueryRunnerShape {
 export class ClaudeAgentSdkQueryRunner extends Context.Service<
   ClaudeAgentSdkQueryRunner,
   ClaudeAgentSdkQueryRunnerShape
->()("t3/orchestration-v2/Adapters/ClaudeAdapterV2/ClaudeAgentSdkQueryRunner") {}
+>()("@alstead/server/orchestration-v2/Adapters/ClaudeAdapterV2/ClaudeAgentSdkQueryRunner") {}
 
 export interface ClaudeAgentSdkSessionForkInput {
   readonly sessionId: string;
@@ -1070,41 +1075,54 @@ export function makeClaudeQueryOptions(input: {
   return input.cwd === null ? withDirectories : { ...withDirectories, cwd: input.cwd };
 }
 
-export const CLAUDE_T3_MCP_TOOL_WILDCARD = "mcp__t3-code__*";
+export const CLAUDE_T3_MCP_TOOL_WILDCARD = "mcp__alstead__*";
 
 // Must stay in sync with the Tool.Readonly annotations on OrchestratorToolkit;
 // ClaudeAdapterV2.test.ts cross-checks this list against the toolkit.
 export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
-  "mcp__t3-code__orchestrator_capabilities",
-  "mcp__t3-code__list_scheduled_tasks",
-  "mcp__t3-code__t3_thread_list",
-  "mcp__t3-code__t3_thread_wait",
-  "mcp__t3-code__t3_pending_request_list",
-  "mcp__t3-code__t3_pending_request_read",
-  "mcp__t3-code__t3_thread_configuration",
-  "mcp__t3-code__t3_thread_transfers",
-  "mcp__t3-code__t3_worktree_status",
-  "mcp__t3-code__t3_worktree_list",
-  "mcp__t3-code__t3_project_list",
-  "mcp__t3-code__t3_project_read",
-  "mcp__t3-code__t3_thread_search",
-  "mcp__t3-code__t3_preview_list",
-  "mcp__t3-code__t3_environment_read",
-  "mcp__t3-code__t3_queue_list",
-  "mcp__t3-code__t3_queue_read",
-  "mcp__t3-code__html_preview",
-  "mcp__t3-code__html_render",
+  "mcp__alstead__orchestrator_capabilities",
+  "mcp__alstead__list_scheduled_tasks",
+  "mcp__alstead__alstead_thread_list",
+  "mcp__alstead__alstead_thread_wait",
+  "mcp__alstead__alstead_pending_request_list",
+  "mcp__alstead__alstead_pending_request_read",
+  "mcp__alstead__alstead_thread_configuration",
+  "mcp__alstead__alstead_thread_transfers",
+  "mcp__alstead__alstead_worktree_status",
+  "mcp__alstead__alstead_worktree_list",
+  "mcp__alstead__alstead_project_list",
+  "mcp__alstead__alstead_project_read",
+  "mcp__alstead__alstead_thread_search",
+  "mcp__alstead__alstead_preview_list",
+  "mcp__alstead__alstead_environment_read",
+  "mcp__alstead__alstead_queue_list",
+  "mcp__alstead__alstead_queue_read",
+  "mcp__alstead__html_preview",
+  "mcp__alstead__html_render",
+  "mcp__alstead__halo_screenshot",
+  "mcp__alstead__halo_zoom",
+  "mcp__alstead__halo_list_windows",
+  "mcp__alstead__halo_frontmost",
+  "mcp__alstead__halo_find_element",
+  "mcp__alstead__halo_locate",
+  "mcp__alstead__halo_element_at",
+  "mcp__alstead__halo_focused_text",
+  "mcp__alstead__halo_cursor",
+  "mcp__alstead__halo_ax_tree",
+  "mcp__alstead__halo_browser_read",
+  "mcp__alstead__halo_browser_find",
+  "mcp__alstead__halo_browser_tabs",
 ];
 
 // Claude Code aborts an HTTP MCP call after 60 s ("The operation timed out.")
-// unless the server config sets `timeout`. Haven's wait tools (t3_thread_wait,
+// unless the server config sets `timeout`. Haven's wait tools (alstead_thread_wait,
 // delegate_task mode=wait) legitimately block for up to an hour
 // (MAX_WAIT_TIMEOUT_MS in OrchestratorMcpService), so the budget sits just
 // above that and the server's own wait timeout is what ends a long call.
 export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 
 // The SDK's `allowedTools` only pre-approves tool calls; availability is the
-// separate `tools` option. Attaching the t3-code MCP server therefore always
+// separate `tools` option. Attaching the alstead MCP server therefore always
 // pre-approves its tools (headless modes like `dontAsk` deny anything that is
 // not pre-approved), but read-only sandboxes pre-approve only the annotated
 // read-only orchestrator tools so a read-only session cannot silently spawn
@@ -1131,7 +1149,7 @@ export function claudeMcpQueryOverrides(input: {
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
     mcpServers: {
-      "t3-code": {
+      alstead: {
         type: "http",
         url: session.endpoint,
         headers: {
@@ -2720,25 +2738,41 @@ function providerFailureFromResult(
       ? "Claude API rate limit reached. Try again later."
       : terminalResultError(message.terminal_reason, failureHint);
   if (message.subtype !== "success") {
-    return makeProviderFailure({
-      message: listedError ?? structuredError ?? message.errors.join("\n"),
-      code: message.subtype,
-      class: failureClass,
-    });
+    const failureMessage = listedError ?? structuredError ?? message.errors.join("\n");
+    return classifyProviderFailure(
+      { message: failureMessage, code: message.subtype },
+      {
+        message: failureMessage,
+        code: message.subtype,
+        ...(failureClass === "usage_limit" ? { class: "usage_limit" as const } : {}),
+      },
+    ).failure;
   }
   if (!message.is_error && structuredError === undefined) {
     return null;
   }
   const apiErrorStatus = message.api_error_status ?? null;
-  return makeProviderFailure({
-    message: listedError ?? structuredError ?? failureHint ?? message.result,
-    code:
-      apiErrorStatus === null
-        ? (message.terminal_reason ?? "sdk_result_error")
-        : `api_error_${apiErrorStatus}`,
-    class: failureClass,
-    retryable: apiErrorStatus === 429 || apiErrorStatus === 529 ? true : null,
-  });
+  const failureMessage = listedError ?? structuredError ?? failureHint ?? message.result;
+  // When Claude SDK reports an explicit `api_error_status`, preserve its
+  // result-level class mapping (`429` -> `usage_limit`, other API statuses ->
+  // `provider_error`) while routing unstatused failures through full taxonomy
+  // classification and message redaction.
+  if (apiErrorStatus !== null) {
+    return classifyProviderFailure(undefined, {
+      message: failureMessage,
+      code: `api_error_${apiErrorStatus}`,
+      class: failureClass,
+      retryable: apiErrorStatus === 429 || apiErrorStatus === 529 ? true : null,
+    }).failure;
+  }
+  return classifyProviderFailure(
+    { message: failureMessage },
+    {
+      message: failureMessage,
+      code: message.terminal_reason ?? "sdk_result_error",
+      ...(failureClass === "usage_limit" ? { class: "usage_limit" as const } : {}),
+    },
+  ).failure;
 }
 
 function providerFailureFromApiRetry(message: SDKAPIRetryMessage): OrchestrationV2ProviderFailure {
@@ -6041,10 +6075,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ...(interrupted
                 ? {}
                 : {
-                    failure: makeProviderFailure({
-                      cause: cause === undefined ? undefined : Cause.squash(cause),
-                      class: "transport_error",
-                    }),
+                    failure: classifyProviderFailure(
+                      cause === undefined ? undefined : Cause.squash(cause),
+                      { class: "transport_error" },
+                    ).failure,
                   }),
             });
           } else {
@@ -9225,7 +9259,9 @@ export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
     const queryRunner = yield* ClaudeAgentSdkQueryRunner;
     const serverConfig = yield* ServerConfig.ServerConfig;
     const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
-    const baseEnvironment = yield* mergeProviderInstanceEnvironment(environment, hostEnvironment);
+    const baseEnvironment = yield* mergeProviderInstanceEnvironment(environment, hostEnvironment, {
+      allowlist: providerEnvAllowlistForDriver(CLAUDE_PROVIDER),
+    });
     const claudeEnvironment = yield* makeClaudeEnvironment(config, baseEnvironment);
     const path = yield* Path.Path;
     const crypto = yield* Crypto.Crypto;
@@ -9284,7 +9320,10 @@ const makeDefaultClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2.layer")(function* 
   return yield* makeClaudeAdapterV2({
     instanceId: CLAUDE_DEFAULT_INSTANCE_ID,
     settings: DEFAULT_CLAUDE_SETTINGS,
-    environment: hostEnvironment,
+    environment: sanitizeProviderBaseEnvironment(
+      hostEnvironment,
+      providerEnvAllowlistForDriver(CLAUDE_PROVIDER),
+    ),
     attachmentsDir: serverConfig.attachmentsDir,
     fileSystem,
     path,

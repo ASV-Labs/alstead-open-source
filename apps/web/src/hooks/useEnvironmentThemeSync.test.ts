@@ -1,4 +1,4 @@
-import type { EnvironmentTheme } from "@t3tools/contracts";
+import type { EnvironmentTheme } from "@alstead/contracts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 const NIGHTFALL_THEME = {
@@ -24,7 +24,7 @@ async function setupThemeSync(
   } = {},
 ) {
   const storage = new Map<string, string>([
-    ["t3code:theme", options.storedTheme ?? NIGHTFALL_THEME.id],
+    ["alstead:theme", options.storedTheme ?? NIGHTFALL_THEME.id],
   ]);
   const styles = new Map<string, string>();
   const classes = new Set<string>();

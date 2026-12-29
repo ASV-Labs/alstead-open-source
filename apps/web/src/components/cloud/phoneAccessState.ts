@@ -1,4 +1,4 @@
-import type { DesktopPhoneAccessState } from "@t3tools/contracts";
+import type { DesktopPhoneAccessState } from "@alstead/contracts";
 import { useSyncExternalStore } from "react";
 
 // What the desktop app is doing to keep this computer awake for the phone app. Written by the

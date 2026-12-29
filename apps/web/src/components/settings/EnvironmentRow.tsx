@@ -4,12 +4,12 @@ import {
   connectionRouteInlineLabel,
   connectionRouteLabel,
   connectionRoutes,
-} from "@t3tools/client-runtime/connection";
+} from "@alstead/client-runtime/connection";
 import type {
   DesktopDiscoveredSshHost,
   DesktopSshEnvironmentTarget,
   EnvironmentMachineKind,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Option from "effect/Option";
 import type { ReactNode } from "react";
 

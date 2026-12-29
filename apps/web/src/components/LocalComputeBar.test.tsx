@@ -6,7 +6,7 @@ import {
   InferenceServerId,
   type LocalComputeTelemetrySnapshot,
   type RoutingReceipt,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { RegistryProvider } from "@effect/atom-react";
 import { createRoot } from "react-dom/client";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";

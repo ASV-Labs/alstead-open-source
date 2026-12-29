@@ -1,6 +1,6 @@
-import { PAIRING_HOST_PARAM, PAIRING_PATH } from "@t3tools/contracts/alsteadContract";
+import { PAIRING_HOST_PARAM, PAIRING_PATH } from "@alstead/contracts/alsteadContract";
 import { SessionPermissions } from "./SessionPermissions";
-import { AUTH_SCOPE_OPTIONS as PAIRING_SCOPE_OPTIONS } from "@t3tools/shared/authScopeOptions";
+import { AUTH_SCOPE_OPTIONS as PAIRING_SCOPE_OPTIONS } from "@alstead/shared/authScopeOptions";
 import {
   ChevronRightIcon,
   ChevronsLeftRightEllipsisIcon,
@@ -46,18 +46,18 @@ import {
   type DesktopWslState,
   type EnvironmentId,
   resolveEnvironmentMachineKind,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   RelayConnectionRegistration,
   RelayConnectionTarget,
   connectionRoutes,
   connectionStatusText,
   environmentMcpUrl,
-} from "@t3tools/client-runtime/connection";
+} from "@alstead/client-runtime/connection";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
@@ -511,7 +511,7 @@ function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): string {
 function resolveAdvertisedEndpointPairingUrl(
   endpoint: AdvertisedEndpoint,
   credential: string,
-): string {
+): string | null {
   if (endpoint.compatibility.hostedHttpsApp === "compatible") {
     return (
       resolveHostedPairingUrl(endpoint.httpBaseUrl, credential) ??
@@ -613,6 +613,9 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
         continue;
       }
       const url = resolveAdvertisedEndpointPairingUrl(endpoint, credential);
+      if (url === null) {
+        continue;
+      }
       options.push({
         id: endpoint.id,
         preferenceKey: endpointDefaultPreferenceKey(endpoint),
@@ -858,16 +861,43 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                 className="space-y-1.5"
                 role="radiogroup"
                 aria-label="Endpoint the pairing QR code and URL use"
+                onKeyDown={(event) => {
+                  const currentIndex = Math.max(
+                    0,
+                    endpointCopyOptions.findIndex((option) => option.id === selectedQrOption?.id),
+                  );
+                  let nextIndex: number | null = null;
+                  if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+                    nextIndex = (currentIndex + 1) % endpointCopyOptions.length;
+                  } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+                    nextIndex =
+                      (currentIndex - 1 + endpointCopyOptions.length) % endpointCopyOptions.length;
+                  } else if (event.key === "Home") {
+                    nextIndex = 0;
+                  } else if (event.key === "End") {
+                    nextIndex = endpointCopyOptions.length - 1;
+                  }
+                  if (nextIndex === null) return;
+                  event.preventDefault();
+                  const nextOption = endpointCopyOptions[nextIndex];
+                  if (!nextOption) return;
+                  setQrEndpointId(nextOption.id);
+                  const radios =
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="radio"]');
+                  radios[nextIndex]?.focus();
+                }}
               >
                 <p className="text-2xs text-muted-foreground/70">Reach this machine via</p>
-                {endpointCopyOptions.map((option) => {
+                {endpointCopyOptions.map((option, index) => {
                   const isSelected = option.id === selectedQrOption?.id;
+                  const isTabStop = selectedQrOption ? isSelected : index === 0;
                   return (
                     <button
                       key={option.id}
                       type="button"
                       role="radio"
                       aria-checked={isSelected}
+                      tabIndex={isTabStop ? 0 : -1}
                       className={cn(
                         "flex w-full items-baseline gap-2 rounded-lg border px-2.5 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                         isSelected
@@ -2806,7 +2836,7 @@ export function ConnectionsSettings() {
 
   const renderRemoteFields = () => (
     <div className="space-y-3">
-      <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+      <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_8.5rem]">
         <label className="block">
           <span className="mb-1.5 block text-xs font-medium text-foreground">Host</span>
           <Input

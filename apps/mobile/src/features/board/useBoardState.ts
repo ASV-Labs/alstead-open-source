@@ -7,7 +7,7 @@ import type {
   BoardCardId,
   EnvironmentId,
   ProjectId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useCallback, useMemo } from "react";

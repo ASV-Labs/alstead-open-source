@@ -1,11 +1,11 @@
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import {
   listLoginShellCandidates,
   mergePathEntries,
   readPathFromLoginShell,
   readPathFromLaunchctl,
   resolveWindowsEnvironment,
-} from "@t3tools/shared/shell";
+} from "@alstead/shared/shell";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,7 +16,7 @@ import {
   WORKSHOP_HOME_ENV_NAMES,
   legacyHavenHomePath,
   resolveDefaultWorkshopHome,
-} from "@t3tools/shared/havenHome";
+} from "@alstead/shared/havenHome";
 
 function logPathHydrationWarning(message: string, error?: unknown): void {
   process.stderr.write(
@@ -111,7 +111,7 @@ export const expandHomePath = Effect.fn(function* (input: string) {
 
 /**
  * The home named by the environment: `ALSTEAD_WORKSHOP_HOME`, then
- * `HAVEN_HOME`, then the legacy `T3CODE_HOME`, skipping blank values. Undefined
+ * `HAVEN_HOME`, then the legacy `ALSTEAD_HOME`, skipping blank values. Undefined
  * when none is set, so the caller falls back to `resolveBaseDir(undefined)`.
  */
 export const WorkshopHomeConfig = Config.all(
@@ -127,7 +127,7 @@ export const WorkshopHomeConfig = Config.all(
 /**
  * The home directory to use: `raw` (a flag or environment value) when it is
  * set, otherwise `~/.haven` if a pre-rename install left one, otherwise
- * `~/.alstead/workshop`. See `@t3tools/shared/havenHome`.
+ * `~/.alstead/workshop`. See `@alstead/shared/havenHome`.
  */
 export const resolveBaseDir = Effect.fn(function* (raw: string | undefined) {
   const { resolve } = yield* Path.Path;
@@ -141,8 +141,61 @@ export const resolveBaseDir = Effect.fn(function* (raw: string | undefined) {
 export const resolveDefaultBaseDirFor = Effect.fn(function* (homeDirectory: string) {
   const { join } = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
-  const legacyHomeExists = yield* fileSystem
-    .exists(legacyHavenHomePath(homeDirectory, join))
-    .pipe(Effect.orElseSucceed(() => false));
-  return resolveDefaultWorkshopHome({ homeDirectory, joinPath: join, legacyHomeExists });
+  const legacyPath = legacyHavenHomePath(homeDirectory, join);
+  const defaultPath = resolveDefaultWorkshopHome({
+    homeDirectory,
+    joinPath: join,
+    legacyHomeExists: false,
+  });
+  const legacyHomeExists = yield* fileSystem.exists(legacyPath).pipe(
+    Effect.tapError((error) =>
+      Effect.logWarning("Failed to probe legacy home directory; refusing silent fallback", {
+        legacyPath,
+        error,
+      }),
+    ),
+  );
+  if (!legacyHomeExists) {
+    return defaultPath;
+  }
+  const defaultHomeExists = yield* fileSystem.exists(defaultPath).pipe(
+    Effect.tapError((error) =>
+      Effect.logWarning("Failed to probe default workshop home directory", {
+        defaultPath,
+        error,
+      }),
+    ),
+  );
+  if (defaultHomeExists) {
+    const legacyHasUserdata = yield* fileSystem.exists(join(legacyPath, "userdata")).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("Failed to probe legacy home userdata directory", {
+          legacyPath,
+          error,
+        }),
+      ),
+    );
+    const defaultHasUserdata = yield* fileSystem.exists(join(defaultPath, "userdata")).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("Failed to probe default workshop home userdata directory", {
+          defaultPath,
+          error,
+        }),
+      ),
+    );
+    if (!legacyHasUserdata && defaultHasUserdata) {
+      yield* Effect.logWarning(
+        "Ignoring empty legacy ~/.haven directory because ~/.alstead/workshop/userdata exists",
+        { legacyPath, defaultPath },
+      );
+      return defaultPath;
+    }
+    if (legacyHasUserdata && defaultHasUserdata) {
+      yield* Effect.logWarning(
+        "Both legacy ~/.haven/userdata and ~/.alstead/workshop/userdata exist; using legacy ~/.haven",
+        { legacyPath, defaultPath },
+      );
+    }
+  }
+  return resolveDefaultWorkshopHome({ homeDirectory, joinPath: join, legacyHomeExists: true });
 });

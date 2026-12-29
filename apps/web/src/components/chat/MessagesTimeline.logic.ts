@@ -1,18 +1,18 @@
-import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
-export { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
-import { isLiveSubagentTurnItem } from "@t3tools/client-runtime/state/subagentRuntime";
+import { worktreeSetupAgentStarted } from "@alstead/client-runtime/worktree-setup";
+export { worktreeSetupAgentStarted } from "@alstead/client-runtime/worktree-setup";
+import { isLiveSubagentTurnItem } from "@alstead/client-runtime/state/subagentRuntime";
 import * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import {
   assistantCitationLabel,
   collectAssistantCitations,
-} from "@t3tools/shared/assistantCitations";
+} from "@alstead/shared/assistantCitations";
 import { shallow } from "zustand/vanilla/shallow";
-import { renderCodexDirectivesForCopy } from "@t3tools/shared/codexMarkdownDirectives";
+import { renderCodexDirectivesForCopy } from "@alstead/shared/codexMarkdownDirectives";
 import {
   commandDisplayText,
   commandProgramName,
-} from "@t3tools/client-runtime/work-log/command-label";
+} from "@alstead/client-runtime/work-log/command-label";
 import {
   liveActivityToolStatus,
   normalizeCompactToolLabel,
@@ -21,11 +21,11 @@ import {
   toolGroupAction,
   toolGroupSummaryKind,
   type ToolGroupSummaryKind,
-} from "@t3tools/client-runtime/work-log/presentation";
+} from "@alstead/client-runtime/work-log/presentation";
 export {
   normalizeCompactToolLabel,
   toolGroupAction,
-} from "@t3tools/client-runtime/work-log/presentation";
+} from "@alstead/client-runtime/work-log/presentation";
 import {
   deriveRevertTurnCountByUserMessageId,
   formatDuration,
@@ -53,24 +53,24 @@ import {
   RunId,
   type ThreadId,
   type TurnItemId,
-} from "@t3tools/contracts";
-import type { ThreadRunSummary } from "@t3tools/client-runtime/state/shell";
+} from "@alstead/contracts";
+import type { ThreadRunSummary } from "@alstead/client-runtime/state/shell";
 import {
   resolveT3McpToolDefinition,
   resolveT3McpToolPresentation,
   type T3McpToolPresentation,
-} from "@t3tools/shared/t3McpToolPresentation";
-import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
-import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
-import { mcpAppReferencesEqual, type McpAppReference } from "@t3tools/shared/mcpApp";
-import { dynamicToolTitle } from "@t3tools/shared/toolActivity";
+} from "@alstead/shared/t3McpToolPresentation";
+import { compactDynamicToolOutput } from "@alstead/shared/toolOutput";
+import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@alstead/shared/htmlRender";
+import { mcpAppReferencesEqual, type McpAppReference } from "@alstead/shared/mcpApp";
+import { dynamicToolTitle } from "@alstead/shared/toolActivity";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import {
   collectToolFilePaths,
   formatReadToolLabel,
   formatSearchToolLabel,
-} from "@t3tools/shared/toolActivity";
-import { isWindowsAbsolutePath } from "@t3tools/shared/path";
+} from "@alstead/shared/toolActivity";
+import { isWindowsAbsolutePath } from "@alstead/shared/path";
 
 function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -179,7 +179,7 @@ export function workEntryDisplayLabel(entry: WorkLogEntry, workspaceRoot: string
   return `${heading.charAt(0).toUpperCase()}${heading.slice(1)}`;
 }
 
-/** The trimmed thread id a `t3_thread_read` call targets, or null for any other entry. */
+/** The trimmed thread id a `alstead_thread_read` call targets, or null for any other entry. */
 export function threadReadTargetId(entry: Pick<WorkLogEntry, "structuredPayload">) {
   const item = entry.structuredPayload;
   if (item?.type !== "dynamic_tool") return null;
@@ -569,7 +569,7 @@ type MessagesTimelineRowContent =
       summaryKind: ToolGroupSummaryKind;
       toolSurface?: WorkLogEntry["toolSurface"];
       toolIcon?: WorkLogEntry["toolIcon"];
-      summaryToolIcon?: "browser" | "device" | "t3-code" | "pull-request";
+      summaryToolIcon?: "browser" | "device" | "alstead" | "pull-request";
       hasFailure: boolean;
     }
   | {
@@ -2368,4 +2368,48 @@ export function shouldCollapseUserMessage(text: string): boolean {
     visible.length > MAX_COLLAPSED_USER_MESSAGE_LENGTH ||
     visible.split("\n").length > MAX_COLLAPSED_USER_MESSAGE_LINES
   );
+}
+
+export interface TimelineTurnStatusSnapshot {
+  readonly routeThreadKey: string;
+  readonly isWorking: boolean;
+  readonly activeTurnInProgress: boolean;
+  readonly awaitingUser: boolean;
+  readonly latestRunStatus: TimelineLatestRun["status"] | null;
+  readonly latestRunId: RunId | null;
+}
+
+/**
+ * Produces a concise screen-reader live-region announcement when the active
+ * conversation turn transitions between started, awaiting approval/input,
+ * failed, and completed states. Returns null on initial mount and across
+ * thread switches so stale history is never announced.
+ */
+export function resolveTimelineTurnStatusAnnouncement(
+  previous: TimelineTurnStatusSnapshot | null,
+  current: TimelineTurnStatusSnapshot,
+): string | null {
+  if (previous === null || previous.routeThreadKey !== current.routeThreadKey) {
+    return null;
+  }
+  if (current.awaitingUser && !previous.awaitingUser) {
+    return "Assistant is waiting for your approval or input.";
+  }
+  const currentBusy = current.isWorking || current.activeTurnInProgress;
+  const previousBusy = previous.isWorking || previous.activeTurnInProgress;
+  if (currentBusy && !previousBusy) {
+    return "Assistant turn started.";
+  }
+  if (
+    current.latestRunStatus === "failed" &&
+    (previous.latestRunStatus !== "failed" || previous.latestRunId !== current.latestRunId)
+  ) {
+    return "Assistant turn failed.";
+  }
+  if (!currentBusy && previousBusy && !current.awaitingUser) {
+    return current.latestRunStatus === "failed"
+      ? "Assistant turn failed."
+      : "Assistant turn completed.";
+  }
+  return null;
 }

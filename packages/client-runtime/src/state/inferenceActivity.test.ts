@@ -1,4 +1,4 @@
-import { InferenceServerId, ThreadId, type InferenceServerSnapshot } from "@t3tools/contracts";
+import { InferenceServerId, ThreadId, type InferenceServerSnapshot } from "@alstead/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { formatThreadInferenceWait, threadInferenceWait } from "./inferenceActivity.ts";

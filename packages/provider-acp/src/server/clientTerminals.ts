@@ -10,6 +10,12 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { sanitizeProviderBaseEnvironment } from "@alstead/provider-core/server/instanceEnvironment";
+import {
+  signalProcessGroup,
+  terminateSpawnedProcessGroup,
+} from "@alstead/provider-core/server/processGroup";
 import * as NodeBuffer from "node:buffer";
 
 /**
@@ -150,21 +156,38 @@ function acpTerminalCommand(input: {
   readonly request: EffectAcpSchema.CreateTerminalRequest;
   readonly shellCommands?: boolean | undefined;
   readonly defaultCwd: string;
-  readonly environment?: NodeJS.ProcessEnv | undefined;
+  readonly environment: NodeJS.ProcessEnv;
+  readonly detached: boolean;
   readonly forceKillAfter?: Duration.Input | undefined;
 }) {
   return ChildProcess.make(input.request.command, input.request.args ?? [], {
     cwd: input.request.cwd ?? input.defaultCwd,
-    ...(input.environment === undefined ? {} : { env: input.environment }),
+    env: input.environment,
+    extendEnv: false,
+    detached: input.detached,
     shell: input.shellCommands === true && (input.request.args?.length ?? 0) === 0,
     forceKillAfter: input.forceKillAfter ?? "5 seconds",
   });
+}
+
+function trySignalTerminalGroup(
+  pid: number,
+  signal: NodeJS.Signals,
+): "signaled" | "esrch" | "error" {
+  try {
+    signalProcessGroup(pid, signal);
+    return "signaled";
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+    return code === "ESRCH" ? "esrch" : "error";
+  }
 }
 
 export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(function* (
   options: AcpClientTerminalsOptions,
 ): Effect.fn.Return<AcpClientTerminals, never, ChildProcessSpawner.ChildProcessSpawner> {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const hostPlatform = yield* HostProcess.Platform;
   const creationPermit = yield* Semaphore.make(1);
   const terminals = new Map<string, ManagedAcpTerminal>();
   let nextTerminalNumber = 1;
@@ -231,12 +254,17 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
             (request.env ?? []).map((variable) => [variable.name, variable.value] as const),
           );
           const sessionEnvironment = options.environmentForSession?.(request.sessionId);
-          const environment =
-            options.environment === undefined &&
-            sessionEnvironment === undefined &&
-            (request.env?.length ?? 0) === 0
-              ? undefined
-              : { ...options.environment, ...sessionEnvironment, ...requestEnvironment };
+          // Scrub cross-provider secrets and host server tokens from inherited
+          // environments so agent-created terminal commands never receive them
+          // unless explicitly injected for the session or terminal request.
+          const baseEnvironment = sanitizeProviderBaseEnvironment(
+            options.environment ?? process.env,
+          );
+          const environment: NodeJS.ProcessEnv = {
+            ...baseEnvironment,
+            ...sessionEnvironment,
+            ...requestEnvironment,
+          };
           // Each terminal owns a scope so the spawned process is reliably reaped:
           // closing the scope kills a still-running command and frees the handle.
           const terminalScope = yield* Scope.make();
@@ -248,6 +276,7 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
                   shellCommands: options.shellCommands,
                   defaultCwd: options.defaultCwd,
                   environment,
+                  detached: hostPlatform !== "win32",
                   forceKillAfter: options.forceKillAfter,
                 }),
               )
@@ -268,6 +297,8 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
 
           const terminalId = `t3-term-${nextTerminalNumber}`;
           nextTerminalNumber += 1;
+          const exitDeferred = yield* Deferred.make<EffectAcpSchema.WaitForTerminalExitResponse>();
+          const childPid = Number(child.pid);
           const record: ManagedAcpTerminal = {
             terminalId,
             sessionId: request.sessionId,
@@ -281,9 +312,35 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
                 MAX_OUTPUT_BYTE_LIMIT,
               ),
             },
-            exit: yield* Deferred.make<EffectAcpSchema.WaitForTerminalExitResponse>(),
-            kill: child.kill().pipe(Effect.ignore),
-            dispose: Scope.close(terminalScope, Exit.void).pipe(Effect.ignore),
+            exit: exitDeferred,
+            kill: Effect.suspend(() => {
+              if (record.exitStatus !== undefined) {
+                return Effect.void;
+              }
+              if (hostPlatform === "win32" || !Number.isSafeInteger(childPid) || childPid <= 1) {
+                return terminateSpawnedProcessGroup({
+                  pid: childPid,
+                  platform: hostPlatform,
+                  hasExited: () => Effect.sync(() => record.exitStatus !== undefined),
+                  grace: 0,
+                  fallbackKill: () => child.kill().pipe(Effect.ignore),
+                  spawner,
+                });
+              }
+              const status = trySignalTerminalGroup(childPid, "SIGTERM");
+              return status === "error" ? child.kill().pipe(Effect.ignore) : Effect.void;
+            }).pipe(Effect.ignore),
+            dispose: Effect.suspend(() =>
+              terminateSpawnedProcessGroup({
+                pid: childPid,
+                platform: hostPlatform,
+                hasExited: () => Effect.sync(() => record.exitStatus !== undefined),
+                waitForExit: Deferred.await(exitDeferred).pipe(Effect.asVoid),
+                grace: options.forceKillAfter ?? "1 second",
+                fallbackKill: () => child.kill().pipe(Effect.ignore),
+                spawner,
+              }).pipe(Effect.andThen(Scope.close(terminalScope, Exit.void))),
+            ).pipe(Effect.ignore),
             exitStatus: undefined,
             released: false,
           };

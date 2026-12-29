@@ -1,12 +1,12 @@
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { InterruptThreadTurnInput } from "@t3tools/client-runtime/operations";
-import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
-import { resolveSubagentMetadata } from "@t3tools/client-runtime/state/subagent-display";
+import { scopeProjectRef, scopeThreadRef } from "@alstead/client-runtime/environment";
+import type { InterruptThreadTurnInput } from "@alstead/client-runtime/operations";
+import { resolveProviderInstanceDisplayName } from "@alstead/client-runtime/state/provider-instance-display";
+import { resolveSubagentMetadata } from "@alstead/client-runtime/state/subagent-display";
 import {
   isOrchestrationV2WorkActive,
   type EnvironmentId,
   type OrchestrationV2Subagent,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import type { ReactNode } from "react";
 import { ActivityIndicator, Pressable, View } from "react-native";
 

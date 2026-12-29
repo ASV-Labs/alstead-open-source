@@ -18,7 +18,7 @@ import {
   type UsageSourceFingerprint,
   type UsageSummary,
   type UsageTokenTotals,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 /** The usage provider each driver's token history is read under. */
 const USAGE_PROVIDER_BY_DRIVER: Readonly<Record<string, UsageProviderKind>> = {

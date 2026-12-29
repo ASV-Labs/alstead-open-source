@@ -11,7 +11,7 @@ import {
   type ServerSelfUpdateResult,
   TASK_ROUTING_WS_METHODS,
   WS_METHODS,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";

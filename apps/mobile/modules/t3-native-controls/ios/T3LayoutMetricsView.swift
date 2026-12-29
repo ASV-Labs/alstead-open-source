@@ -14,16 +14,19 @@ final class T3LayoutMetricsView: ExpoView {
     registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]) { (view: T3LayoutMetricsView, _: UITraitCollection) in
       view.publishMetrics()
     }
-    #if compiler(>=6.4)
+    #if canImport(UIKit, _version: 9127.0.85)
     if #available(iOS 27.1, *) {
       hasHinge = nil
       addInteraction(UIHingeInteraction { [weak self] _, update in
-        guard let self, self.window != nil else { return }
-        // Capability survives temporary detachment and does not follow the hinge angle.
+        guard let self else { return }
+        // Record hinge capability even if delivered before attachment to a window;
+        // didMoveToWindow() will publish once attached.
         let hasHinge = self.hasHinge == true || update.hinge != nil
         guard self.hasHinge != hasHinge else { return }
         self.hasHinge = hasHinge
-        self.publishMetrics()
+        if self.window != nil {
+          self.publishMetrics()
+        }
       })
       registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (view: T3LayoutMetricsView, _: UITraitCollection) in
         view.publishMetrics()
@@ -60,44 +63,108 @@ final class T3LayoutMetricsView: ExpoView {
     publishMetrics()
   }
 
-  private func publishMetrics() {
-    guard let window, bounds.width > 0, bounds.height > 0, let hasHinge else { return }
-    if hasHinge {
-      T3WorkspaceOrientationSubscriber.allowHingeOrientations(in: window)
-    }
+  private struct RegionSnapshot {
     var verticalBarEdge = "none"
+    var posture = "flat"
     var regions: [[String: Any]] = []
-    #if compiler(>=6.4)
+    var sawFoldInWindow = false
+  }
+
+  private func collectRegionSnapshot() -> RegionSnapshot {
+    var snapshot = RegionSnapshot()
+    #if canImport(UIKit, _version: 9127.0.85)
     if #available(iOS 27.1, *) {
-      let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-      switch traitCollection.verticalBarEdge {
-      case .leading: verticalBarEdge = rtl ? "right" : "left"
-      case .trailing: verticalBarEdge = rtl ? "left" : "right"
-      default: break
+      snapshot.verticalBarEdge = resolvedVerticalBarEdge()
+      #if canImport(UIKit, _version: 9127.2)
+      let divisionRegions = reservedRegions(kind: .division, options: .includeInactive)
+      #else
+      let divisionRegions = reservedRegions(kind: .division)
+      #endif
+      for region in divisionRegions {
+        appendDivisionRegion(region, to: &snapshot)
       }
-      for kind in [UIView.ReservedRegion.Kind.division, .occlusion] {
-        for region in reservedRegions(kind: kind) where region.isActive {
-          let frame = region.frame.intersection(bounds)
-          guard !frame.isNull, !frame.isEmpty else { continue }
-          regions.append([
-            "kind": kind == .division ? "division" : "occlusion",
-            "x": frame.minX, "y": frame.minY,
-            "width": frame.width, "height": frame.height,
-          ])
-        }
+      for region in reservedRegions(kind: .occlusion) where region.isActive {
+        let frame = region.frame.intersection(bounds)
+        guard !frame.isNull, !frame.isEmpty else { continue }
+        snapshot.regions.append([
+          "kind": "occlusion",
+          "x": frame.minX, "y": frame.minY,
+          "width": frame.width, "height": frame.height,
+        ])
       }
     }
     #endif
+    return snapshot
+  }
+
+  #if canImport(UIKit, _version: 9127.0.85)
+  #if canImport(UIKit, _version: 9127.2)
+  @available(iOS 27.1, *)
+  private typealias AlsteadReservedRegion = UIView.ReservedRegion
+  #else
+  @available(iOS 27.1, *)
+  private typealias AlsteadReservedRegion = UIReservedRegion
+  #endif
+
+  @available(iOS 27.1, *)
+  private func resolvedVerticalBarEdge() -> String {
+    let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+    switch traitCollection.verticalBarEdge {
+    case .leading: return rtl ? "right" : "left"
+    case .trailing: return rtl ? "left" : "right"
+    default: return "none"
+    }
+  }
+
+  @available(iOS 27.1, *)
+  private func appendDivisionRegion(_ region: AlsteadReservedRegion, to snapshot: inout RegionSnapshot) {
+    let frame = region.frame.intersection(bounds)
+    guard !frame.isNull else { return }
+    let isVerticalSpan = frame.height >= bounds.height / 2
+    let isHorizontalSpan = frame.width >= bounds.width / 2
+    guard isVerticalSpan || isHorizontalSpan || !frame.isEmpty else { return }
+    snapshot.sawFoldInWindow = true
+    if region.isActive {
+      if isHorizontalSpan {
+        snapshot.posture = "tabletop"
+      } else if isVerticalSpan {
+        snapshot.posture = "book"
+      }
+    }
+    // Inactive division reports the physical crease while fully unfolded flat.
+    snapshot.regions.append([
+      "kind": region.isActive ? "division" : "crease",
+      "x": frame.minX, "y": frame.minY,
+      "width": frame.width, "height": frame.height,
+    ])
+  }
+  #endif
+
+  private func publishMetrics() {
+    guard let window, bounds.width > 0, bounds.height > 0, let hasHinge else { return }
+    let snapshot = collectRegionSnapshot()
+    let foldInWindow =
+      snapshot.sawFoldInWindow || (hasHinge && traitCollection.horizontalSizeClass == .regular)
+    // Only the root window-sized observer drives the window's orientation mask so
+    // split columns and local tabletop/terminal observers never race over it (Fable N-1).
+    let isRootWindowObserver =
+      abs(bounds.width - window.bounds.width) < 1 &&
+      abs(bounds.height - window.bounds.height) < 1
+    if isRootWindowObserver {
+      T3WorkspaceOrientationSubscriber.setHingeOrientationsAllowed(foldInWindow, in: window)
+    }
     let metrics: [String: Any] = [
       "width": bounds.width, "height": bounds.height,
       "hasHinge": hasHinge,
+      "foldInWindow": foldInWindow,
+      "posture": snapshot.posture,
       "horizontalSizeClass": traitCollection.horizontalSizeClass == .regular ? "regular" : "compact",
-      "verticalBarEdge": verticalBarEdge,
+      "verticalBarEdge": snapshot.verticalBarEdge,
       "safeArea": [
         "top": safeAreaInsets.top, "bottom": safeAreaInsets.bottom,
         "left": safeAreaInsets.left, "right": safeAreaInsets.right,
       ],
-      "reservedRegions": regions,
+      "reservedRegions": snapshot.regions,
     ]
     let next = metrics as NSDictionary
     guard lastMetrics?.isEqual(next) != true else { return }

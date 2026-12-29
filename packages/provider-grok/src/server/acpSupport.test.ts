@@ -1,7 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
+import { ProviderInstanceId } from "@alstead/contracts";
 
 import * as Effect from "effect/Effect";
 import * as EffectAcpErrors from "effect-acp/errors";
+
+import { makeGrokAcpAdapterFlavor } from "./adapter.ts";
 
 import {
   applyGrokAcpModelSelection,
@@ -85,7 +88,7 @@ describe("buildGrokAcpSpawnInput", () => {
       cwd: "/tmp/project",
       env: {
         XAI_API_KEY: "secret",
-        GROK_OAUTH2_REFERRER: "t3code",
+        GROK_OAUTH2_REFERRER: "alstead",
       },
     });
   });
@@ -260,6 +263,74 @@ describe("applyGrokAcpModelSelection", () => {
         }),
       );
       expect(error).toBe(failure.message);
+    }),
+  );
+
+  it.effect("makeGrokAcpAdapterFlavor forwards reasoningEffort in legacy ACP v1 sessions", () =>
+    Effect.gen(function* () {
+      const { runtime, modelCalls } = makeRecordingRuntime();
+      const flavor = makeGrokAcpAdapterFlavor(
+        {
+          instanceId: ProviderInstanceId.make("grok"),
+          settings: { enabled: true, binaryPath: "", customModels: [] },
+          environment: {},
+          hostPlatform: "darwin",
+          selfInvocation: { command: "node", entrypoint: undefined },
+        },
+        "/tmp",
+      );
+      const makeStartResult = (currentModelId: string) =>
+        ({
+          sessionId: "grok-session-1",
+          initializeResult: { protocolVersion: 1 },
+          sessionSetupResult: {
+            models: {
+              currentModelId,
+              availableModels: [
+                {
+                  modelId: "grok-4.7",
+                  name: "Grok 4.7",
+                  _meta: { reasoningEffort: "high" },
+                },
+                {
+                  modelId: "grok-4.7-build-fast",
+                  name: "Grok 4.7 Fast",
+                  _meta: { reasoningEffort: "high" },
+                },
+              ],
+            },
+          },
+        }) as never;
+
+      const appliedFast = yield* flavor.applyModelSelection!({
+        runtime: runtime as never,
+        startResult: makeStartResult("grok-4.7"),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("grok"),
+          model: "grok-4.7-build-fast",
+          options: [{ id: "reasoningEffort", value: "low" }],
+        },
+      });
+      expect(appliedFast).toBe("grok-4.7-build-fast");
+      expect(modelCalls).toEqual([
+        { modelId: "grok-4.7-build-fast", meta: { reasoningEffort: "low" } },
+      ]);
+
+      // Subsequent switch back to "high" on the same session must still fire
+      const appliedHigh = yield* flavor.applyModelSelection!({
+        runtime: runtime as never,
+        startResult: makeStartResult("grok-4.7-build-fast"),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("grok"),
+          model: "grok-4.7-build-fast",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      });
+      expect(appliedHigh).toBe("grok-4.7-build-fast");
+      expect(modelCalls).toEqual([
+        { modelId: "grok-4.7-build-fast", meta: { reasoningEffort: "low" } },
+        { modelId: "grok-4.7-build-fast", meta: { reasoningEffort: "high" } },
+      ]);
     }),
   );
 });

@@ -3,8 +3,8 @@ import {
   AuthAdministrativeScopes,
   type AuthCreatePairingCredentialInput,
   EnvironmentHttpApi,
-} from "@t3tools/contracts";
-import { expect, it } from "@effect/vitest";
+} from "@alstead/contracts";
+import { afterAll, beforeAll, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -64,6 +64,18 @@ const makeLayerRoutes = (capture: (auth: EnvironmentAuth.EnvironmentAuth["Servic
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const ORIGIN = "https://box.example.ts.net";
+let previousAllowedOAuthOrigins: string | undefined;
+beforeAll(() => {
+  previousAllowedOAuthOrigins = process.env.ALSTEAD_MCP_OAUTH_ALLOWED_ORIGINS;
+  process.env.ALSTEAD_MCP_OAUTH_ALLOWED_ORIGINS = ORIGIN;
+});
+afterAll(() => {
+  if (previousAllowedOAuthOrigins === undefined) {
+    delete process.env.ALSTEAD_MCP_OAUTH_ALLOWED_ORIGINS;
+  } else {
+    process.env.ALSTEAD_MCP_OAUTH_ALLOWED_ORIGINS = previousAllowedOAuthOrigins;
+  }
+});
 const REDIRECT = "http://localhost/callback";
 const verifier = "a".repeat(43) + "-verifier-for-tests";
 /** base64url(SHA-256(verifier)), the S256 challenge for `verifier`. */
@@ -618,3 +630,240 @@ it("matches loopback redirects on everything but the port, and https redirects e
   expect(matches("https://bot.example/cb", "https://bot.example/cb?x=1")).toBe(false);
   expect(matches("https://bot.example/cb", "https://evil.example/cb")).toBe(false);
 });
+
+it("validates Host and X-Forwarded-Host headers in requestUrls against origin spoofing", () => {
+  // Valid https remote origin
+  const validHttps = McpOAuth.requestUrls(
+    HttpServerRequest.fromWeb(
+      new Request("http://127.0.0.1/.well-known/oauth-authorization-server", {
+        headers: { host: "box.example.ts.net", "x-forwarded-proto": "https" },
+      }),
+    ),
+  );
+  expect(validHttps).toEqual({
+    issuer: "https://box.example.ts.net",
+    resource: "https://box.example.ts.net/mcp",
+  });
+
+  // Valid loopback HTTP origin
+  const validLoopback = McpOAuth.requestUrls(
+    HttpServerRequest.fromWeb(
+      new Request("http://127.0.0.1:3773/.well-known/oauth-authorization-server", {
+        headers: { host: "127.0.0.1:3773" },
+      }),
+    ),
+  );
+  expect(validLoopback).toEqual({
+    issuer: "http://127.0.0.1:3773",
+    resource: "http://127.0.0.1:3773/mcp",
+  });
+
+  // Spoofed public Host (even with X-Forwarded-Proto: https), unconfigured wildcard *.ts.net,
+  // multi-host injection, userinfo, and mismatched X-Forwarded-Host MUST fall back safely
+  // to http://localhost.
+  for (const spoofedHeaders of [
+    { host: "evil.attacker.com" },
+    { host: "evil.attacker.com", "x-forwarded-proto": "https" },
+    { host: "attacker.ts.net", "x-forwarded-proto": "https" },
+    { host: "evil.attacker.com, box.example.ts.net", "x-forwarded-proto": "https" },
+    { host: "user@evil.attacker.com", "x-forwarded-proto": "https" },
+    {
+      host: "box.example.ts.net",
+      "x-forwarded-host": "evil.attacker.com",
+      "x-forwarded-proto": "https",
+    },
+  ]) {
+    const resolved = McpOAuth.requestUrls(
+      HttpServerRequest.fromWeb(
+        new Request("http://127.0.0.1/.well-known/oauth-authorization-server", {
+          headers: spoofedHeaders,
+        }),
+      ),
+    );
+    expect(resolved).toEqual({
+      issuer: "http://localhost",
+      resource: "http://localhost/mcp",
+    });
+  }
+
+  // Even explicit empty allowedOrigins must reject arbitrary *.ts.net hosts.
+  expect(
+    McpOAuth.requestUrls(
+      HttpServerRequest.fromWeb(
+        new Request("http://127.0.0.1/.well-known/oauth-authorization-server", {
+          headers: { host: "box.example.ts.net", "x-forwarded-proto": "https" },
+        }),
+      ),
+      { allowedOrigins: [] },
+    ),
+  ).toEqual({
+    issuer: "http://localhost",
+    resource: "http://localhost/mcp",
+  });
+
+  // Explicitly configured HTTPS origin is permitted via allowedOrigins.
+  const explicitAllowed = McpOAuth.requestUrls(
+    HttpServerRequest.fromWeb(
+      new Request("http://127.0.0.1/.well-known/oauth-authorization-server", {
+        headers: { host: "relay.alstead.internal", "x-forwarded-proto": "https" },
+      }),
+    ),
+    { allowedOrigins: ["https://relay.alstead.internal"] },
+  );
+  expect(explicitAllowed).toEqual({
+    issuer: "https://relay.alstead.internal",
+    resource: "https://relay.alstead.internal/mcp",
+  });
+});
+
+it.effect("enforces per-caller sliding-window rate limits without cross-client DoS (MAJOR-8)", () =>
+  Effect.gen(function* () {
+    const oauth = yield* McpOAuth.McpOAuth;
+    const attackerReq = HttpServerRequest.fromWeb(
+      at("/oauth/mcp/register", { method: "POST", headers: { "x-real-ip": "203.0.113.10" } }),
+    );
+    const legitimateReq = HttpServerRequest.fromWeb(
+      at("/oauth/mcp/register", { method: "POST", headers: { "x-real-ip": "198.51.100.20" } }),
+    );
+
+    // Attacker exhausts its own per-caller quota (2 registrations).
+    yield* oauth.register({ client_name: "A", redirect_uris: [REDIRECT] }, attackerReq);
+    yield* oauth.register({ client_name: "B", redirect_uris: [REDIRECT] }, attackerReq);
+    const regLimited = yield* oauth
+      .register({ client_name: "C", redirect_uris: [REDIRECT] }, attackerReq)
+      .pipe(Effect.flip);
+    expect(regLimited.error_description).toContain("Too many client registration requests");
+
+    // Distinct legitimate caller is NOT DoS'd by attacker's exhausted bucket.
+    const legitClient = yield* oauth.register(
+      { client_name: "Legit", redirect_uris: [REDIRECT] },
+      legitimateReq,
+    );
+    expect(legitClient.name).toBe("Legit");
+
+    // Token exchange rate limit (2 attempts per caller IP — rotating client_id MUST NOT bypass it, MAJOR-2)
+    const dummyReq = HttpServerRequest.fromWeb(
+      at("/oauth/mcp/token", { method: "POST", headers: { "x-real-ip": "198.51.100.77" } }),
+    );
+    const dummyUrls = { issuer: ORIGIN, resource: `${ORIGIN}/mcp` };
+    const first = yield* oauth
+      .exchangeCode({
+        request: dummyReq,
+        urls: dummyUrls,
+        token: {
+          grant_type: "authorization_code" as const,
+          code: "invalid-code",
+          redirect_uri: REDIRECT,
+          client_id: "fake.client.1",
+          code_verifier: verifier,
+        },
+      })
+      .pipe(Effect.flip);
+    expect(first.error).toBe("invalid_client");
+    const second = yield* oauth
+      .exchangeCode({
+        request: dummyReq,
+        urls: dummyUrls,
+        token: {
+          grant_type: "authorization_code" as const,
+          code: "invalid-code",
+          redirect_uri: REDIRECT,
+          client_id: "fake.client.2",
+          code_verifier: verifier,
+        },
+      })
+      .pipe(Effect.flip);
+    expect(second.error).toBe("invalid_client");
+    const third = yield* oauth
+      .exchangeCode({
+        request: dummyReq,
+        urls: dummyUrls,
+        token: {
+          grant_type: "authorization_code" as const,
+          code: "invalid-code",
+          redirect_uri: REDIRECT,
+          client_id: "fake.client.3",
+          code_verifier: verifier,
+        },
+      })
+      .pipe(Effect.flip);
+    expect(third.error).toBe("invalid_grant");
+    expect(third.error_description).toContain("Too many token exchange attempts");
+
+    // Flooding >1,024 distinct caller IPs MUST NOT evict global registration/token limits (MAJOR-2).
+    for (let i = 0; i < 1_050; i += 1) {
+      const floodReq = HttpServerRequest.fromWeb(
+        at("/oauth/mcp/token", {
+          method: "POST",
+          headers: { "x-real-ip": `203.0.113.${i % 250}-${i}` },
+        }),
+      );
+      yield* oauth
+        .exchangeCode({
+          request: floodReq,
+          urls: dummyUrls,
+          token: {
+            grant_type: "authorization_code" as const,
+            code: "invalid-code",
+            redirect_uri: REDIRECT,
+            client_id: `flood.client.${i}`,
+            code_verifier: verifier,
+          },
+        })
+        .pipe(Effect.flip, Effect.asVoid);
+    }
+    // Global registration cap (configured to 3 below) was already consumed by 2 attacker + 1 legit = 3.
+    // A brand-new IP must STILL be blocked by register:global (proving global buckets were NOT evicted).
+    const afterFloodReg = yield* oauth
+      .register(
+        { client_name: "PostFlood", redirect_uris: [REDIRECT] },
+        HttpServerRequest.fromWeb(
+          at("/oauth/mcp/register", {
+            method: "POST",
+            headers: { "x-real-ip": "198.51.100.250" },
+          }),
+        ),
+      )
+      .pipe(Effect.flip);
+    expect(afterFloodReg.error_description).toContain("Too many client registration requests");
+
+    // Global token exchange cap (configured to 10 below) must ALSO still block a brand-new 1,051st IP.
+    const afterFloodToken = yield* oauth
+      .exchangeCode({
+        request: HttpServerRequest.fromWeb(
+          at("/oauth/mcp/token", {
+            method: "POST",
+            headers: { "x-real-ip": "198.51.100.251" },
+          }),
+        ),
+        urls: dummyUrls,
+        token: {
+          grant_type: "authorization_code" as const,
+          code: "invalid-code",
+          redirect_uri: REDIRECT,
+          client_id: "post-flood.client",
+          code_verifier: verifier,
+        },
+      })
+      .pipe(Effect.flip);
+    expect(afterFloodToken.error).toBe("invalid_grant");
+    expect(afterFloodToken.error_description).toContain("Too many token exchange attempts");
+  }).pipe(
+    Effect.provide(
+      McpOAuth.layer.pipe(
+        Layer.provide(
+          Layer.succeed(McpOAuth.McpOAuthRateLimits, {
+            windowMs: 60_000,
+            maxRegistrationsPerWindow: 2,
+            maxApprovalsPerWindow: 2,
+            maxTokenExchangesPerWindow: 2,
+            maxGlobalRegistrationsPerWindow: 3,
+            maxGlobalTokenExchangesPerWindow: 10,
+          }),
+        ),
+        Layer.provide(layerEnvironmentAuth),
+        Layer.provide(NodeServices.layer),
+      ),
+    ),
+  ),
+);

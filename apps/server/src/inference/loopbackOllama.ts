@@ -12,18 +12,99 @@
  * @module inference/loopbackOllama
  */
 import {
+  type InferenceApiProtocol,
   InferenceServerId,
   type InferenceServerModel,
   type InferenceServerSnapshot,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 import { parseStrictLoopbackUrl } from "./loopbackUrl.ts";
 
 export const DEFAULT_LOOPBACK_OLLAMA_URL = "http://127.0.0.1:11434";
 export const AUTO_DISCOVERED_OLLAMA_SERVER_ID = InferenceServerId.make("ollama-loopback");
 const DISCOVERY_TIMEOUT_MS = 2_500;
+const PROTOCOL_PROBE_TIMEOUT_MS = 1_200;
 const UNLOAD_TIMEOUT_MS = 5_000;
 const MAX_TAGS_RESPONSE_BYTES = 256 * 1024;
+const MAX_PROTOCOL_PROBE_BYTES = 16 * 1024;
+
+const UNSUPPORTED_ROUTE_BODY =
+  /\b(404|not found|unknown route|unknown path|unsupported endpoint|no route|method not allowed)\b/i;
+const RESPONSES_REQUIRED_FIELD_BODY =
+  /\b(model|input)\b.{0,24}\b(required|missing)\b|\bmissing\b.{0,24}\b(model|input)\b/i;
+
+function isStructuredResponsesValidation400(body: string): boolean {
+  if (UNSUPPORTED_ROUTE_BODY.test(body)) return false;
+  try {
+    const parsed = JSON.parse(body) as { readonly error?: unknown };
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      typeof parsed.error !== "object" ||
+      parsed.error === null
+    ) {
+      return false;
+    }
+    const err = parsed.error as {
+      readonly type?: unknown;
+      readonly code?: unknown;
+      readonly message?: unknown;
+    };
+    const typeOrCode =
+      (typeof err.type === "string" ? err.type : "") ||
+      (typeof err.code === "string" ? err.code : "");
+    const message = typeof err.message === "string" ? err.message : "";
+    return (
+      typeOrCode === "invalid_request_error" &&
+      RESPONSES_REQUIRED_FIELD_BODY.test(message) &&
+      !UNSUPPORTED_ROUTE_BODY.test(message)
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function probeLoopbackProtocol(
+  origin: string,
+  protocol: InferenceApiProtocol,
+  path: string,
+  fetchImpl: typeof fetch,
+  parentSignal: AbortSignal | undefined,
+): Promise<boolean> {
+  if (parentSignal?.aborted) return false;
+  const timeoutSignal = AbortSignal.timeout(PROTOCOL_PROBE_TIMEOUT_MS);
+  const signal = parentSignal ? AbortSignal.any([parentSignal, timeoutSignal]) : timeoutSignal;
+  try {
+    const response = await fetchImpl(`${origin}/v1/${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: "{}",
+      redirect: "error",
+      signal,
+    });
+    const status = response.status;
+    if (status >= 200 && status < 300) {
+      void response.body?.cancel().catch(() => undefined);
+      return true;
+    }
+    if (protocol === "responses") {
+      if (status === 400) {
+        const body = await readBoundedText(response, MAX_PROTOCOL_PROBE_BYTES);
+        return isStructuredResponsesValidation400(body);
+      }
+      if (status === 422) {
+        const body = await readBoundedText(response, MAX_PROTOCOL_PROBE_BYTES);
+        return body.trim() === "" || !UNSUPPORTED_ROUTE_BODY.test(body);
+      }
+      void response.body?.cancel().catch(() => undefined);
+      return false;
+    }
+    void response.body?.cancel().catch(() => undefined);
+    return status === 400 || status === 422;
+  } catch {
+    return false;
+  }
+}
 
 interface OllamaTagsEntry {
   readonly name?: unknown;
@@ -72,23 +153,29 @@ export async function discoverLoopbackOllamaServer(options?: {
   readonly fetchImpl?: typeof fetch;
   readonly timeoutMs?: number;
   readonly nowIso?: () => string;
+  readonly signal?: AbortSignal;
 }): Promise<InferenceServerSnapshot | null> {
   const rawBaseUrl = options?.baseUrl ?? DEFAULT_LOOPBACK_OLLAMA_URL;
   const parsed = parseStrictLoopbackUrl(rawBaseUrl);
   if (parsed === null) {
     return null;
   }
+  if (options?.signal?.aborted) {
+    return null;
+  }
 
   const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
   const timeoutMs = Math.max(200, Math.floor(options?.timeoutMs ?? DISCOVERY_TIMEOUT_MS));
   const origin = parsed.origin;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = options?.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
 
   try {
     const response = await fetchImpl(`${origin}/api/tags`, {
       method: "GET",
       headers: { accept: "application/json" },
       redirect: "error",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     });
     if (!response.ok || (response.status >= 300 && response.status < 400)) {
       void response.body?.cancel().catch(() => undefined);
@@ -134,6 +221,21 @@ export async function discoverLoopbackOllamaServer(options?: {
       (a, b) => (a.sizeBytes ?? Number.MAX_SAFE_INTEGER) - (b.sizeBytes ?? Number.MAX_SAFE_INTEGER),
     );
 
+    // Probe supported OpenAI-compatible protocols so gateway routing never treats loopback Ollama
+    // as fail-open (`apiProtocols: undefined`) for `/v1/responses`.
+    const [supportsChat, supportsResponses] = await Promise.all([
+      probeLoopbackProtocol(origin, "chat-completions", "chat/completions", fetchImpl, signal),
+      probeLoopbackProtocol(origin, "responses", "responses", fetchImpl, signal),
+    ]);
+    const apiProtocols: Array<InferenceApiProtocol> = [];
+    if (supportsChat) apiProtocols.push("chat-completions");
+    if (supportsResponses) apiProtocols.push("responses");
+    if (apiProtocols.length === 0) {
+      // Ollama exposes OpenAI-compatible chat completions on `/v1/chat/completions` by baseline;
+      // never fail-open `"responses"` unless explicitly confirmed.
+      apiProtocols.push("chat-completions");
+    }
+
     return {
       id: AUTO_DISCOVERED_OLLAMA_SERVER_ID,
       displayName: "Local Ollama",
@@ -142,6 +244,7 @@ export async function discoverLoopbackOllamaServer(options?: {
       status: "ready",
       engine: "Ollama",
       onThisComputer: true,
+      apiProtocols,
       checkedAt: options?.nowIso?.() ?? new Date().toISOString(),
       models,
     };
@@ -159,20 +262,23 @@ export async function unloadLoopbackOllamaModel(options: {
   readonly modelId: string;
   readonly fetchImpl?: typeof fetch;
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
 }): Promise<boolean> {
   const parsed = parseStrictLoopbackUrl(options.baseUrl);
-  if (parsed === null) {
+  if (parsed === null || options.signal?.aborted) {
     return false;
   }
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const timeoutMs = Math.max(200, Math.floor(options.timeoutMs ?? UNLOAD_TIMEOUT_MS));
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
   try {
     const response = await fetchImpl(`${parsed.origin}/api/generate`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model: options.modelId, keep_alive: 0 }),
       redirect: "error",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     });
     void response.body?.cancel().catch(() => undefined);
     return response.ok;

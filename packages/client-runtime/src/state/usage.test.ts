@@ -7,14 +7,14 @@ import {
   USAGE_CONTRACT_VERSION,
   type ServerProvider,
   type UsageSummary,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { EnvironmentPresentation } from "../connection/presentation.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
-import { collectLocalUsageModels } from "@t3tools/shared/usageMerge";
+import { collectLocalUsageModels } from "@alstead/shared/usageMerge";
 import {
   cursorKeychainAccessEnvironments,
   localUsageModelCost,

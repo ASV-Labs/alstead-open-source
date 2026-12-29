@@ -1,4 +1,4 @@
-import { WsClientRpcGroup } from "@t3tools/contracts";
+import { WsClientRpcGroup } from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import { RpcClient } from "effect/rpc";
 

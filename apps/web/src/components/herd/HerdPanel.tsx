@@ -1,5 +1,5 @@
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { squashAtomCommandFailure } from "@alstead/client-runtime/state/runtime";
+import { EnvironmentId, ThreadId } from "@alstead/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowUpIcon,
@@ -13,7 +13,15 @@ import {
   ShieldQuestionIcon,
   XIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 
 import { newMessageId } from "~/lib/utils";
 import { cn } from "~/lib/utils";
@@ -130,7 +138,30 @@ export function HerdPanel(props: { readonly connected: boolean }) {
     readonly text: string;
   } | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listboxId = useId();
+  const groupedItems = useMemo(() => {
+    const groups: Array<{
+      readonly group: HerdGroup;
+      readonly entries: Array<{ readonly item: HerdItem; readonly optionId: string }>;
+    }> = [];
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index]!;
+      const optionId = `${listboxId}-option-${index}`;
+      const previous = groups[groups.length - 1];
+      if (previous && previous.group === item.group) {
+        previous.entries.push({ item, optionId });
+      } else {
+        groups.push({ group: item.group, entries: [{ item, optionId }] });
+      }
+    }
+    return groups;
+  }, [items, listboxId]);
+  const selectedOptionId = useMemo(() => {
+    if (selected === null) return undefined;
+    const index = items.findIndex((item) => item.key === selected.key);
+    return index === -1 ? undefined : `${listboxId}-option-${index}`;
+  }, [items, listboxId, selected]);
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
 
   const hide = useCallback(() => {
@@ -275,88 +306,101 @@ export function HerdPanel(props: { readonly connected: boolean }) {
           </p>
         </div>
       ) : (
-        <ul
+        <div
           ref={listRef}
+          id={listboxId}
           role="listbox"
           aria-label="Threads"
+          aria-activedescendant={selectedOptionId}
           className="flex-1 overflow-y-auto py-1"
         >
-          {items.map((item, index) => {
-            const header =
-              index === 0 || items[index - 1]!.group !== item.group
-                ? GROUP_LABEL[item.group]
-                : null;
-            const isSelected = item.key === selected?.key;
-            const project = projectTitles.get(
-              `${item.thread.environmentId}:${item.thread.projectId}`,
-            );
-            const lastMessage = item.thread.latestVisibleMessage?.text ?? null;
-            const time = item.thread.latestRun?.completedAt ?? item.thread.updatedAt;
+          {groupedItems.map(({ group, entries }) => {
+            const groupLabelId = `${listboxId}-group-${group}`;
             return (
-              <li key={item.key} className="list-none">
-                {header !== null ? (
-                  <div className="px-3 pt-2 pb-1 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
-                    {header}
-                  </div>
-                ) : null}
+              <div key={group} role="group" aria-labelledby={groupLabelId}>
                 <div
-                  role="option"
-                  tabIndex={-1}
-                  aria-selected={isSelected}
-                  data-herd-key={item.key}
-                  onClick={() => {
-                    setSelectedKey(item.key);
-                    setNotice(null);
-                    composerRef.current?.focus();
-                  }}
-                  onDoubleClick={() => openThread(item)}
-                  className={cn(
-                    "group/herd-row mx-1.5 flex cursor-default gap-2.5 rounded-md px-2 py-1.5",
-                    isSelected ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
-                  )}
+                  id={groupLabelId}
+                  role="presentation"
+                  className="px-3 pt-2 pb-1 text-2xs font-medium tracking-wide text-muted-foreground uppercase"
                 >
-                  <span className="pt-0.5">
-                    <StatusIcon status={item.status} />
-                  </span>
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                        {item.thread.title}
-                      </span>
-                      {STATUS_LABEL[item.status] ? (
-                        <span className="shrink-0 text-2xs text-muted-foreground">
-                          {STATUS_LABEL[item.status]}
-                        </span>
-                      ) : null}
-                      <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-                        {compactTime(time)}
-                      </span>
-                    </span>
-                    {project ? (
-                      <span className="truncate text-2xs text-muted-foreground">{project}</span>
-                    ) : null}
-                    {lastMessage ? (
-                      <span className="line-clamp-2 text-xs text-muted-foreground">
-                        {lastMessage}
-                      </span>
-                    ) : null}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={`Open ${item.thread.title} in Workshop`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      openThread(item);
-                    }}
-                    className="self-start rounded-sm p-0.5 text-muted-foreground opacity-0 outline-none transition-opacity group-hover/herd-row:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  >
-                    <ExternalLinkIcon className="size-3.5" />
-                  </button>
+                  {GROUP_LABEL[group]}
                 </div>
-              </li>
+                {entries.map(({ item, optionId }) => {
+                  const isSelected = item.key === selected?.key;
+                  const project = projectTitles.get(
+                    `${item.thread.environmentId}:${item.thread.projectId}`,
+                  );
+                  const lastMessage = item.thread.latestVisibleMessage?.text ?? null;
+                  const time = item.thread.latestRun?.completedAt ?? item.thread.updatedAt;
+                  return (
+                    <div
+                      key={item.key}
+                      className={cn(
+                        "group/herd-row relative mx-1.5 flex items-start rounded-md",
+                        isSelected ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
+                      )}
+                    >
+                      <div
+                        id={optionId}
+                        role="option"
+                        tabIndex={-1}
+                        aria-selected={isSelected}
+                        data-herd-key={item.key}
+                        onClick={() => {
+                          setSelectedKey(item.key);
+                          setNotice(null);
+                          composerRef.current?.focus();
+                        }}
+                        onDoubleClick={() => openThread(item)}
+                        className="flex min-w-0 flex-1 cursor-default gap-2.5 rounded-md py-1.5 pr-8 pl-2"
+                      >
+                        <span className="pt-0.5">
+                          <StatusIcon status={item.status} />
+                        </span>
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                              {item.thread.title}
+                            </span>
+                            {STATUS_LABEL[item.status] ? (
+                              <span className="shrink-0 text-2xs text-muted-foreground">
+                                {STATUS_LABEL[item.status]}
+                              </span>
+                            ) : null}
+                            <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                              {compactTime(time)}
+                            </span>
+                          </span>
+                          {project ? (
+                            <span className="truncate text-2xs text-muted-foreground">
+                              {project}
+                            </span>
+                          ) : null}
+                          {lastMessage ? (
+                            <span className="line-clamp-2 text-xs text-muted-foreground">
+                              {lastMessage}
+                            </span>
+                          ) : null}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Open ${item.thread.title} in Workshop`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          openThread(item);
+                        }}
+                        className="absolute top-1.5 right-2 rounded-sm p-0.5 text-muted-foreground opacity-0 outline-none transition-opacity group-hover/herd-row:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      >
+                        <ExternalLinkIcon className="size-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             );
           })}
-        </ul>
+        </div>
       )}
 
       {props.connected && selected !== null ? (
@@ -379,6 +423,8 @@ export function HerdPanel(props: { readonly connected: boolean }) {
                   onKeyDown={handleComposerKeyDown}
                   placeholder={`Reply to ${selected.thread.title}`}
                   aria-label={`Reply to ${selected.thread.title}`}
+                  aria-controls={items.length > 0 ? listboxId : undefined}
+                  aria-activedescendant={items.length > 0 ? selectedOptionId : undefined}
                   className="min-w-0 flex-1 [&_textarea]:max-h-32 [&_textarea]:resize-none"
                 />
                 <Button

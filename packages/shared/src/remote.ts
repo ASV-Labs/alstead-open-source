@@ -2,7 +2,7 @@ import {
   PAIRING_HOST_PARAM,
   PAIRING_LABEL_PARAM,
   PAIRING_TOKEN_PARAM,
-} from "@t3tools/contracts/alsteadContract";
+} from "@alstead/contracts/alsteadContract";
 import * as Schema from "effect/Schema";
 
 const HOSTED_PAIRING_HOST_PARAM = PAIRING_HOST_PARAM;

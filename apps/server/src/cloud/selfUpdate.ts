@@ -5,8 +5,8 @@ import {
   type ServerSelfUpdateProgressStage,
   type ServerSelfUpdateResult,
   type ThreadId,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -36,7 +36,7 @@ const PREFLIGHT_TIMEOUT = Duration.seconds(30);
 
 /**
  * How clients may update this server. A background service only updates itself
- * from a configured Haven release source (`T3CODE_RELEASE_BASE_URL`); without
+ * from a configured Haven release source (`ALSTEAD_RELEASE_BASE_URL`); without
  * one, clients get no update action and the server is redeployed from source.
  */
 export function resolveServerSelfUpdateCapability(input: {
@@ -63,7 +63,7 @@ export class ServerSelfUpdate extends Context.Service<
       onHandoffAccepted?: () => Effect.Effect<void>,
     ) => Effect.Effect<never, ServerSelfUpdateError>;
   }
->()("t3/cloud/selfUpdate/ServerSelfUpdate") {}
+>()("@alstead/server/cloud/selfUpdate/ServerSelfUpdate") {}
 
 export const withRunningThreadContinuation = Effect.fn(
   "cloud.server_self_update.withRunningThreadContinuation",
@@ -213,7 +213,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     }
     if (capability === null) {
       return yield* failWith(
-        "This server cannot update itself. Rebuild and redeploy Alstead Workshop on that machine, or run the background service with T3CODE_RELEASE_BASE_URL set to an Alstead Workshop release source.",
+        "This server cannot update itself. Rebuild and redeploy Alstead Workshop on that machine, or run the background service with ALSTEAD_RELEASE_BASE_URL set to an Alstead Workshop release source.",
       );
     }
 
@@ -335,7 +335,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         runtimePath: paths.entryPath,
       });
       return { targetVersion, method: "boot-service" as const, updateId };
-    }).pipe(Effect.onError(() => Ref.set(inFlight, false)));
+    }).pipe(Effect.ensuring(Ref.set(inFlight, false)));
   });
 
   return ServerSelfUpdate.of({

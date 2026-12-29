@@ -1,5 +1,5 @@
-import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@t3tools/contracts";
-import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
+import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@alstead/contracts";
+import { serializeAssistantCitation } from "@alstead/shared/assistantCitations";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -286,7 +286,7 @@ describe("splitPromptIntoComposerSegments", () => {
   });
 
   it("leaves a context link with an unparsable href as text", () => {
-    const prompt = "see [x](t3-context://v1/terminal/ctx 1) now";
+    const prompt = "see [x](alstead-context://v1/terminal/ctx 1) now";
     expect(splitPromptIntoComposerSegments(prompt)).toEqual([{ type: "text", text: prompt }]);
   });
 });

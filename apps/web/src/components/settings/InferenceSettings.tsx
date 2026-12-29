@@ -4,8 +4,8 @@ import type {
   InferenceServerId,
   InferenceServerSnapshot,
   InferenceServerStatus,
-} from "@t3tools/contracts";
-import { INFERENCE_SERVER_STATUS_LABELS } from "@t3tools/client-runtime/state/provider-instance-display";
+} from "@alstead/contracts";
+import { INFERENCE_SERVER_STATUS_LABELS } from "@alstead/client-runtime/state/provider-instance-display";
 import { useAtomValue } from "@effect/atom-react";
 import { CpuIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";

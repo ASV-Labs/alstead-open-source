@@ -289,7 +289,7 @@ class AppUpdateCheckTest(unittest.TestCase):
         return quiet(app_update_check.main, ["--expect-url", expect] + list(zips or [self.zip]))
 
     def test_accepts_the_generic_alstead_feed(self):
-        app_zip(self.zip, "provider: generic\nurl: %s\nupdaterCacheDirName: t3code-desktop-updater\n" % FEED)
+        app_zip(self.zip, "provider: generic\nurl: %s\nupdaterCacheDirName: alstead-workshop-desktop-updater\n" % FEED)
         self.assertEqual(self.run_check(), 0)
 
     def test_refuses_the_github_provider(self):

@@ -1,13 +1,13 @@
-import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
+import { threadPullRequestSearchTerms } from "@alstead/shared/threadPullRequests";
 import type { CommandPaletteLinkedThreads } from "../commandPaletteBus";
 import {
   type EnvironmentId,
   type FilesystemBrowseEntry,
   type KeybindingCommand,
   THREAD_JUMP_KEYBINDING_COMMANDS,
-} from "@t3tools/contracts";
-import { filterFilesystemBrowseEntries } from "@t3tools/client-runtime/state/filesystem";
-import type { SidebarThreadSortOrder } from "@t3tools/contracts/settings";
+} from "@alstead/contracts";
+import { filterFilesystemBrowseEntries } from "@alstead/client-runtime/state/filesystem";
+import type { SidebarThreadSortOrder } from "@alstead/contracts/settings";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 import { type ReactNode } from "react";
@@ -634,4 +634,168 @@ export function getEnvironmentBrowsePlatform(os: string | null | undefined): str
     return "Linux";
   }
   return typeof navigator === "undefined" ? "" : navigator.platform;
+}
+
+export type WorkbenchCommandId =
+  | "toggle-sidebar"
+  | "toggle-terminal"
+  | "new-terminal"
+  | "split-terminal"
+  | "toggle-diff-panel"
+  | "toggle-diff-layout"
+  | "toggle-collapse-all-diff-files"
+  | "toggle-pin-thread"
+  | "toggle-settle-thread"
+  | "toggle-snooze-thread"
+  | "rename-thread"
+  | "archive-thread";
+
+export interface WorkbenchCommandSpec {
+  readonly id: WorkbenchCommandId;
+  readonly value: string;
+  readonly title: string;
+  readonly searchTerms: readonly string[];
+  readonly shortcutCommand?: KeybindingCommand;
+}
+
+/**
+ * Pure specification of core workbench commands registered in the Command Palette
+ * based on active thread context, repository availability, server capabilities,
+ * and granted auth scopes.
+ */
+export function buildWorkbenchCommandSpecs(input: {
+  readonly hasActiveThread: boolean;
+  readonly isGitRepo: boolean;
+  readonly diffLayout?: "stacked" | "split";
+  readonly canToggleTerminal: boolean;
+  readonly canOperateTerminal: boolean;
+  readonly canOperateActiveThread: boolean;
+  readonly activeThreadPinned: boolean;
+  readonly canPinActiveThread: boolean;
+  readonly activeThreadSettled: boolean;
+  readonly canSettleActiveThread: boolean;
+  readonly activeThreadSnoozed: boolean;
+  readonly canSnoozeActiveThread: boolean;
+  readonly canArchiveActiveThread: boolean;
+}): WorkbenchCommandSpec[] {
+  const specs: WorkbenchCommandSpec[] = [
+    {
+      id: "toggle-sidebar",
+      value: "action:toggle-sidebar",
+      title: "Toggle sidebar",
+      searchTerms: ["sidebar", "navigation", "threads", "panel", "hide", "show", "toggle"],
+      shortcutCommand: "sidebar.toggle",
+    },
+  ];
+
+  if (input.hasActiveThread) {
+    if (input.canToggleTerminal) {
+      specs.push({
+        id: "toggle-terminal",
+        value: "action:toggle-terminal",
+        title: "Toggle terminal",
+        searchTerms: ["terminal", "shell", "console", "drawer", "toggle", "open", "close"],
+        shortcutCommand: "terminal.toggle",
+      });
+    }
+
+    if (input.canOperateTerminal) {
+      specs.push(
+        {
+          id: "new-terminal",
+          value: "action:new-terminal",
+          title: "New terminal",
+          searchTerms: ["new terminal", "terminal", "shell", "tab", "console", "create", "spawn"],
+          shortcutCommand: "terminal.new",
+        },
+        {
+          id: "split-terminal",
+          value: "action:split-terminal",
+          title: "Split terminal",
+          searchTerms: ["split terminal", "terminal", "shell", "pane", "side by side"],
+          shortcutCommand: "terminal.split",
+        },
+      );
+    }
+
+    if (input.isGitRepo) {
+      specs.push(
+        {
+          id: "toggle-diff-panel",
+          value: "action:toggle-diff-panel",
+          title: "Toggle diff panel",
+          searchTerms: ["diff", "changes", "git", "review", "patch", "panel", "toggle"],
+          shortcutCommand: "diff.toggle",
+        },
+        {
+          id: "toggle-diff-layout",
+          value: "action:toggle-diff-layout",
+          title:
+            input.diffLayout === "split"
+              ? "Switch diff to stacked view"
+              : "Switch diff to split view",
+          searchTerms: ["diff", "split", "stacked", "unified", "side by side", "layout", "view"],
+        },
+        {
+          id: "toggle-collapse-all-diff-files",
+          value: "action:toggle-collapse-all-diff-files",
+          title: "Collapse or expand all diff files",
+          searchTerms: ["diff", "collapse", "expand", "fold", "unfold", "all files", "files"],
+        },
+      );
+    }
+
+    if (input.canOperateActiveThread) {
+      specs.push({
+        id: "rename-thread",
+        value: "action:rename-thread",
+        title: "Rename thread",
+        searchTerms: ["rename", "title", "edit", "thread", "name"],
+      });
+
+      if (input.canPinActiveThread) {
+        specs.push({
+          id: "toggle-pin-thread",
+          value: "action:toggle-pin-thread",
+          title: input.activeThreadPinned ? "Unpin thread" : "Pin thread",
+          searchTerms: input.activeThreadPinned
+            ? ["unpin", "pin", "thread", "sidebar", "favorite"]
+            : ["pin", "thread", "sidebar", "favorite", "keep"],
+        });
+      }
+
+      if (input.canSettleActiveThread) {
+        specs.push({
+          id: "toggle-settle-thread",
+          value: "action:toggle-settle-thread",
+          title: input.activeThreadSettled ? "Un-settle thread" : "Settle thread",
+          searchTerms: input.activeThreadSettled
+            ? ["unsettle", "un-settle", "reopen", "active", "thread"]
+            : ["settle", "done", "complete", "park", "thread"],
+        });
+      }
+
+      if (input.activeThreadSnoozed || input.canSnoozeActiveThread) {
+        specs.push({
+          id: "toggle-snooze-thread",
+          value: "action:toggle-snooze-thread",
+          title: input.activeThreadSnoozed ? "Wake snoozed thread" : "Snooze thread...",
+          searchTerms: input.activeThreadSnoozed
+            ? ["wake", "unsnooze", "snooze", "thread"]
+            : ["snooze", "later", "remind", "defer", "park", "thread"],
+        });
+      }
+
+      if (input.canArchiveActiveThread) {
+        specs.push({
+          id: "archive-thread",
+          value: "action:archive-thread",
+          title: "Archive thread",
+          searchTerms: ["archive", "thread", "close", "hide", "clean up"],
+        });
+      }
+    }
+  }
+
+  return specs;
 }

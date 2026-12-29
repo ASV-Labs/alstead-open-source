@@ -24,18 +24,18 @@ describe("loadRepoEnv", () => {
 
     expect(env.VITE_ALSTEAD_AUTH_URL).toBeUndefined();
     expect(env.VITE_ALSTEAD_CLIENT_ID).toBeUndefined();
-    expect(env.VITE_T3CODE_PHONE_APP_URL).toBeUndefined();
-    expect(env.T3CODE_RELAY_URL).toBeUndefined();
-    expect(env.VITE_T3CODE_RELAY_URL).toBeUndefined();
-    expect(env.T3CODE_MOBILE_OTLP_TRACES_URL).toBeUndefined();
-    expect(env.T3CODE_MOBILE_OTLP_TRACES_DATASET).toBeUndefined();
-    expect(env.T3CODE_MOBILE_OTLP_TRACES_TOKEN).toBeUndefined();
+    expect(env.VITE_ALSTEAD_PHONE_APP_URL).toBeUndefined();
+    expect(env.ALSTEAD_RELAY_URL).toBeUndefined();
+    expect(env.VITE_ALSTEAD_RELAY_URL).toBeUndefined();
+    expect(env.ALSTEAD_MOBILE_OTLP_TRACES_URL).toBeUndefined();
+    expect(env.ALSTEAD_MOBILE_OTLP_TRACES_DATASET).toBeUndefined();
+    expect(env.ALSTEAD_MOBILE_OTLP_TRACES_TOKEN).toBeUndefined();
     expect(env.EXPO_PUBLIC_OTLP_TRACES_URL).toBeUndefined();
     expect(env.EXPO_PUBLIC_OTLP_TRACES_DATASET).toBeUndefined();
     expect(env.EXPO_PUBLIC_OTLP_TRACES_TOKEN).toBeUndefined();
-    expect(env.T3CODE_RELAY_CLIENT_OTLP_TRACES_URL).toBeUndefined();
-    expect(env.T3CODE_RELAY_CLIENT_OTLP_TRACES_DATASET).toBeUndefined();
-    expect(env.T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN).toBeUndefined();
+    expect(env.ALSTEAD_RELAY_CLIENT_OTLP_TRACES_URL).toBeUndefined();
+    expect(env.ALSTEAD_RELAY_CLIENT_OTLP_TRACES_DATASET).toBeUndefined();
+    expect(env.ALSTEAD_RELAY_CLIENT_OTLP_TRACES_TOKEN).toBeUndefined();
     expect(env.VITE_RELAY_OTLP_TRACES_URL).toBeUndefined();
     expect(env.VITE_RELAY_OTLP_TRACES_DATASET).toBeUndefined();
     expect(env.VITE_RELAY_OTLP_TRACES_TOKEN).toBeUndefined();
@@ -45,34 +45,34 @@ describe("loadRepoEnv", () => {
     const repoRoot = makeTemporaryDirectory();
     NodeFS.writeFileSync(
       NodePath.join(repoRoot, ".env"),
-      "T3CODE_RELAY_URL=https://root.example.test\n",
+      "ALSTEAD_RELAY_URL=https://root.example.test\n",
     );
     NodeFS.writeFileSync(
       NodePath.join(repoRoot, ".env.local"),
-      "T3CODE_RELAY_URL=https://local.example.test\n",
+      "ALSTEAD_RELAY_URL=https://local.example.test\n",
     );
 
-    expect(loadRepoEnv({ baseEnv: {}, repoRoot }).T3CODE_RELAY_URL).toBe(
+    expect(loadRepoEnv({ baseEnv: {}, repoRoot }).ALSTEAD_RELAY_URL).toBe(
       "https://local.example.test",
     );
     expect(
       loadRepoEnv({
         baseEnv: {
-          T3CODE_RELAY_URL: "https://ci.example.test",
+          ALSTEAD_RELAY_URL: "https://ci.example.test",
         },
         repoRoot,
       }),
     ).toMatchObject({
-      T3CODE_RELAY_URL: "https://ci.example.test",
-      VITE_T3CODE_RELAY_URL: "https://ci.example.test",
+      ALSTEAD_RELAY_URL: "https://ci.example.test",
+      VITE_ALSTEAD_RELAY_URL: "https://ci.example.test",
     });
   });
 
   it("projects Sign in with Alstead to the web build only when it is configured", () => {
     const env = loadRepoEnv({
       baseEnv: {
-        T3CODE_ALSTEAD_AUTH_URL: "https://alstead.example.test",
-        T3CODE_ALSTEAD_WEB_CLIENT_ID: "workshop-web",
+        ALSTEAD_AUTH_URL: "https://alstead.example.test",
+        ALSTEAD_WEB_CLIENT_ID: "workshop-web",
       },
       repoRoot: makeTemporaryDirectory(),
     });
@@ -83,15 +83,15 @@ describe("loadRepoEnv", () => {
 
   it("projects the phone app link to the web build only when it is configured", () => {
     const env = loadRepoEnv({
-      baseEnv: { T3CODE_PHONE_APP_URL: "https://alstead.example.test/workshop/phone" },
+      baseEnv: { ALSTEAD_PHONE_APP_URL: "https://alstead.example.test/workshop/phone" },
       repoRoot: makeTemporaryDirectory(),
     });
 
-    expect(env.VITE_T3CODE_PHONE_APP_URL).toBe("https://alstead.example.test/workshop/phone");
+    expect(env.VITE_ALSTEAD_PHONE_APP_URL).toBe("https://alstead.example.test/workshop/phone");
   });
 
   it("accepts the legacy relay alias as a root override", () => {
-    expect(resolvePublicConfig({ VITE_T3CODE_RELAY_URL: "https://legacy.example.test" })).toEqual({
+    expect(resolvePublicConfig({ VITE_ALSTEAD_RELAY_URL: "https://legacy.example.test" })).toEqual({
       relayUrl: "https://legacy.example.test",
       phoneAppUrl: undefined,
     });
@@ -100,23 +100,23 @@ describe("loadRepoEnv", () => {
   it("never passes hosted trace-export settings to a build", () => {
     const env = loadRepoEnv({
       baseEnv: {
-        T3CODE_RELAY_URL: "https://relay.example.test",
-        T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN: "relay-client-token",
-        T3CODE_MOBILE_OTLP_TRACES_TOKEN: "mobile-token",
+        ALSTEAD_RELAY_URL: "https://relay.example.test",
+        ALSTEAD_RELAY_CLIENT_OTLP_TRACES_TOKEN: "relay-client-token",
+        ALSTEAD_MOBILE_OTLP_TRACES_TOKEN: "mobile-token",
         EXPO_PUBLIC_OTLP_TRACES_URL: "https://api.axiom.co/v1/traces",
         VITE_RELAY_OTLP_TRACES_TOKEN: "web-token",
       },
       repoRoot: makeTemporaryDirectory(),
     });
     expect(env).toEqual({
-      T3CODE_RELAY_URL: "https://relay.example.test",
-      VITE_T3CODE_RELAY_URL: "https://relay.example.test",
+      ALSTEAD_RELAY_URL: "https://relay.example.test",
+      VITE_ALSTEAD_RELAY_URL: "https://relay.example.test",
     });
   });
 });
 
 describe("resolveRuntimeReleaseBuildConfig", () => {
-  const sums = `${"a".repeat(64)}  t3-1.1.11-linux-x64.tar.gz\n`;
+  const sums = `${"a".repeat(64)}  alstead-1.1.11-linux-x64.tar.gz\n`;
   const signingKey = "MCowBQYDK2VwAyEAW6XjkJbfSPsbI8IZqu9v8t3BVlWsvzJyLub8v6I1nXU=";
   const nextSigningKey = "MCowBQYDK2VwAyEAG5lnAiI42X11AUmBVEn/SThmA5Su2NJU2PciN0bhI2Q=";
 
@@ -126,8 +126,8 @@ describe("resolveRuntimeReleaseBuildConfig", () => {
     // Sums or a key without a source are ignored rather than half-configuring a build.
     expect(
       resolveRuntimeReleaseBuildConfig({
-        T3CODE_RELEASE_SHA256SUMS_FILE: "/missing",
-        T3CODE_RELEASE_SIGNING_PUBLIC_KEY: signingKey,
+        ALSTEAD_RELEASE_SHA256SUMS_FILE: "/missing",
+        ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY: signingKey,
       }),
     ).toEqual(nothing);
   });
@@ -138,9 +138,9 @@ describe("resolveRuntimeReleaseBuildConfig", () => {
     NodeFS.writeFileSync(file, sums);
     expect(
       resolveRuntimeReleaseBuildConfig({
-        T3CODE_RELEASE_BASE_URL: " https://alstead.asv-labs.com/workshop-runtime/ ",
-        T3CODE_RELEASE_SHA256SUMS_FILE: file,
-        T3CODE_RELEASE_SIGNING_PUBLIC_KEY: ` ${signingKey}, ${nextSigningKey} `,
+        ALSTEAD_RELEASE_BASE_URL: " https://alstead.asv-labs.com/workshop-runtime/ ",
+        ALSTEAD_RELEASE_SHA256SUMS_FILE: file,
+        ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY: ` ${signingKey}, ${nextSigningKey} `,
       }),
     ).toEqual({
       baseUrl: "https://alstead.asv-labs.com/workshop-runtime",
@@ -158,10 +158,10 @@ describe("resolveRuntimeReleaseBuildConfig", () => {
     ]) {
       expect(() =>
         resolveRuntimeReleaseBuildConfig({
-          T3CODE_RELEASE_BASE_URL: "https://alstead.asv-labs.com/workshop-runtime/",
-          T3CODE_RELEASE_SIGNING_PUBLIC_KEY: key,
+          ALSTEAD_RELEASE_BASE_URL: "https://alstead.asv-labs.com/workshop-runtime/",
+          ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY: key,
         }),
-      ).toThrow(/T3CODE_RELEASE_SIGNING_PUBLIC_KEY/);
+      ).toThrow(/ALSTEAD_RELEASE_SIGNING_PUBLIC_KEY/);
     }
   });
 
@@ -172,19 +172,19 @@ describe("resolveRuntimeReleaseBuildConfig", () => {
       "https://alstead.asv-labs.com/workshop-runtime/?token=1",
       "alstead.asv-labs.com/workshop-runtime",
     ]) {
-      expect(() => resolveRuntimeReleaseBuildConfig({ T3CODE_RELEASE_BASE_URL: url })).toThrow(
+      expect(() => resolveRuntimeReleaseBuildConfig({ ALSTEAD_RELEASE_BASE_URL: url })).toThrow(
         /must be an https URL/,
       );
     }
     expect(() =>
       resolveRuntimeReleaseBuildConfig(
         {
-          T3CODE_RELEASE_BASE_URL: "https://alstead.asv-labs.com/workshop-runtime/",
-          T3CODE_RELEASE_SHA256SUMS_FILE: "/release/SHA256SUMS",
+          ALSTEAD_RELEASE_BASE_URL: "https://alstead.asv-labs.com/workshop-runtime/",
+          ALSTEAD_RELEASE_SHA256SUMS_FILE: "/release/SHA256SUMS",
         },
         () => "nothing here\n",
       ),
-    ).toThrow(/lists no t3 archive checksums/);
+    ).toThrow(/lists no alstead archive checksums/);
   });
 });
 

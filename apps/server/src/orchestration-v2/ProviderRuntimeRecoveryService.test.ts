@@ -2,6 +2,7 @@ import { assert, it, vi } from "@effect/vitest";
 import {
   MessageId,
   NodeId,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -13,7 +14,7 @@ import {
   ThreadId,
   TurnItemId,
   type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -21,7 +22,7 @@ import * as Ref from "effect/Ref";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1207,7 +1208,7 @@ it.effect(
           providerThreadId,
           type: "dynamic_tool",
           status: "running",
-          toolName: "t3-code.t3_thread_wait",
+          toolName: "alstead.alstead_thread_wait",
           input: {
             threadId:
               "thread:delegated-task:command%3Amcp%3Aaafffab1-e811-458a-ae83-558e542c61ff%3Adelegate-task%3Areview-mobile-reconnect-opus-20260815",
@@ -1578,3 +1579,310 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
     assert.deepEqual(noted, [`subagent ${nativeSubagentId}`]);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "keeps autonomous board/scheduled queued runs unheld and enqueues resume when continueThreadsAfterServerUpdate is enabled, while still holding user-queued runs",
+  () => {
+    const autoThreadId = ThreadId.make("thread_recovery_autonomous_queue");
+    const autoRunId = RunId.make("run_recovery_autonomous_queue");
+    const userThreadId = ThreadId.make("thread_recovery_user_queue");
+    const userRunId = RunId.make("run_recovery_user_queue");
+    const committedByThread = new Map<
+      ThreadId,
+      Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0]
+    >();
+    const autoProjection = {
+      thread: {
+        id: autoThreadId,
+        projectId: ProjectId.make("project:auto"),
+        createdBy: "system",
+        creationSource: "server",
+        archivedAt: null,
+        deletedAt: null,
+        settledOverride: null,
+        snoozedUntil: null,
+      },
+      runtimeRequests: [],
+      providerSessions: [],
+      providerThreads: [],
+      providerTurns: [],
+      runs: [
+        {
+          id: autoRunId,
+          threadId: autoThreadId,
+          ordinal: 1,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          userMessageId: MessageId.make("agent-board-message:card-1"),
+          status: "queued",
+          queuePosition: 1,
+          queueHeld: false,
+        },
+      ],
+      attempts: [],
+      nodes: [],
+      subagents: [],
+      messages: [],
+      turnItems: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const userProjection = {
+      thread: {
+        id: userThreadId,
+        projectId: ProjectId.make("project:auto"),
+        createdBy: "user",
+        creationSource: "web",
+        archivedAt: null,
+        deletedAt: null,
+        settledOverride: null,
+        snoozedUntil: null,
+      },
+      runtimeRequests: [],
+      providerSessions: [],
+      providerThreads: [],
+      providerTurns: [],
+      runs: [
+        {
+          id: userRunId,
+          threadId: userThreadId,
+          ordinal: 1,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          userMessageId: MessageId.make("message:user-1"),
+          status: "queued",
+          queuePosition: 1,
+          queueHeld: false,
+        },
+      ],
+      attempts: [],
+      nodes: [],
+      subagents: [],
+      messages: [],
+      turnItems: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+
+    const layer = ProviderRuntimeRecovery.layer.pipe(
+      Layer.provide(ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true })),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getRecoveryThreadIds: () => Effect.succeed([autoThreadId, userThreadId]),
+            getRuntimeRecoveryProjection: (id) =>
+              Effect.succeed(id === autoThreadId ? autoProjection : userProjection),
+          }),
+          Layer.mock(EventSink.EventSinkV2)({
+            commitCommand: (input) => {
+              committedByThread.set(input.threadId, input);
+              return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+            },
+          }),
+          IdAllocator.layer,
+          Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+            runRecoveryOnce: Effect.succeed(false),
+          }),
+          Layer.mock(EffectOutbox.EffectOutboxV2)({
+            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          }),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+
+      // Autonomous queued run: NOT marked queueHeld, and enqueues provider-runtime.continue!
+      const autoCommit = committedByThread.get(autoThreadId);
+      assert.isDefined(autoCommit);
+      assert.isFalse(
+        autoCommit!.events.some(
+          (event) => event.type === "run.updated" && event.payload.queueHeld === true,
+        ),
+      );
+      assert.isTrue(
+        autoCommit!.effects.some(
+          (effect) =>
+            effect.request.type === "provider-runtime.continue" &&
+            effect.request.sourceRunId === autoRunId,
+        ),
+      );
+
+      // Interactive user queued run: STILL held behind queueHeld: true!
+      const userCommit = committedByThread.get(userThreadId);
+      assert.isDefined(userCommit);
+      assert.isTrue(
+        userCommit!.events.some(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === userRunId &&
+            event.payload.queueHeld === true,
+        ),
+      );
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect(
+  "holds a human follow-up queued on a server-created Agent Chat thread AND holds autonomous queues behind a pending human approval gate",
+  () => {
+    const chatThreadId = ThreadId.make("thread_recovery_agent_chat_human_followup");
+    const humanFollowUpRunId = RunId.make("run_recovery_human_followup");
+    const gatedThreadId = ThreadId.make("thread_recovery_human_approval_gate");
+    const gatedRunningRunId = RunId.make("run_recovery_gated_running");
+    const gatedQueuedRunId = RunId.make("run_recovery_gated_queued");
+    const committedByThread = new Map<
+      ThreadId,
+      Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0]
+    >();
+
+    const chatProjection = {
+      thread: {
+        id: chatThreadId,
+        projectId: ProjectId.make("project:chat"),
+        // Server-created Agent Chat thread, but the queued message was sent by a human user!
+        createdBy: "system",
+        creationSource: "server",
+        archivedAt: null,
+        deletedAt: null,
+        settledOverride: null,
+        snoozedUntil: null,
+      },
+      runtimeRequests: [],
+      providerSessions: [],
+      providerThreads: [],
+      providerTurns: [],
+      runs: [
+        {
+          id: humanFollowUpRunId,
+          threadId: chatThreadId,
+          ordinal: 2,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          userMessageId: MessageId.make("message:human-chat-followup"),
+          status: "queued",
+          queuePosition: 1,
+          queueHeld: false,
+        },
+      ],
+      attempts: [],
+      nodes: [],
+      subagents: [],
+      messages: [
+        {
+          id: MessageId.make("message:human-chat-followup"),
+          threadId: chatThreadId,
+          runId: humanFollowUpRunId,
+          role: "user",
+          text: "Wait, hold off on deploying until I check.",
+          createdBy: "user",
+          creationSource: "web",
+          streaming: false,
+        },
+      ],
+      turnItems: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+
+    const gatedProjection = {
+      thread: {
+        id: gatedThreadId,
+        projectId: ProjectId.make("project:chat"),
+        createdBy: "system",
+        creationSource: "server",
+        archivedAt: null,
+        deletedAt: null,
+        settledOverride: null,
+        snoozedUntil: null,
+      },
+      runtimeRequests: [
+        {
+          id: RuntimeRequestId.make("req:human-approval"),
+          nodeId: NodeId.make("node:gated"),
+          kind: "approval",
+          status: "pending",
+          responseCapability: { type: "live_callback" },
+        },
+      ],
+      providerSessions: [],
+      providerThreads: [],
+      providerTurns: [],
+      runs: [
+        {
+          id: gatedRunningRunId,
+          threadId: gatedThreadId,
+          ordinal: 1,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          userMessageId: MessageId.make("agent-board-message:1"),
+          status: "running",
+          queuePosition: null,
+          queueHeld: false,
+        },
+        {
+          id: gatedQueuedRunId,
+          threadId: gatedThreadId,
+          ordinal: 2,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          userMessageId: MessageId.make("agent-board-message:2"),
+          status: "queued",
+          queuePosition: 1,
+          queueHeld: false,
+        },
+      ],
+      attempts: [],
+      nodes: [],
+      subagents: [],
+      messages: [],
+      turnItems: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+
+    const layer = ProviderRuntimeRecovery.layer.pipe(
+      Layer.provide(ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true })),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getRecoveryThreadIds: () => Effect.succeed([chatThreadId, gatedThreadId]),
+            getRuntimeRecoveryProjection: (id) =>
+              Effect.succeed(id === chatThreadId ? chatProjection : gatedProjection),
+          }),
+          Layer.mock(EventSink.EventSinkV2)({
+            commitCommand: (input) => {
+              committedByThread.set(input.threadId, input);
+              return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+            },
+          }),
+          IdAllocator.layer,
+          Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+            runRecoveryOnce: Effect.succeed(false),
+          }),
+          Layer.mock(EffectOutbox.EffectOutboxV2)({
+            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          }),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+
+      // Human follow-up in Agent Chat MUST be held behind queueHeld: true and NOT auto-resumed!
+      const chatCommit = committedByThread.get(chatThreadId);
+      assert.isDefined(chatCommit);
+      assert.isTrue(
+        chatCommit!.events.some(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === humanFollowUpRunId &&
+            event.payload.queueHeld === true,
+        ),
+      );
+      assert.equal(chatCommit!.effects.length, 0);
+
+      // Autonomous queue behind a pending human approval MUST be held and NOT leapfrogged!
+      const gatedCommit = committedByThread.get(gatedThreadId);
+      assert.isDefined(gatedCommit);
+      assert.isTrue(
+        gatedCommit!.events.some(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === gatedQueuedRunId &&
+            event.payload.queueHeld === true,
+        ),
+      );
+      assert.equal(gatedCommit!.effects.length, 0);
+    }).pipe(Effect.provide(layer));
+  },
+);

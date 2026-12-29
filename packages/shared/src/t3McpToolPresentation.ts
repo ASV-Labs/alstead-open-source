@@ -1,4 +1,4 @@
-export type T3McpToolLogo = "t3-code";
+export type T3McpToolLogo = "alstead";
 
 export interface T3McpToolPresentation {
   readonly displayName: string;
@@ -69,20 +69,20 @@ export type T3McpToolSummaryAction =
 export interface T3McpToolDefinition {
   readonly displayName: string;
   readonly labels: readonly [action: string, running: string, completed: string, detail: string];
-  readonly icon: "t3-code" | "browser" | "device" | "pull-request";
+  readonly icon: "alstead" | "browser" | "device" | "pull-request";
   readonly summaryAction: T3McpToolSummaryAction;
 }
 
 function tool(
   labels: T3McpToolDefinition["labels"],
   summaryAction: T3McpToolSummaryAction,
-  icon: T3McpToolDefinition["icon"] = "t3-code",
+  icon: T3McpToolDefinition["icon"] = "alstead",
   displayName = `${labels[0]} ${labels[3]}`,
 ): T3McpToolDefinition {
   return { displayName, labels, icon, summaryAction };
 }
 
-const T3_MCP_SERVER_ALIASES = new Set(["t3-code", "t3_code", "t3code"]);
+const T3_MCP_SERVER_ALIASES = new Set(["alstead", "alstead-workshop", "alstead_workshop"]);
 
 // Cards, activity rows, summaries, and provider identity recovery share this inventory.
 const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
@@ -146,24 +146,30 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   ),
   request_secret: tool(["Ask for", "Asking for", "Asked for", "a secret"], "secret-request"),
   create_threads: tool(["Create", "Creating", "Created", "Workshop threads"], "thread-create"),
-  t3_thread_start: tool(["Start", "Starting", "Started", "a Workshop thread"], "thread-create"),
-  t3_thread_list: tool(["List", "Listing", "Listed", "Workshop threads"], "thread-list"),
-  t3_thread_read: tool(["Read", "Reading", "Read", "a Workshop thread"], "thread-read"),
-  t3_thread_send: tool(["Send", "Sending", "Sent", "to a Workshop thread"], "thread-send"),
-  t3_thread_wait: tool(["Wait", "Waiting", "Waited", "for a Workshop thread"], "thread-wait"),
-  t3_workflow_stop: tool(
+  alstead_thread_start: tool(
+    ["Start", "Starting", "Started", "a Workshop thread"],
+    "thread-create",
+  ),
+  alstead_thread_list: tool(["List", "Listing", "Listed", "Workshop threads"], "thread-list"),
+  alstead_thread_read: tool(["Read", "Reading", "Read", "a Workshop thread"], "thread-read"),
+  alstead_thread_send: tool(["Send", "Sending", "Sent", "to a Workshop thread"], "thread-send"),
+  alstead_thread_wait: tool(["Wait", "Waiting", "Waited", "for a Workshop thread"], "thread-wait"),
+  alstead_workflow_stop: tool(
     ["Stop", "Stopping", "Requested a stop for", "a workflow"],
     "workflow-stop",
   ),
-  t3_thread_interrupt: tool(
+  alstead_thread_interrupt: tool(
     ["Interrupt", "Interrupting", "Requested an interrupt of", "a Workshop thread"],
     "thread-interrupt",
   ),
-  t3_worktree_handoff: tool(
+  alstead_worktree_handoff: tool(
     ["Hand off", "Handing off", "Handed off", "thread to a git worktree"],
     "worktree-handoff",
   ),
-  t3_worktree_status: tool(["Get", "Getting", "Got", "thread worktree status"], "worktree-status"),
+  alstead_worktree_status: tool(
+    ["Get", "Getting", "Got", "thread worktree status"],
+    "worktree-status",
+  ),
   preview_status: tool(["Get", "Getting", "Got", "preview browser status"], "browser", "browser"),
   preview_open: tool(
     ["Open", "Opening", "Opened", "a page in the preview browser"],
@@ -268,73 +274,161 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     ["Run", "Running", "Requested a run of", "a scheduled task"],
     "schedule-run",
   ),
-  t3_queue_list: tool(["List", "Listing", "Listed", "queued messages"], "queue-list"),
-  t3_queue_read: tool(["Read", "Reading", "Read", "a queued message"], "queue-read"),
-  t3_queue_edit: tool(["Edit", "Editing", "Edited", "a queued message"], "queue-edit"),
-  t3_queue_cancel: tool(
+  alstead_queue_list: tool(["List", "Listing", "Listed", "queued messages"], "queue-list"),
+  alstead_queue_read: tool(["Read", "Reading", "Read", "a queued message"], "queue-read"),
+  alstead_queue_edit: tool(["Edit", "Editing", "Edited", "a queued message"], "queue-edit"),
+  alstead_queue_cancel: tool(
     ["Cancel", "Canceling", "Requested cancellation of", "a queued run"],
     "queue-cancel",
   ),
-  t3_queue_reorder: tool(["Reorder", "Reordering", "Reordered", "a queued run"], "queue-reorder"),
-  t3_queue_promote_to_steer: tool(
+  alstead_queue_reorder: tool(
+    ["Reorder", "Reordering", "Reordered", "a queued run"],
+    "queue-reorder",
+  ),
+  alstead_queue_promote_to_steer: tool(
     ["Steer with", "Steering with", "Requested steering with", "a queued message"],
     "queue-steer",
   ),
-  t3_pending_request_list: tool(
+  alstead_pending_request_list: tool(
     ["List", "Listing", "Listed", "pending questions"],
     "question-list",
   ),
-  t3_pending_request_read: tool(["Read", "Reading", "Read", "pending questions"], "question-read"),
-  t3_pending_request_respond: tool(
+  alstead_pending_request_read: tool(
+    ["Read", "Reading", "Read", "pending questions"],
+    "question-read",
+  ),
+  alstead_pending_request_respond: tool(
     ["Answer", "Answering", "Answered", "pending questions"],
     "question-respond",
   ),
-  t3_thread_configuration: tool(
+  alstead_thread_configuration: tool(
     ["Read", "Reading", "Read", "thread configuration"],
     "thread-configuration",
   ),
-  t3_thread_configure: tool(["Set", "Setting", "Set", "thread model"], "thread-configure"),
-  t3_thread_fork: tool(["Fork", "Forking", "Requested a fork of", "this thread"], "thread-fork"),
-  t3_thread_merge_back: tool(
+  alstead_thread_configure: tool(["Set", "Setting", "Set", "thread model"], "thread-configure"),
+  alstead_thread_fork: tool(
+    ["Fork", "Forking", "Requested a fork of", "this thread"],
+    "thread-fork",
+  ),
+  alstead_thread_merge_back: tool(
     ["Merge", "Merging", "Requested a merge of", "thread context"],
     "thread-merge",
   ),
-  t3_thread_search: tool(["Search", "Searching", "Searched", "thread content"], "thread-search"),
-  t3_thread_transfers: tool(["Read", "Reading", "Read", "thread transfers"], "thread-transfers"),
-  t3_thread_organize: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
-  t3_thread_update: tool(
+  alstead_thread_search: tool(
+    ["Search", "Searching", "Searched", "thread content"],
+    "thread-search",
+  ),
+  alstead_thread_transfers: tool(
+    ["Read", "Reading", "Read", "thread transfers"],
+    "thread-transfers",
+  ),
+  alstead_thread_organize: tool(
+    ["Organize", "Organizing", "Organized", "a thread"],
+    "thread-organize",
+  ),
+  alstead_thread_update: tool(
     ["Update", "Updating", "Updated", "Workshop thread metadata"],
     "thread-update",
   ),
-  t3_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
-  t3_preview_list: tool(["List", "Listing", "Listed", "preview tabs"], "browser", "browser"),
-  t3_preview_close: tool(["Close", "Closing", "Closed", "a preview tab"], "browser", "browser"),
-  t3_environment_read: tool(
+  alstead_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
+  alstead_preview_list: tool(["List", "Listing", "Listed", "preview tabs"], "browser", "browser"),
+  alstead_preview_close: tool(
+    ["Close", "Closing", "Closed", "a preview tab"],
+    "browser",
+    "browser",
+  ),
+  alstead_environment_read: tool(
     ["Read", "Reading", "Read", "environment preferences"],
     "environment-read",
   ),
-  t3_environment_preferences_update: tool(
+  alstead_environment_preferences_update: tool(
     ["Update", "Updating", "Updated", "environment preferences"],
     "environment-update",
   ),
-  t3_thread_launch: tool(["Launch", "Launching", "Launched", "a project thread"], "thread-create"),
-  t3_project_list: tool(["List", "Listing", "Listed", "projects"], "project-list"),
-  t3_project_read: tool(["Read", "Reading", "Read", "a project"], "project-read"),
-  t3_project_create: tool(["Register", "Registering", "Registered", "a project"], "project-create"),
-  t3_project_update: tool(["Update", "Updating", "Updated", "a project"], "project-update"),
-  t3_project_delete: tool(["Delete", "Deleting", "Deleted", "a project"], "project-delete"),
-  t3_project_clone: tool(["Clone", "Cloning", "Cloned", "a repository"], "project-clone"),
-  t3_attachment_prepare_upload: tool(
+  alstead_thread_launch: tool(
+    ["Launch", "Launching", "Launched", "a project thread"],
+    "thread-create",
+  ),
+  alstead_project_list: tool(["List", "Listing", "Listed", "projects"], "project-list"),
+  alstead_project_read: tool(["Read", "Reading", "Read", "a project"], "project-read"),
+  alstead_project_create: tool(
+    ["Register", "Registering", "Registered", "a project"],
+    "project-create",
+  ),
+  alstead_project_update: tool(["Update", "Updating", "Updated", "a project"], "project-update"),
+  alstead_project_delete: tool(["Delete", "Deleting", "Deleted", "a project"], "project-delete"),
+  alstead_project_clone: tool(["Clone", "Cloning", "Cloned", "a repository"], "project-clone"),
+  alstead_attachment_prepare_upload: tool(
     ["Prepare", "Preparing", "Prepared", "an attachment upload"],
     "attachment-prepare",
   ),
-  t3_attachment_discard: tool(
+  alstead_attachment_discard: tool(
     ["Discard", "Discarding", "Discarded", "a pending attachment"],
     "attachment-discard",
   ),
-  t3_thread_send_attachments: tool(["Send", "Sending", "Sent", "attachments"], "attachment-send"),
+  alstead_thread_send_attachments: tool(
+    ["Send", "Sending", "Sent", "attachments"],
+    "attachment-send",
+  ),
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
+  halo_screenshot: tool(
+    ["Take a screenshot of", "Taking a screenshot of", "Took a screenshot of", "the Mac screen"],
+    "device",
+    "device",
+    "Screenshot the Mac screen",
+  ),
+  halo_zoom: tool(
+    ["Zoom into", "Zooming into", "Zoomed into", "a screen region"],
+    "device",
+    "device",
+  ),
+  halo_list_windows: tool(
+    ["List", "Listing", "Listed", "open desktop windows"],
+    "device",
+    "device",
+  ),
+  halo_frontmost: tool(["Check", "Checking", "Checked", "the frontmost app"], "device", "device"),
+  halo_find_element: tool(["Find", "Finding", "Found", "a UI control"], "device", "device"),
+  halo_locate: tool(["Locate", "Locating", "Located", "a UI target"], "device", "device"),
+  halo_element_at: tool(["Inspect", "Inspecting", "Inspected", "a UI element"], "device", "device"),
+  halo_focused_text: tool(
+    ["Read", "Reading", "Read", "the focused text field"],
+    "device",
+    "device",
+  ),
+  halo_cursor: tool(["Check", "Checking", "Checked", "the cursor position"], "device", "device"),
+  halo_ax_tree: tool(["Read", "Reading", "Read", "the accessibility tree"], "device", "device"),
+  halo_click: tool(["Click", "Clicking", "Clicked", "on the desktop"], "device", "device"),
+  halo_click_element: tool(["Click", "Clicking", "Clicked", "a UI control"], "device", "device"),
+  halo_click_target: tool(
+    ["Click", "Clicking", "Clicked", "a grounded UI target"],
+    "device",
+    "device",
+  ),
+  halo_drag: tool(["Drag", "Dragging", "Dragged", "on the desktop"], "device", "device"),
+  halo_scroll: tool(["Scroll", "Scrolling", "Scrolled", "on the desktop"], "device", "device"),
+  halo_type: tool(["Type", "Typing", "Typed", "on the desktop"], "device", "device"),
+  halo_key: tool(["Press", "Pressing", "Pressed", "a key on the desktop"], "device", "device"),
+  halo_app: tool(["Switch to", "Switching to", "Switched to", "a desktop app"], "device", "device"),
+  halo_browser_read: tool(
+    ["Read", "Reading", "Read", "the active browser tab"],
+    "browser",
+    "browser",
+  ),
+  halo_browser_find: tool(
+    ["Find", "Finding", "Found", "an element in the browser"],
+    "browser",
+    "browser",
+  ),
+  halo_browser_click: tool(
+    ["Click", "Clicking", "Clicked", "in the browser"],
+    "browser",
+    "browser",
+  ),
+  halo_browser_tabs: tool(["List", "Listing", "Listed", "browser tabs"], "browser", "browser"),
+  halo_annotate: tool(["Annotate", "Annotating", "Annotated", "the screen"], "device", "device"),
+  halo_run_steps: tool(["Run", "Running", "Ran", "a desktop action batch"], "device", "device"),
 };
 
 /**
@@ -348,8 +442,8 @@ function normalizeT3McpToolLabel(value: string): string {
 }
 
 /**
- * ACP agents disagree on how the injected Haven server prefixes its tools:
- * `mcp__t3-code__x` (Claude/Cursor), `t3-code.x` (Codex), plus single
+ * ACP agents disagree on how the injected Alstead server prefixes its tools:
+ * `mcp__alstead__x` (Claude/Cursor), `alstead.x` (Codex), plus single
  * underscore, colon, slash, dash, and space separators seen from registry
  * agents. The prefix match is deliberately loose because the display-name
  * inventory is the real gate; unknown tools stay on the generic renderer.
@@ -366,20 +460,24 @@ function resolveT3McpToolName(value: string): string | null {
       : null;
   }
 
-  const namespaceMatch = /^(?<server>t3-code|t3_code|t3code)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(
+  const namespaceMatch = /^(?<server>alstead(?:[-_]workshop)?)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(
     label,
   );
   if (namespaceMatch?.groups) {
     return namespaceMatch.groups.tool ?? null;
   }
 
-  const prefixed = /^(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])(?<tool>.+)$/i.exec(label);
-  const candidate = prefixed?.groups?.tool ?? label;
-  if (Object.hasOwn(T3_MCP_TOOLS, candidate)) return candidate;
-  // OpenCode 2 registers one server per thread, `t3-code-<thread>`, and joins
+  if (Object.hasOwn(T3_MCP_TOOLS, label)) return label;
+
+  const prefixed = /^(?:mcp[-_]{1,2})?alstead(?:[-_ ]?workshop)?(?:__|[-_.:/ ])(?<tool>.+)$/i.exec(
+    label,
+  );
+  const candidate = prefixed?.groups?.tool;
+  if (candidate !== undefined && Object.hasOwn(T3_MCP_TOOLS, candidate)) return candidate;
+  // OpenCode 2 registers one server per thread, `alstead-<thread>`, and joins
   // it to the tool with `_`. Thread ids can hold `_` too, so take the longest
   // known tool name that ends the label.
-  if (!/^t3-code-/i.test(label)) return null;
+  if (!/^alstead-/i.test(label)) return null;
   let longest: string | null = null;
   for (const tool of Object.keys(T3_MCP_TOOLS)) {
     if (label.endsWith(`_${tool}`) && tool.length > (longest?.length ?? 0)) longest = tool;
@@ -387,7 +485,7 @@ function resolveT3McpToolName(value: string): string | null {
   return longest;
 }
 
-/** The bare Haven tool name (`html_render`) for any provider's spelling of it. */
+/** The bare Alstead tool name (`html_render`) for any provider's spelling of it. */
 export function resolveT3McpToolId(toolName: string | null | undefined): string | null {
   const name = toolName == null ? null : resolveT3McpToolName(toolName);
   return name !== null && Object.hasOwn(T3_MCP_TOOLS, name) ? name : null;
@@ -404,7 +502,7 @@ export function resolveT3McpToolPresentation(
   toolName: string | null | undefined,
 ): T3McpToolPresentation | null {
   const definition = resolveT3McpToolDefinition(toolName);
-  return definition === null ? null : { displayName: definition.displayName, logo: "t3-code" };
+  return definition === null ? null : { displayName: definition.displayName, logo: "alstead" };
 }
 
 export function resolveT3McpToolSummaryAction(

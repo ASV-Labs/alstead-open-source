@@ -3,7 +3,7 @@ import type {
   SecurityScanCounts,
   SecurityScanFinding,
   SecurityScanSeverity,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 
 export interface SecretRule {
   readonly id: string;
@@ -701,7 +701,7 @@ const GENERIC_ASSIGNMENT_RE =
   /\b([A-Za-z_][A-Za-z0-9_]*(?:(?:api|secret|access|auth|private|client|signing|webhook|encryption)[_-]?(?:key|token|secret))|(?:api|secret|access|auth|private|client|signing|webhook|encryption)[_-]?(?:key|token|secret))\b\s*[:=]\s*(?:["'`]([^"'`\s]{20,})["'`]|([A-Za-z0-9+/=._-]{20,})(?=\s*(?:[#;,}\])]|\r?\n|$)))/i;
 
 const ENV_KEY_VALUE_RE =
-  /(?:^|[\s;])(?:export\s+)?([A-Z][A-Z0-9_]*_(?:KEY|SECRET|TOKEN|PASSWORD)|KEY|SECRET|TOKEN|PASSWORD)\s*=\s*(?:["'`]([^"'`\s]{20,})["'`]|([A-Za-z0-9+/=._-]{20,})(?=\s*(?:[#;,}\])]|\r?\n|$)))/;
+  /(?:^|[\s;])(?:export\s+)?([A-Za-z][A-Za-z0-9_]*_(?:[Kk][Ee][Yy]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])|KEY|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])\s*=\s*(?:["'`]([^"'`\s]{20,})["'`]|([A-Za-z0-9+/=._-]{20,})(?=\s*(?:[#;,}\])]|\r?\n|$)))/;
 
 const DOTTED_IDENTIFIER_RE = /^[a-z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)+$/;
 const SHELL_VAR_REF_RE = /^\$[{(]?[A-Za-z0-9_]+[)}]?$/;

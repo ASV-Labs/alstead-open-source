@@ -5,10 +5,14 @@ import {
   type CoworkAccessTier,
   type CoworkProjectPolicy,
   EnvironmentHttpApi,
-} from "@t3tools/contracts";
-import { isDevProxiedPath } from "@t3tools/shared/devProxy";
-import { injectMcpAppCookieBootstrap, injectMcpAppThemeBootstrap } from "@t3tools/shared/mcpApp";
-import { decodeOtlpTraceRecords } from "@t3tools/shared/observability";
+} from "@alstead/contracts";
+import { isDevProxiedPath } from "@alstead/shared/devProxy";
+import { injectMcpAppCookieBootstrap, injectMcpAppThemeBootstrap } from "@alstead/shared/mcpApp";
+import {
+  decodeOtlpTraceRecords,
+  redactEndpointUrlCredentials,
+} from "@alstead/shared/observability";
+import * as ByteSize from "effect/ByteSize";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -21,6 +25,7 @@ import { cast } from "effect/Function";
 import {
   HttpClient,
   HttpClientResponse,
+  HttpIncomingMessage,
   HttpMiddleware,
   HttpRouter,
   HttpServerResponse,
@@ -58,6 +63,7 @@ import {
 } from "./httpCors.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
+export const OTLP_TRACES_MAX_BODY_BYTES = 1024 * 1024;
 export const AGENT_CARD_PATH = "/.well-known/agent-card.json";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
@@ -269,7 +275,7 @@ export const layerBrowserApiCors = Layer.unwrap(
     // Dev uses credentialed requests from Vite or the Electron custom origin, so both must be
     // explicit. Packaged desktop omits credentials and uses Effect's default wildcard origin.
     //
-    // T3CODE_DEV_ALLOWED_ORIGINS covers dev servers reached from a second
+    // ALSTEAD_DEV_ALLOWED_ORIGINS covers dev servers reached from a second
     // origin — a tailnet name, a LAN IP, a phone. Browser dev normally proxies
     // through Vite and is same-origin (no preflight at all), so this is a
     // safety net for the desktop renderer and any direct-to-backend caller.
@@ -330,7 +336,7 @@ export const layerServerEnvironmentHttpApi = HttpApiBuilder.group(
   "metadata",
   Effect.fnUntraced(function* (handlers) {
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
-    // Two paths, one answer: see the metadata group in @t3tools/contracts.
+    // Two paths, one answer: see the metadata group in @alstead/contracts.
     return handlers
       .handle(
         "descriptor",
@@ -369,7 +375,35 @@ export const layerOtlpTracesProxyRoute = HttpRouter.add(
     const browserTraceCollector = yield* BrowserTraceCollector.BrowserTraceCollector;
     const httpClient = yield* HttpClient.HttpClient;
     const serialization = yield* OtlpSerialization.OtlpSerialization;
-    const bodyJson = cast<unknown, OtlpTracer.TraceData>(yield* request.json);
+    const rawContentLength = request.headers["content-length"];
+    if (rawContentLength !== undefined) {
+      const contentLength = Number(rawContentLength);
+      if (
+        !Number.isFinite(contentLength) ||
+        contentLength < 0 ||
+        contentLength > OTLP_TRACES_MAX_BODY_BYTES
+      ) {
+        return HttpServerResponse.jsonUnsafe({ error: "body_too_large" }, { status: 413 });
+      }
+    }
+    const bodyBytes = yield* request.arrayBuffer.pipe(
+      Effect.map((buffer) => new Uint8Array(buffer)),
+      Effect.provideService(
+        HttpIncomingMessage.MaxBodySize,
+        ByteSize.bytes(OTLP_TRACES_MAX_BODY_BYTES),
+      ),
+      Effect.option,
+    );
+    if (Option.isNone(bodyBytes) || bodyBytes.value.byteLength > OTLP_TRACES_MAX_BODY_BYTES) {
+      return HttpServerResponse.jsonUnsafe({ error: "body_too_large" }, { status: 413 });
+    }
+    const bodyJsonResult = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))(
+      new TextDecoder().decode(bodyBytes.value),
+    );
+    if (Option.isNone(bodyJsonResult)) {
+      return HttpServerResponse.jsonUnsafe({ error: "invalid_json" }, { status: 400 });
+    }
+    const bodyJson = cast<unknown, OtlpTracer.TraceData>(bodyJsonResult.value);
 
     yield* Effect.try({
       try: () => decodeOtlpTraceRecords(bodyJson),
@@ -394,7 +428,7 @@ export const layerOtlpTracesProxyRoute = HttpRouter.add(
         Effect.tapError((cause) =>
           Effect.logWarning("Failed to export browser OTLP traces", {
             cause,
-            otlpTracesUrl,
+            otlpTracesUrl: redactEndpointUrlCredentials(otlpTracesUrl),
           }),
         ),
         Effect.orElseSucceed(() =>

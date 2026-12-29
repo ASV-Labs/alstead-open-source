@@ -6,7 +6,7 @@ import {
   type InferenceServerConfig,
   InferenceServerId,
   type InferenceServerSnapshot,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { FetchHttpClient } from "effect/http";

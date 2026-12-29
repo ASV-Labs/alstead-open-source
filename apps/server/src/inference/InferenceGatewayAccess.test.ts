@@ -7,8 +7,8 @@ import {
   InferenceServerId,
   ProviderDriverKind,
   ProviderInstanceId,
-} from "@t3tools/contracts";
-import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
+} from "@alstead/contracts";
+import * as InferenceGateway from "@alstead/provider-core/server/inferenceGateway";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId, type CoworkProjectPolicy } from "@t3tools/contracts";
+import { EnvironmentId, type CoworkProjectPolicy } from "@alstead/contracts";
 import { act, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";

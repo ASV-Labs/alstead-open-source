@@ -41,10 +41,10 @@ import {
   ThreadId,
   SERVER_BROWSER_AUTOMATION_CLIENT_ID,
   type PreviewAppearancePreference,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { normalizePreviewUrl } from "@t3tools/shared/preview";
-import { resolvePreviewViewport } from "@t3tools/shared/previewViewport";
+} from "@alstead/contracts";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { normalizePreviewUrl, PreviewUrlNormalizationError } from "@alstead/shared/preview";
+import { resolvePreviewViewport } from "@alstead/shared/previewViewport";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -251,7 +251,7 @@ export class ServerBrowser extends Context.Service<
      */
     readonly reportProfiles: (input: PreviewReportProfilesInput) => Effect.Effect<void>;
   }
->()("t3/preview/ServerBrowser") {}
+>()("@alstead/server/preview/ServerBrowser") {}
 
 interface ViewerState {
   readonly id: string;
@@ -1228,7 +1228,7 @@ const make = Effect.gen(function* () {
   const assertTabCapacity = (agentSessionId: string) => {
     if (atTabLimit(agentSessionId))
       throw new BrowserControlInterrupted(
-        `Too many server browser tabs are open (${AGENT_TAB_LIMIT} per agent session, ${SERVER_TAB_LIMIT} per server). Close one with t3_preview_close or reuse one from preview_status tabs.`,
+        `Too many server browser tabs are open (${AGENT_TAB_LIMIT} per agent session, ${SERVER_TAB_LIMIT} per server). Close one with alstead_preview_close or reuse one from preview_status tabs.`,
         "tabLimit",
       );
   };
@@ -1371,10 +1371,37 @@ const make = Effect.gen(function* () {
     return { ...status, title: (await tab.page.title().catch(() => "")) || null };
   };
 
+  const isCloudMetadataUrl = (url: string): boolean => {
+    try {
+      const host = new URL(url).hostname.replace(/\.+$/, "").toLowerCase();
+      return (
+        host === "169.254.169.254" ||
+        host === "[fd00:ec2::254]" ||
+        host === "fd00:ec2::254" ||
+        host === "[::ffff:169.254.169.254]" ||
+        host === "[::ffff:a9fe:a9fe]" ||
+        host === "metadata.google.internal"
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const normalizeAllowedUrl = (rawUrl: string): string => {
+    const normalized = normalizePreviewUrl(rawUrl);
+    if (isCloudMetadataUrl(normalized)) {
+      throw new PreviewUrlNormalizationError({
+        inputLength: rawUrl.length,
+        reason: "unsupported-protocol",
+      });
+    }
+    return normalized;
+  };
+
   const resolveNavigationUrl = (input: PreviewAutomationNavigateInput) => {
-    if (input.url !== undefined) return normalizePreviewUrl(input.url);
+    if (input.url !== undefined) return normalizeAllowedUrl(input.url);
     const target = input.target!;
-    if (target.kind === "url") return normalizePreviewUrl(target.url);
+    if (target.kind === "url") return normalizeAllowedUrl(target.url);
     // The browser runs inside the environment, so its ports are loopback.
     const path = target.path ?? "";
     return `${target.protocol ?? "http"}://localhost:${target.port}${path.startsWith("/") || path === "" ? path : `/${path}`}`;
@@ -1700,7 +1727,7 @@ const make = Effect.gen(function* () {
             "The agent session is missing. Reconnect the provider.",
           );
         const open = input as PreviewAutomationOpenInput;
-        const url = open.url === undefined ? undefined : normalizePreviewUrl(open.url);
+        const url = open.url === undefined ? undefined : normalizeAllowedUrl(open.url);
         const reuse = open.reuseExistingTab ?? true;
         if (
           reuse &&
@@ -2146,7 +2173,7 @@ const make = Effect.gen(function* () {
       }
       case "navigate":
         if (typeof message.url === "string") {
-          const url = normalizePreviewUrl(message.url);
+          const url = normalizeAllowedUrl(message.url);
           await tab.page.goto(url, VIEWER_NAVIGATION_OPTIONS);
         }
         return;

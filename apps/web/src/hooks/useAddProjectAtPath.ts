@@ -1,11 +1,11 @@
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operations/projects";
+import { scopeProjectRef, scopeThreadRef } from "@alstead/client-runtime/environment";
+import { canCreateProjectInEnvironment } from "@alstead/client-runtime/operations/projects";
 import {
   isAtomCommandInterrupted,
   settlePromise,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
+} from "@alstead/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope, type EnvironmentId } from "@alstead/contracts";
 import { useNavigate } from "@tanstack/react-router";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";

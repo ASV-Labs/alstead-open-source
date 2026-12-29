@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HostProcess from "@alstead/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -18,7 +18,7 @@ import {
   VcsProcessExitError,
   VcsProcessSpawnError,
   VcsProcessTimeoutError,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
@@ -44,15 +44,21 @@ const baseInput = {
 
 const captureProcessResult = (
   result: Effect.Effect<ProcessRunner.ProcessRunOutput, ProcessRunner.ProcessRunError>,
+  overrides?: Partial<VcsProcess.VcsProcessInput>,
 ) =>
-  VcsProcess.make.pipe(
-    Effect.provideService(
-      ProcessRunner.ProcessRunner,
-      ProcessRunner.ProcessRunner.of({ run: () => result }),
-    ),
-    Effect.flatMap((service) => service.run(baseInput)),
-    Effect.flip,
-  );
+  Effect.gen(function* () {
+    const service = yield* VcsProcess.make.pipe(
+      Effect.provideService(
+        ProcessRunner.ProcessRunner,
+        ProcessRunner.ProcessRunner.of({ run: () => result }),
+      ),
+    );
+    const fiber = yield* service
+      .run({ ...baseInput, ...overrides })
+      .pipe(Effect.flip, Effect.forkScoped);
+    yield* TestClock.adjust("5 seconds");
+    return yield* Fiber.join(fiber);
+  });
 
 describe("VcsProcess.run", () => {
   it.effect.each([
@@ -87,6 +93,7 @@ describe("VcsProcess.run", () => {
             stdoutInvalidUtf8: false,
             stderrInvalidUtf8: false,
           }),
+          { operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION },
         );
         assert.instanceOf(error, VcsProcessExitError);
         expect(error.retryable === true).toBe(retryable);
@@ -128,7 +135,7 @@ describe("VcsProcess.run", () => {
 
   it.effect.each([
     {
-      name: "recovers after two lock failures",
+      name: "recovers after two lock failures on checkpoint capture",
       failures: 2,
       attempts: 3,
       transient: true,
@@ -136,9 +143,9 @@ describe("VcsProcess.run", () => {
       streaming: false,
     },
     {
-      name: "bounds persistent lock failures",
+      name: "bounds persistent lock failures on checkpoint capture",
       failures: Infinity,
-      attempts: 3,
+      attempts: 4,
       transient: true,
       capture: true,
       streaming: false,
@@ -152,9 +159,17 @@ describe("VcsProcess.run", () => {
       streaming: false,
     },
     {
-      name: "leaves other operations unchanged",
+      name: "retries transient lockfile failures on non-checkpoint Git operations too",
+      failures: 2,
+      attempts: 3,
+      transient: true,
+      capture: false,
+      streaming: false,
+    },
+    {
+      name: "bounds persistent lock failures on non-checkpoint Git operations",
       failures: Infinity,
-      attempts: 1,
+      attempts: 4,
       transient: true,
       capture: false,
       streaming: false,
@@ -168,7 +183,7 @@ describe("VcsProcess.run", () => {
       streaming: true,
     },
   ])(
-    "checkpoint command retry $name",
+    "git lockfile retry $name",
     ({ failures, attempts: expectedAttempts, transient, capture, streaming }) =>
       Effect.gen(function* () {
         let attempts = 0;
@@ -202,7 +217,7 @@ describe("VcsProcess.run", () => {
             ...(streaming ? { onStdoutChunk: () => {} } : {}),
           })
           .pipe(Effect.exit, Effect.forkScoped);
-        yield* TestClock.adjust("150 millis");
+        yield* TestClock.adjust("5 seconds");
         const result = yield* Fiber.join(fiber);
         expect(attempts).toBe(expectedAttempts);
         if (failures === Infinity) {
@@ -216,6 +231,94 @@ describe("VcsProcess.run", () => {
         } else {
           expect(Exit.isSuccess(result)).toBe(true);
         }
+      }),
+  );
+
+  it.effect.each([
+    { stderr: "merge request not found", expected: "not-found" },
+    { stderr: "no merge requests found for branch feature", expected: "not-found" },
+    {
+      stderr: "GET https://gitlab.example/api/v4/projects/1/merge_requests/9: 404 Not Found",
+      expected: "not-found",
+    },
+    {
+      stderr: "GET https://gitlab.example/api/v4/projects/1: 404 Project Not Found",
+      expected: "command-failed",
+    },
+    { stderr: "glab: command not found", expected: "command-failed" },
+    { stderr: "remote not found in repository", expected: "command-failed" },
+    { stderr: "unexpected error code 4040 from proxy", expected: "command-failed" },
+  ] as const)(
+    "tightens glab not-found classification: $stderr -> $expected",
+    ({ stderr, expected }) =>
+      Effect.gen(function* () {
+        const error = yield* captureProcessResult(
+          Effect.succeed({
+            stdout: "",
+            stderr,
+            code: ChildProcessSpawner.ExitCode(1),
+            timedOut: false,
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            stdoutInvalidUtf8: false,
+            stderrInvalidUtf8: false,
+          }),
+          { command: "glab", operation: "test.glab-classification" },
+        );
+        assert.instanceOf(error, VcsProcessExitError);
+        expect(error.failureKind).toBe(expected);
+      }),
+  );
+
+  it.effect(
+    "scopes ENOENT file-race retries to checkpoint capture while retrying .git/*.lock broadly",
+    () =>
+      Effect.gen(function* () {
+        const runScenario = (operation: string, stderr: string) =>
+          Effect.gen(function* () {
+            let attempts = 0;
+            const service = yield* VcsProcess.make.pipe(
+              Effect.provideService(ProcessRunner.ProcessRunner, {
+                run: () =>
+                  Effect.sync(() => {
+                    attempts += 1;
+                    return {
+                      stdout: "",
+                      stderr,
+                      code: ChildProcessSpawner.ExitCode(1),
+                      timedOut: false,
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                      stdoutInvalidUtf8: false,
+                      stderrInvalidUtf8: false,
+                    };
+                  }),
+              }),
+            );
+            const fiber = yield* service
+              .run({
+                ...baseInput,
+                operation,
+              })
+              .pipe(Effect.exit, Effect.forkScoped);
+            yield* TestClock.adjust("5 seconds");
+            yield* Fiber.join(fiber);
+            return attempts;
+          });
+
+        // ENOENT race retries ONLY during checkpoint capture, NOT on arbitrary git commands.
+        expect(
+          yield* runScenario(
+            "GitVcsDriver.ordinaryOperation",
+            "error: unable to stat 'missing.txt': No such file or directory",
+          ),
+        ).toBe(1);
+        expect(
+          yield* runScenario(
+            VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
+            "error: unable to stat 'ephemeral.txt': No such file or directory",
+          ),
+        ).toBe(4);
       }),
   );
 
@@ -580,5 +683,61 @@ describe("VcsProcess.run", () => {
 
       expect(error).toBeInstanceOf(VcsProcessTimeoutError);
     }).pipe(provideLive),
+  );
+
+  it.effect(
+    "scrubs server-private secrets from caller-supplied input.env while preserving VCS tokens and undefined unsets",
+    () =>
+      Effect.gen(function* () {
+        let capturedEnv: NodeJS.ProcessEnv | undefined;
+        const service = yield* VcsProcess.make.pipe(
+          Effect.provideService(
+            ProcessRunner.ProcessRunner,
+            ProcessRunner.ProcessRunner.of({
+              run: (runInput) =>
+                Effect.sync(() => {
+                  capturedEnv = runInput.env;
+                  return {
+                    stdout: "",
+                    stderr: "",
+                    code: ChildProcessSpawner.ExitCode(0),
+                    timedOut: false,
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  };
+                }),
+            }),
+          ),
+        );
+
+        yield* service.run({
+          ...baseInput,
+          env: {
+            ANTHROPIC_API_KEY: "sk-ant-secret",
+            OPENAI_API_KEY: "sk-openai-secret",
+            ALSTEAD_SERVER_TOKEN: "alstead-secret",
+            HAVEN_API_KEY: "haven-secret",
+            GH_TOKEN: "ghp_valid",
+            GITHUB_TOKEN: "github_pat_valid",
+            GITLAB_TOKEN: "glpat_valid",
+            LC_ALL: "C",
+            GIT_DIR: undefined,
+          },
+        });
+
+        expect(capturedEnv).toBeDefined();
+        expect(capturedEnv).not.toHaveProperty("ANTHROPIC_API_KEY");
+        expect(capturedEnv).not.toHaveProperty("OPENAI_API_KEY");
+        expect(capturedEnv).not.toHaveProperty("ALSTEAD_SERVER_TOKEN");
+        expect(capturedEnv).not.toHaveProperty("HAVEN_API_KEY");
+        expect(capturedEnv?.GH_TOKEN).toBe("ghp_valid");
+        expect(capturedEnv?.GITHUB_TOKEN).toBe("github_pat_valid");
+        expect(capturedEnv?.GITLAB_TOKEN).toBe("glpat_valid");
+        expect(capturedEnv?.LC_ALL).toBe("C");
+        expect("GIT_DIR" in capturedEnv!).toBe(true);
+        expect(capturedEnv?.GIT_DIR).toBeUndefined();
+      }),
   );
 });

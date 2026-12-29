@@ -1,25 +1,25 @@
 import {
   resolveThreadProviderStack,
   resolveThreadWorkingStartedAt,
-} from "@t3tools/client-runtime/state/models";
-import type { ThreadInferenceWait } from "@t3tools/client-runtime/state/inference-activity";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
+} from "@alstead/client-runtime/state/models";
+import type { ThreadInferenceWait } from "@alstead/client-runtime/state/inference-activity";
+import { backgroundWorkHoldsCompletion } from "@alstead/shared/orchestrationV2PendingBackgroundWork";
+import { threadPullRequestSearchTerms } from "@alstead/shared/threadPullRequests";
 import * as React from "react";
 import {
   isAtomCommandInterrupted,
   type AtomCommandResult,
-} from "@t3tools/client-runtime/state/runtime";
+} from "@alstead/client-runtime/state/runtime";
 import { defaultAnimateLayoutChanges, type AnimateLayoutChanges } from "@dnd-kit/sortable";
-import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
-import type { ContextMenuItem, EnvironmentId, ThreadId } from "@t3tools/contracts";
-import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
+import { threadSearchMatchKey } from "@alstead/client-runtime/state/thread-search";
+import type { ContextMenuItem, EnvironmentId, ThreadId } from "@alstead/contracts";
+import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@alstead/contracts/settings";
 import type { AsyncResult } from "effect/reactivity";
-import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
+import { planPinnedReorder } from "@alstead/client-runtime/state/thread-sort";
 import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
-} from "@t3tools/client-runtime/state/thread-settled";
+} from "@alstead/client-runtime/state/thread-settled";
 import {
   getThreadSortTimestamp,
   sortThreads,
@@ -975,7 +975,7 @@ export function firstValidTimestampMs(
   return 0;
 }
 
-export { sortActiveThreadsByOrderKey as sortThreadsForSidebar } from "@t3tools/client-runtime/state/thread-sort";
+export { sortActiveThreadsByOrderKey as sortThreadsForSidebar } from "@alstead/client-runtime/state/thread-sort";
 // The Inbox folds and orders threads the same way on mobile.
 export {
   isThreadWorking as isSidebarThreadWorking,
@@ -983,13 +983,13 @@ export {
   sortInboxThreadsNeedsYouFirst,
   sortWorkingThreadsBySend,
   threadNeedsYou,
-} from "@t3tools/client-runtime/state/thread-inbox";
-import { threadNeedsYou } from "@t3tools/client-runtime/state/thread-inbox";
+} from "@alstead/client-runtime/state/thread-inbox";
+import { threadNeedsYou } from "@alstead/client-runtime/state/thread-inbox";
 
 // Pinned-reorder key math and the keyed sort live in client-runtime
 // (state/thread-sort) so web and mobile compute identical pinned orders.
-export { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
-export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@t3tools/client-runtime/state/thread-sort";
+export { pinOrderKeyBetween } from "@alstead/client-runtime/state/thread-sort";
+export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@alstead/client-runtime/state/thread-sort";
 
 const EMPTY_CONTENT_MATCH_KEYS: ReadonlySet<string> = new Set<string>();
 
@@ -1352,4 +1352,91 @@ export function sidebarRowsNeedProviderIcons(
     }
   }
   return false;
+}
+
+export const SIDEBAR_THREAD_ROW_SELECTOR = "[data-sidebar-thread-row]";
+
+/**
+ * Resolves the single roving `tabIndex={0}` stop key across visible sidebar
+ * rows so keyboard users enter the thread list in one Tab stop and move with
+ * `ArrowUp` / `ArrowDown` / `Home` / `End`.
+ */
+export function resolveSidebarRovingTabStopKey(input: {
+  readonly orderedRowKeys: readonly string[];
+  readonly focusedRowKey: string | null;
+  readonly activeRowKey: string | null;
+  readonly allowUnlistedFocusedDraft?: boolean;
+}): string | null {
+  const { orderedRowKeys, focusedRowKey, activeRowKey, allowUnlistedFocusedDraft = false } = input;
+  if (focusedRowKey !== null) {
+    if (
+      orderedRowKeys.includes(focusedRowKey) ||
+      (allowUnlistedFocusedDraft && focusedRowKey.startsWith("draft:"))
+    ) {
+      return focusedRowKey;
+    }
+  }
+  if (activeRowKey !== null) {
+    if (
+      orderedRowKeys.includes(activeRowKey) ||
+      (allowUnlistedFocusedDraft && activeRowKey.startsWith("draft:"))
+    ) {
+      return activeRowKey;
+    }
+  }
+  return orderedRowKeys[0] ?? null;
+}
+
+/**
+ * Resolves the target row index for keyboard roving focus across sidebar
+ * thread rows (`ArrowDown`, `ArrowUp`, `Home`, `End`).
+ */
+export function resolveSidebarRovingFocusIndex(
+  currentIndex: number,
+  count: number,
+  key: string,
+): number | null {
+  if (count <= 0 || currentIndex < 0 || currentIndex >= count) return null;
+  switch (key) {
+    case "ArrowDown":
+      return Math.min(count - 1, currentIndex + 1);
+    case "ArrowUp":
+      return Math.max(0, currentIndex - 1);
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Moves focus between visible thread rows inside the sidebar navigation
+ * landmark using `ArrowDown`, `ArrowUp`, `Home`, and `End`, updating roving
+ * `tabIndex` so only the newly focused row stays in the Tab sequence.
+ */
+export function focusAdjacentSidebarThreadRow(currentRow: HTMLElement, key: string): boolean {
+  const container =
+    currentRow.closest("[data-app-sidebar]") ??
+    currentRow.closest("nav, [role='navigation']") ??
+    currentRow.ownerDocument;
+  if (!container) return false;
+  const rows = [...container.querySelectorAll<HTMLElement>(SIDEBAR_THREAD_ROW_SELECTOR)].filter(
+    (element) => !element.closest("[hidden], [aria-hidden='true']"),
+  );
+  const currentIndex = rows.indexOf(currentRow);
+  const nextIndex = resolveSidebarRovingFocusIndex(currentIndex, rows.length, key);
+  if (nextIndex === null) return false;
+  if (nextIndex !== currentIndex) {
+    const nextRow = rows[nextIndex];
+    if (nextRow) {
+      for (const row of rows) {
+        row.tabIndex = row === nextRow ? 0 : -1;
+      }
+      nextRow.focus();
+      nextRow.scrollIntoView?.({ block: "nearest" });
+    }
+  }
+  return true;
 }

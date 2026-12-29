@@ -1,13 +1,17 @@
-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
+import * as ProviderEventLoggers from "@alstead/provider-core/server/ProviderEventLoggers";
+import type { RelayManagedEndpointRuntimeConfig } from "@alstead/contracts/relay";
 import * as Clock from "effect/Clock";
 import * as Random from "effect/Random";
 import * as Semaphore from "effect/Semaphore";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as SqliteBackupScheduler from "./persistence/SqliteBackupScheduler.ts";
 import * as MorningBriefService from "./morningBrief/MorningBriefService.ts";
+import * as PersistentModeStore from "./persistence/PersistentModeStore.ts";
+import * as PersistentModeService from "./persistent/PersistentModeService.ts";
 import * as SecurityScanService from "./security/SecurityScanService.ts";
 import * as CoworkService from "./cowork/CoworkService.ts";
+import * as HaloService from "./halo/HaloService.ts";
+import * as HaloGrounder from "./halo/grounder/HaloGrounder.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 // @effect-diagnostics nodeBuiltinImport:off
@@ -15,7 +19,7 @@ import * as NodeHttp from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentHttpApi, type RepositoryIdentity } from "@t3tools/contracts";
+import { EnvironmentHttpApi, type RepositoryIdentity } from "@alstead/contracts";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
@@ -54,12 +58,12 @@ import * as ProviderEventIngestor from "./orchestration-v2/ProviderEventIngestor
 import * as ModelManifest from "./provider/ModelManifest.ts";
 import * as ResetCreditCoordinator from "./provider/resetCreditCoordinator.ts";
 import * as EventNdjsonLogger from "./provider/EventNdjsonLogger.ts";
-import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
-import * as OpenCodeServerLedger from "@t3tools/provider-opencode/server/OpenCodeServerLedger";
+import * as ProviderLatestVersions from "@alstead/provider-core/server/ProviderLatestVersions";
+import * as McpProviderSessions from "@alstead/provider-core/server/McpProviderSessions";
+import * as OpenCodeRuntime from "@alstead/provider-opencode/server/OpenCodeRuntime";
+import * as OpenCodeServerLedger from "@alstead/provider-opencode/server/OpenCodeServerLedger";
 import * as ProviderHostLive from "./provider/ProviderHostLive.ts";
-import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
+import * as AcpRegistrySupport from "@alstead/provider-acp-registry/server/AcpRegistrySupport";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import { EXCLUDED_ACP_REGISTRY_AGENT_IDS } from "./provider/builtInDrivers.ts";
@@ -124,7 +128,7 @@ import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
 import * as PullRequestReadCache from "./pullRequest/PullRequestReadCache.ts";
-import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as SourceControlRateLimit from "@alstead/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as Observability from "./observability/Observability.ts";
@@ -179,9 +183,9 @@ import * as ResourceAttribution from "./resourceTelemetry/ResourceAttribution.ts
 import * as ResourceMonitorBinary from "./resourceTelemetry/ResourceMonitorBinary.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as AntigravityUsage from "./provider/Drivers/AntigravityUsage.ts";
-import * as CursorAccountReader from "@t3tools/provider-cursor/server/CursorAccountReader";
-import * as CursorKeychain from "@t3tools/provider-cursor/server/CursorKeychain";
-import * as CursorUsageAccounts from "@t3tools/provider-cursor/server/CursorUsageAccounts";
+import * as CursorAccountReader from "@alstead/provider-cursor/server/CursorAccountReader";
+import * as CursorKeychain from "@alstead/provider-cursor/server/CursorKeychain";
+import * as CursorUsageAccounts from "@alstead/provider-cursor/server/CursorUsageAccounts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -198,9 +202,9 @@ import {
 } from "./serverRuntimeState.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as ProjectHttp from "./project/http.ts";
-import * as NetService from "@t3tools/shared/Net";
-import * as RelayClient from "@t3tools/shared/relayClient";
-import { disableTailscaleServe, ensureTailscaleServe } from "@t3tools/tailscale";
+import * as NetService from "@alstead/shared/Net";
+import * as RelayClient from "@alstead/shared/relayClient";
+import { disableTailscaleServe, ensureTailscaleServe } from "@alstead/tailscale";
 import * as ServerActivation from "./serverActivation.ts";
 
 // MCP handoff thread IDs include escaped provenance and can exceed find-my-way's
@@ -577,6 +581,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   SqliteBackupScheduler.layer,
   MorningBriefService.layer.pipe(Layer.provide(ProcessRunner.layer)),
+  PersistentModeService.layer.pipe(Layer.provideMerge(PersistentModeStore.layer)),
   SecurityScanService.layer,
   layerThreadPullRequestWorker,
   Layer.effectDiscard(
@@ -613,7 +618,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(layerOrchestrationApplication),
   Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
   Layer.provideMerge(Layer.merge(ProjectStore.layer, ThreadSearch.layer)),
-  Layer.provideMerge(layerServerSettings),
   // The asset route uses the registry's GitHub credential for private PR media, which the
   // built-in drivers' layer provides alongside the registry.
   Layer.provideMerge(layerSourceControlProviderRegistry),
@@ -621,6 +625,10 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(layerVcs),
   Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
   Layer.provideMerge(CoworkService.layer),
+  Layer.provideMerge(HaloService.HaloServiceLive),
+  Layer.provideMerge(HaloGrounder.layer),
+  // Shared per-server inference admission queue consumed by both HaloGrounder and InferenceGateway.
+  Layer.provideMerge(InferenceAdmission.layer),
   Layer.provideMerge(layerPersistence),
   // Each streams machine state to clients; none depends on another.
   Layer.provideMerge(
@@ -649,6 +657,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       Layer.provideMerge(InferenceImageVerdicts.layer),
     ),
   ),
+  // Provided below InferenceServerRegistry, InferenceAdmission, and HaloGrounder so all
+  // inference consumers resolve configured API keys, enabled overrides, and concurrency limits.
+  Layer.provideMerge(layerServerSettings),
   Layer.provideMerge(
     Layer.mergeAll(
       AntigravityInstallation.AntigravityInstallation.layer,
@@ -774,7 +785,7 @@ const layerMakeRoutes = Layer.mergeAll(
   // Like /mcp, outside environment auth: the gateway credential is the only key.
   InferenceGateway.routeLayer.pipe(
     Layer.provide(InferenceGateway.layer),
-    Layer.provide([InferenceAdmission.layer, InferenceRouting.layer]),
+    Layer.provide(InferenceRouting.layer),
   ),
 ).pipe(
   // Guides read through the same pull request service as every other surface.

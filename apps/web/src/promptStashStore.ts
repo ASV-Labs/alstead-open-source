@@ -1,4 +1,4 @@
-import { ComposerContextRecord, ForwardCompatibleArray } from "@t3tools/contracts";
+import { ComposerContextRecord, ForwardCompatibleArray } from "@alstead/contracts";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 
@@ -8,14 +8,14 @@ import {
 } from "./composerDraftStore";
 import { createMemoryStorage, type StateStorage } from "./lib/storage";
 
-export const PROMPT_STASH_STORAGE_KEY = "t3code:prompt-stash:v2";
+export const PROMPT_STASH_STORAGE_KEY = "alstead:prompt-stash:v2";
 /**
  * v1 bucketed entries into per-provider-instance queues and stored a model
  * selection with each prompt. The stash is provider-agnostic now, so the old
  * payload is deleted at startup rather than migrated — left behind it would
  * silently hold megabytes of the origin's ~5MB localStorage quota forever.
  */
-const LEGACY_PROMPT_STASH_STORAGE_KEY = "t3code:prompt-stash:v1";
+const LEGACY_PROMPT_STASH_STORAGE_KEY = "alstead:prompt-stash:v1";
 const PROMPT_STASH_STORAGE_VERSION = 2;
 
 export const MAX_STASH_ENTRIES = 20;
@@ -148,22 +148,65 @@ function resolveBaseStorage(): { storage: StateStorage; durable: boolean } {
   return { storage: createMemoryStorage(), durable: false };
 }
 
-const { storage: baseStashStorage, durable: storageIsDurable } = resolveBaseStorage();
+let { storage: baseStashStorage, durable: storageIsDurable } = resolveBaseStorage();
+
+function isQuotaExceededError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const candidate = error as { name?: unknown; code?: unknown };
+  return (
+    candidate.name === "QuotaExceededError" ||
+    candidate.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+    candidate.code === 22 ||
+    candidate.code === 1014
+  );
+}
 
 /**
- * Persists the queue, immediately rather than debounced. Stashing is a
- * deliberate, infrequent keystroke — not a per-character autosave — so there
- * is nothing to coalesce, and the caller clears the composer on the strength
- * of this write landing, which a debounce timer cannot honestly report.
- *
- * Returns whether the write will survive a reload: false on a quota rejection
- * or when only the in-memory fallback is available.
+ * Drops the last attachment from the oldest entry that still holds one,
+ * keeping that entry's prompt text, files, and context records intact and
+ * recording the evicted image name in `droppedImageNames`.
  */
-function persistEntries(entries: ReadonlyArray<PromptStashEntry>): {
-  /** The write succeeded (possibly only into the in-memory fallback). */
-  written: boolean;
-  /** The write will survive a reload. */
-  durable: boolean;
+function dropOldestAttachment(
+  entries: ReadonlyArray<PromptStashEntry>,
+  skipIndex: number | null,
+): PromptStashEntry[] | null {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    if (index === skipIndex) continue;
+    const candidate = entries[index];
+    if (!candidate || candidate.attachments.length === 0) continue;
+    const dropped = candidate.attachments.at(-1);
+    if (!dropped) continue;
+    const nextEntries = [...entries];
+    nextEntries[index] = {
+      ...candidate,
+      attachments: candidate.attachments.slice(0, -1),
+      droppedImageNames: [...candidate.droppedImageNames, dropped.name],
+    };
+    return nextEntries;
+  }
+  return null;
+}
+
+function dropLastAttachmentAt(
+  entries: ReadonlyArray<PromptStashEntry>,
+  targetIndex: number,
+): PromptStashEntry[] | null {
+  const candidate = entries[targetIndex];
+  if (!candidate || candidate.attachments.length === 0) return null;
+  const dropped = candidate.attachments.at(-1);
+  if (!dropped) return null;
+  const nextEntries = [...entries];
+  nextEntries[targetIndex] = {
+    ...candidate,
+    attachments: candidate.attachments.slice(0, -1),
+    droppedImageNames: [...candidate.droppedImageNames, dropped.name],
+  };
+  return nextEntries;
+}
+
+function tryWriteEntries(entries: ReadonlyArray<PromptStashEntry>): {
+  ok: boolean;
+  error?: unknown;
 } {
   try {
     baseStashStorage.setItem(
@@ -173,11 +216,79 @@ function persistEntries(entries: ReadonlyArray<PromptStashEntry>): {
         state: { entries },
       }),
     );
-    return { written: true, durable: storageIsDurable };
+    return { ok: true };
   } catch (error) {
-    console.error("[PROMPT-STASH] Could not persist stash (storage quota?).", error);
-    return { written: false, durable: false };
+    return { ok: false, error };
   }
+}
+
+/**
+ * Persists the queue, immediately rather than debounced. Stashing is a
+ * deliberate, infrequent keystroke — not a per-character autosave — so there
+ * is nothing to coalesce, and the caller clears the composer on the strength
+ * of this write landing, which a debounce timer cannot honestly report.
+ *
+ * When storage rejects a write for quota, retries by dropping attachments
+ * oldest-first from other entries (preserving every prompt's text and never
+ * deleting unrelated text-only entries). Optionally drops the target entry's
+ * own attachments as a last resort so phase-two image finalization does not
+ * leave an orphaned `pendingImageCount` on disk.
+ */
+function persistEntries(
+  entries: ReadonlyArray<PromptStashEntry>,
+  options: {
+    protectedIndex?: number | null;
+    allowDropProtected?: boolean;
+  } = {},
+): {
+  /** The write succeeded (possibly only into the in-memory fallback). */
+  written: boolean;
+  /** The write will survive a reload with the protected entry's images intact. */
+  durable: boolean;
+  /** Entries as actually persisted (may have older images evicted for quota). */
+  entries: ReadonlyArray<PromptStashEntry>;
+} {
+  const initial = tryWriteEntries(entries);
+  if (initial.ok) {
+    return { written: true, durable: storageIsDurable, entries };
+  }
+
+  if (isQuotaExceededError(initial.error)) {
+    const protectedIndex = options.protectedIndex ?? null;
+    let candidateEntries: ReadonlyArray<PromptStashEntry> = entries;
+    while (true) {
+      const pruned = dropOldestAttachment(candidateEntries, protectedIndex);
+      if (!pruned) break;
+      candidateEntries = pruned;
+      const attempt = tryWriteEntries(candidateEntries);
+      if (attempt.ok) {
+        return { written: true, durable: storageIsDurable, entries: candidateEntries };
+      }
+      if (!isQuotaExceededError(attempt.error)) {
+        console.error("[PROMPT-STASH] Could not persist stash (storage quota?).", attempt.error);
+        return { written: false, durable: false, entries };
+      }
+    }
+
+    if (options.allowDropProtected && protectedIndex !== null) {
+      while (true) {
+        const pruned = dropLastAttachmentAt(candidateEntries, protectedIndex);
+        if (!pruned) break;
+        candidateEntries = pruned;
+        const attempt = tryWriteEntries(candidateEntries);
+        if (attempt.ok) {
+          return { written: true, durable: false, entries: candidateEntries };
+        }
+        if (!isQuotaExceededError(attempt.error)) {
+          console.error("[PROMPT-STASH] Could not persist stash (storage quota?).", attempt.error);
+          return { written: false, durable: false, entries };
+        }
+      }
+    }
+  }
+
+  console.error("[PROMPT-STASH] Could not persist stash (storage quota?).", initial.error);
+  return { written: false, durable: false, entries };
 }
 
 /** Reads the persisted queue, settling stale pending counts. */
@@ -237,15 +348,15 @@ export const usePromptStashStore = create<PromptStashStoreState>()((set, get) =>
   stashEntry: (entry) => {
     const nextEntries = [entry, ...get().entries];
     const evicted = nextEntries.length > MAX_STASH_ENTRIES ? (nextEntries.pop() ?? null) : null;
-    const { written, durable } = persistEntries(nextEntries);
+    const result = persistEntries(nextEntries, { protectedIndex: 0 });
     // A rejected write must not leave the entry visible either: the caller
     // keeps the composer intact on failure, so a stashed copy would
     // duplicate the prompt. Eviction likewise only sticks on success.
-    if (!written) {
+    if (!result.written) {
       return { evicted: null, written: false, durable: false };
     }
-    set(() => ({ entries: nextEntries }));
-    return { evicted, written: true, durable };
+    set(() => ({ entries: result.entries }));
+    return { evicted, written: true, durable: result.durable };
   },
   takeEntry: (entryId) => {
     const entries = get().entries;
@@ -270,9 +381,12 @@ export const usePromptStashStore = create<PromptStashStoreState>()((set, get) =>
       unreadableImageNames: images.unreadableImageNames,
       pendingImageCount: 0,
     };
-    const { durable } = persistEntries(nextEntries);
-    set(() => ({ entries: nextEntries }));
-    return { attached: true, durable };
+    const result = persistEntries(nextEntries, {
+      protectedIndex: index,
+      allowDropProtected: true,
+    });
+    set(() => ({ entries: result.written ? result.entries : nextEntries }));
+    return { attached: true, durable: result.durable };
   },
 }));
 
@@ -298,5 +412,24 @@ export const usePromptStashStore = create<PromptStashStoreState>()((set, get) =>
  */
 export function writePromptStashStorageForTest(raw: string): void {
   baseStashStorage.setItem(PROMPT_STASH_STORAGE_KEY, raw);
+  usePromptStashStore.setState({ entries: readPersistedEntries() ?? [] });
+}
+
+/**
+ * Test seam: swaps the backing storage (e.g. a quota-enforcing fake
+ * `localStorage`). Call with no argument to restore the default storage.
+ */
+export function setPromptStashStorageForTest(next?: {
+  storage: StateStorage;
+  durable: boolean;
+}): void {
+  if (next) {
+    baseStashStorage = next.storage;
+    storageIsDurable = next.durable;
+  } else {
+    const resolved = resolveBaseStorage();
+    baseStashStorage = resolved.storage;
+    storageIsDurable = resolved.durable;
+  }
   usePromptStashStore.setState({ entries: readPersistedEntries() ?? [] });
 }

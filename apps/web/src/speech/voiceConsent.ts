@@ -1,4 +1,4 @@
-import { VoiceTranscriptionDestination } from "@t3tools/contracts";
+import { VoiceTranscriptionDestination } from "@alstead/contracts";
 import * as Schema from "effect/Schema";
 import { randomUUID } from "../lib/utils";
 import {
@@ -8,8 +8,9 @@ import {
 } from "../hooks/useLocalStorage";
 
 // Separate keys: a stale window saving ordinary preferences must not restore either grant.
-const AUDIO_KEY = "t3code:voice-audio-grant:v1";
-const CLEANUP_KEY = "t3code:voice-cleanup-grant:v1";
+const AUDIO_KEY = "alstead:voice-audio-grant:v1";
+const CLEANUP_KEY = "alstead:voice-cleanup-grant:v1";
+const PROMPT_MODE_KEY = "alstead:voice-prompt-mode-override:v1";
 const Grant = Schema.Struct({ id: Schema.String, destination: VoiceTranscriptionDestination });
 // Null means this device never chose; "off" is an explicit choice not to send audio.
 const AudioChoice = Schema.NullOr(Schema.Union([Grant, Schema.Literal("off")]));
@@ -55,4 +56,18 @@ export function readCleanupGrant() {
 }
 export function chooseTranscriptCleanup(enabled: boolean) {
   writeLocalStorageValue(CLEANUP_KEY, enabled ? randomUUID() : null, null, CleanupGrant);
+}
+
+/**
+ * Per-device Slop-to-Prompt override grant. Decoupled from everyday cleanup so turning
+ * Slop-to-Prompt ON explicitly authorizes prompt shaping even while everyday cleanup is off.
+ */
+export function usePromptModeOverrideGrant() {
+  return useLocalStorage(PROMPT_MODE_KEY, null, CleanupGrant)[0];
+}
+export function readPromptModeOverrideGrant() {
+  return readLocalStorageValue(PROMPT_MODE_KEY, null, CleanupGrant);
+}
+export function setPromptModeOverride(enabled: boolean) {
+  writeLocalStorageValue(PROMPT_MODE_KEY, enabled ? randomUUID() : null, null, CleanupGrant);
 }

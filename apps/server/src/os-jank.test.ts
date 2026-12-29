@@ -1,11 +1,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { CommandAvailability, WindowsShellEnvironment } from "@t3tools/shared/shell";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { CommandAvailability, WindowsShellEnvironment } from "@alstead/shared/shell";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Observe the existing synchronous shell probe without launching the user's login shell.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
@@ -82,7 +84,7 @@ effectIt.effect("hydrates PATH when the desktop handoff is absent", () =>
     Effect.sync(() =>
       vi
         .spyOn(NodeChildProcess, "execFileSync")
-        .mockReturnValue("__T3CODE_ENV_PATH_START__\n/opt/tools/bin\n__T3CODE_ENV_PATH_END__\n"),
+        .mockReturnValue("__ALSTEAD_ENV_PATH_START__\n/opt/tools/bin\n__ALSTEAD_ENV_PATH_END__\n"),
     ),
     (probe) =>
       Effect.gen(function* () {
@@ -169,6 +171,62 @@ effectIt.describe("resolveBaseDir", () => {
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  effectIt.effect("prefers populated ~/.alstead/workshop/userdata over an empty ~/.haven", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "workshop-home-shadow-" });
+      yield* fs.makeDirectory(path.join(home, ".haven"));
+      yield* fs.makeDirectory(path.join(home, ".alstead", "workshop", "userdata"), {
+        recursive: true,
+      });
+
+      assert.equal(
+        yield* inHome(home, resolveBaseDir(undefined)),
+        path.join(home, ".alstead", "workshop"),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  effectIt.effect(
+    "logs loudly and fails instead of silently falling back when probing ~/.haven errors",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const warnings: string[] = [];
+        const logger = Logger.make(({ logLevel, message }) => {
+          if (logLevel === "Warn") {
+            warnings.push(String(message));
+          }
+        });
+        const home = "/tmp/fake-home-io-error";
+        const legacyPath = path.join(home, ".haven");
+        const failingFs: FileSystem.FileSystem = {
+          ...fs,
+          exists: (target) =>
+            target === legacyPath
+              ? Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "exists",
+                    pathOrDescriptor: target,
+                  }),
+                )
+              : fs.exists(target),
+        };
+
+        const exit = yield* inHome(home, resolveBaseDir(undefined)).pipe(
+          Effect.provideService(FileSystem.FileSystem, failingFs),
+          Effect.provide(Logger.layer([logger])),
+          Effect.exit,
+        );
+        assert.equal(exit._tag, "Failure");
+        assert.isTrue(warnings.some((msg) => msg.includes("refusing silent fallback")));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 effectIt.describe("WorkshopHomeConfig", () => {
@@ -177,21 +235,21 @@ effectIt.describe("WorkshopHomeConfig", () => {
       return yield* WorkshopHomeConfig;
     }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))));
 
-  effectIt.effect("reads ALSTEAD_WORKSHOP_HOME, then HAVEN_HOME, then T3CODE_HOME", () =>
+  effectIt.effect("reads ALSTEAD_WORKSHOP_HOME, then HAVEN_HOME, then ALSTEAD_HOME", () =>
     Effect.gen(function* () {
       assert.equal(
         yield* read({
           ALSTEAD_WORKSHOP_HOME: "/data/workshop",
           HAVEN_HOME: "/data/haven",
-          T3CODE_HOME: "/data/t3",
+          ALSTEAD_HOME: "/data/t3",
         }),
         "/data/workshop",
       );
       assert.equal(
-        yield* read({ HAVEN_HOME: "/data/haven", T3CODE_HOME: "/data/t3" }),
+        yield* read({ HAVEN_HOME: "/data/haven", ALSTEAD_HOME: "/data/t3" }),
         "/data/haven",
       );
-      assert.equal(yield* read({ T3CODE_HOME: "/data/t3" }), "/data/t3");
+      assert.equal(yield* read({ ALSTEAD_HOME: "/data/t3" }), "/data/t3");
     }),
   );
 

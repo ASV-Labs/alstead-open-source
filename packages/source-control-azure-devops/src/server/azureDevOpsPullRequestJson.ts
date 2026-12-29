@@ -8,9 +8,9 @@ import type {
   PullRequestMergeMethod,
   PullRequestMergeability,
   PullRequestState,
-} from "@t3tools/contracts";
-import { TrimmedNonEmptyString } from "@t3tools/contracts";
-import { decodeJsonResult } from "@t3tools/shared/schemaJson";
+} from "@alstead/contracts";
+import { TrimmedNonEmptyString } from "@alstead/contracts";
+import { decodeJsonResult } from "@alstead/shared/schemaJson";
 
 import { azureDevOpsPullRequestWebUrl } from "./azureDevOpsPullRequests.ts";
 
@@ -49,7 +49,7 @@ const RawPullRequestSchema = Schema.Struct({
   ),
   mergeStatus: Schema.optional(Schema.NullOr(Schema.String)),
   createdBy: Schema.optional(Schema.NullOr(RawIdentitySchema)),
-  reviewers: Schema.optional(Schema.NullOr(Schema.Array(RawIdentitySchema))),
+  reviewers: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
   // Required, and required to be non-empty: the wire contract will not carry a change request
   // without a branch or a created time, so a row missing one is skipped rather than breaking the
   // response it travels in.
@@ -80,6 +80,16 @@ const RawPullRequestSchema = Schema.Struct({
   ),
 });
 
+const RawThreadCommentSchema = Schema.Struct({
+  id: Schema.optional(Schema.NullOr(Schema.Int)),
+  content: Schema.optional(Schema.NullOr(Schema.String)),
+  author: Schema.optional(Schema.NullOr(RawIdentitySchema)),
+  publishedDate: Schema.optional(Schema.NullOr(Schema.String)),
+  isDeleted: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  /** `system` marks the notes Azure writes itself, which are events, not comments. */
+  commentType: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
 /** A pull request thread, which is how Azure keeps its conversation. */
 const RawThreadSchema = Schema.Struct({
   id: Schema.Int,
@@ -87,21 +97,7 @@ const RawThreadSchema = Schema.Struct({
   threadContext: Schema.optional(
     Schema.NullOr(Schema.Struct({ filePath: Schema.optional(Schema.NullOr(Schema.String)) })),
   ),
-  comments: Schema.optional(
-    Schema.NullOr(
-      Schema.Array(
-        Schema.Struct({
-          id: Schema.optional(Schema.NullOr(Schema.Int)),
-          content: Schema.optional(Schema.NullOr(Schema.String)),
-          author: Schema.optional(Schema.NullOr(RawIdentitySchema)),
-          publishedDate: Schema.optional(Schema.NullOr(Schema.String)),
-          isDeleted: Schema.optional(Schema.NullOr(Schema.Boolean)),
-          /** `system` marks the notes Azure writes itself, which are events, not comments. */
-          commentType: Schema.optional(Schema.NullOr(Schema.String)),
-        }),
-      ),
-    ),
-  ),
+  comments: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
 });
 
 const RawThreadPageSchema = Schema.Struct({
@@ -233,8 +229,10 @@ function toPullRequest(
   raw: Schema.Schema.Type<typeof RawPullRequestSchema>,
 ): AzureDevOpsPullRequest | null {
   const autoMergeMethod = toAutoMergeMethod(raw);
-  const reviewers = (raw.reviewers ?? []).flatMap((reviewer) => {
-    const actor = toActor(reviewer);
+  const reviewers = (raw.reviewers ?? []).flatMap((entry) => {
+    const decoded = decodeIdentityEntry(entry);
+    if (Exit.isFailure(decoded)) return [];
+    const actor = toActor(decoded.value);
     return actor === null ? [] : [actor];
   });
   const closedAt = trimmed(raw.closedDate);
@@ -273,11 +271,13 @@ function toPullRequest(
   };
 }
 
+const decodeIdentityEntry = Schema.decodeUnknownExit(RawIdentitySchema);
 const decodeUnknownList = decodeJsonResult(Schema.Array(Schema.Unknown));
 const decodePullRequestEntry = Schema.decodeUnknownExit(RawPullRequestSchema);
 const decodePullRequest = decodeJsonResult(RawPullRequestSchema);
 const decodeThreadPage = decodeJsonResult(RawThreadPageSchema);
 const decodeThreadEntry = Schema.decodeUnknownExit(RawThreadSchema);
+const decodeThreadCommentEntry = Schema.decodeUnknownExit(RawThreadCommentSchema);
 const decodeViewer = decodeJsonResult(RawViewerSchema);
 
 type DecodeFailure = Cause.Cause<Schema.SchemaError>;
@@ -352,7 +352,10 @@ export function decodeThreadsJson(
     const thread = decodedThread.value;
     if (thread.isDeleted === true) continue;
     const path = trimmed(thread.threadContext?.filePath);
-    for (const comment of thread.comments ?? []) {
+    for (const rawComment of thread.comments ?? []) {
+      const decodedComment = decodeThreadCommentEntry(rawComment);
+      if (Exit.isFailure(decodedComment)) continue;
+      const comment = decodedComment.value;
       const publishedDate = trimmed(comment.publishedDate);
       if (
         comment.isDeleted === true ||

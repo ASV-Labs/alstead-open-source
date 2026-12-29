@@ -4,7 +4,7 @@
 usage: release-mac-runtime-sums.py <runtime-dir> <version>
 
 Refuses unless the folder holds exactly this version's darwin-arm64, linux-arm64 and linux-x64
-archives. The desktop build bakes the file it writes (T3CODE_RELEASE_SHA256SUMS_FILE), so run
+archives. The desktop build bakes the file it writes (ALSTEAD_RELEASE_SHA256SUMS_FILE), so run
 it after every archive is final and before the apps are built.
 """
 

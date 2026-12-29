@@ -24,7 +24,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -50,7 +50,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -2479,7 +2479,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
           request: { type: "thread-title.generate", kind: { type: "regenerate" } },
         },
       ]);
-      const title = yield* outbox.claimNext({ workerId, leaseDurationMs: 30_000 });
+      const title = yield* outbox.claimNext({ workerId, leaseDurationMs: 120_000 });
       assert.equal(Option.getOrUndefined(title)?.id, "effect:foundation-retry-order:b-title");
       const blocked = yield* outbox.claimNext({ workerId, leaseDurationMs: 30_000 });
       assert.isTrue(Option.isNone(blocked));
@@ -2531,6 +2531,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       );
       const layerWorker = EffectWorker.layerWithOptions({
         workerId: "durable-retry-deadline-worker",
+        retryBaseDelayMs: 500,
+        jitterRandom: () => 1,
       }).pipe(
         Layer.provide(
           Layer.merge(Layer.succeed(EffectOutbox.EffectOutboxV2, outbox), layerExecutor),
@@ -2562,7 +2564,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
           if (!retryScheduled) yield* Effect.yieldNow;
         }
 
-        yield* TestClock.adjust("99 millis");
+        yield* TestClock.adjust("499 millis");
         assert.equal(yield* Ref.get(executions), 1);
         yield* TestClock.adjust("1 millis");
         yield* Deferred.await(completed);
@@ -2665,14 +2667,14 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
     }),
   );
 
-  it.effect("does not reclaim a running effect after its process-local lease expires", () =>
+  it.effect("reclaims an expired running lease in lane order without deadlocking the thread", () =>
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const sql = yield* SqlClient.SqlClient;
-      const commandId = CommandId.make("command:foundation-no-live-reclaim");
-      const threadId = ThreadId.make("thread:foundation-no-live-reclaim");
-      const firstEffectId = "effect:foundation-no-live-reclaim:first";
-      const secondEffectId = "effect:foundation-no-live-reclaim:second";
+      const commandId = CommandId.make("command:foundation-expired-reclaim");
+      const threadId = ThreadId.make("thread:foundation-expired-reclaim");
+      const firstEffectId = "effect:foundation-expired-reclaim:first";
+      const secondEffectId = "effect:foundation-expired-reclaim:second";
       const firstStarted = yield* Deferred.make<void>();
       const releaseFirst = yield* Deferred.make<void>();
       const executions = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -2695,9 +2697,12 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         EffectWorker.OrchestrationEffectExecutorV2,
         EffectWorker.OrchestrationEffectExecutorV2.of({
           execute: (effect) =>
-            Ref.update(executions, (current) => [...current, effect.id]).pipe(
+            Ref.update(executions, (current) => [
+              ...current,
+              `${effect.id}#${effect.attemptCount}`,
+            ]).pipe(
               Effect.andThen(
-                effect.id === firstEffectId
+                effect.id === firstEffectId && effect.attemptCount === 1
                   ? Deferred.succeed(firstStarted, undefined).pipe(
                       Effect.andThen(Deferred.await(releaseFirst)),
                     )
@@ -2707,8 +2712,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         }),
       );
       const layerWorker = EffectWorker.layerWithOptions({
-        workerId: "no-live-reclaim-worker",
-        leaseDurationMs: 1,
+        workerId: "expired-reclaim-worker",
+        leaseDurationMs: 30_000,
       }).pipe(
         Layer.provide(
           Layer.merge(Layer.succeed(EffectOutbox.EffectOutboxV2, outbox), layerExecutor),
@@ -2725,13 +2730,18 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
           WHERE effect_id = ${firstEffectId}
         `;
 
-        assert.isFalse(yield* worker.runOnce);
-        assert.deepEqual(yield* Ref.get(executions), [firstEffectId]);
-
-        yield* Deferred.succeed(releaseFirst, undefined);
-        assert.isTrue(yield* Fiber.join(firstFiber));
+        // Expired lease is reclaimed in place (attempt #2) before secondEffectId can run.
         assert.isTrue(yield* worker.runOnce);
-        assert.deepEqual(yield* Ref.get(executions), [firstEffectId, secondEffectId]);
+        assert.deepEqual(yield* Ref.get(executions), [`${firstEffectId}#1`, `${firstEffectId}#2`]);
+        // The stale attempt #1 fiber exits cleanly via its reclamation cancellation signal.
+        assert.isTrue(yield* Fiber.join(firstFiber));
+        // Now the lane is unblocked and secondEffectId runs.
+        assert.isTrue(yield* worker.runOnce);
+        assert.deepEqual(yield* Ref.get(executions), [
+          `${firstEffectId}#1`,
+          `${firstEffectId}#2`,
+          `${secondEffectId}#1`,
+        ]);
       }).pipe(Effect.provide(layerWorker));
     }),
   );

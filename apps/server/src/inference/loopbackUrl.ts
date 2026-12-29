@@ -8,4 +8,4 @@ export {
   type LoopbackUrlValidationResult,
   type LoopbackValidationFailureReason,
   type StrictLoopbackUrlOptions,
-} from "@t3tools/shared/loopbackUrl";
+} from "@alstead/shared/loopbackUrl";

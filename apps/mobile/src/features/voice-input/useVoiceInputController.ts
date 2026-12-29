@@ -1,9 +1,10 @@
+import type { EnvironmentId } from "@alstead/contracts";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useEffect, useRef } from "react";
 import {
   voiceInputBlocksSubmission,
   type VoiceInputState,
-} from "@t3tools/client-runtime/voice-input";
+} from "@alstead/client-runtime/voice-input";
 
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
@@ -15,6 +16,8 @@ export function useVoiceInputController(input: {
   readonly ownerKey: string | null;
   /** Shown by the global dictation pill when this composer is off screen. */
   readonly label: string;
+  /** Environment whose post-processing model handles Slop-to-Prompt shaping. */
+  readonly environmentId?: EnvironmentId | null;
   readonly readDraftMessage: () => string | null;
   readonly subscribeToDraftChanges: (onChange: () => void) => () => void;
   readonly selection: ComposerEditorSelection;
@@ -60,10 +63,17 @@ export function useVoiceInputController(input: {
         captured.subscribeToDraftChanges,
       ),
       label: captured.label,
+      environmentId: captured.environmentId ?? null,
     });
   }, [session]);
   const state = global.ownerKey === input.ownerKey ? global.state : IDLE_STATE;
   const isBusy = voiceInputBlocksSubmission(state);
+  const environmentId = input.environmentId ?? null;
+  const promptModeAvailability = global.getPromptModeAvailability(environmentId);
+  const togglePromptMode = useCallback(
+    () => global.togglePromptMode(environmentId),
+    [environmentId, global],
+  );
   return {
     isAvailable: global.isAvailable && (!global.isBusy || global.ownerKey === input.ownerKey),
     state,
@@ -72,8 +82,13 @@ export function useVoiceInputController(input: {
     isBusy,
     freezesEditor: isBusy,
     blocksSubmission: isBusy,
+    promptMode: global.promptModeEnabled && promptModeAvailability.ready,
+    promptModeReady: promptModeAvailability.ready,
+    promptModeUnavailableReason: promptModeAvailability.unavailableReason,
+    togglePromptMode,
     start,
     stop: global.stop,
     cancel: global.cancel,
+    skipPostProcessing: global.skipPostProcessing,
   };
 }

@@ -14,7 +14,7 @@ const access = Effect.gen(function* () {
 export const layer = McpToolAccess.toLayer(
   PreviewControlsToolkit,
   {
-    t3_preview_list: McpToolAccess.readsAsCaller((input) =>
+    alstead_preview_list: McpToolAccess.readsAsCaller((input) =>
       Effect.gen(function* () {
         const { scope, manager } = yield* access;
         const result = yield* manager.list({ threadId: scope.thread.threadId });
@@ -27,7 +27,7 @@ export const layer = McpToolAccess.toLayer(
         };
       }),
     ),
-    t3_preview_close: McpToolAccess.actsAsCaller((input) =>
+    alstead_preview_close: McpToolAccess.actsAsCaller((input) =>
       Effect.gen(function* () {
         const { scope, manager } = yield* access;
         const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });

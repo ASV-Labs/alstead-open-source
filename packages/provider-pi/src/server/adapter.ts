@@ -23,10 +23,10 @@
  * Terminal-only decoration such as status, widget, title, and editor-text
  * updates has no matching Haven surface and is ignored.
  */
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { AgentScope } from "@t3tools/shared/AgentScope";
-import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
-import { readToolOutputImage } from "@t3tools/shared/toolOutput";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { AgentScope } from "@alstead/shared/AgentScope";
+import { getModelSelectionStringOptionValue } from "@alstead/shared/model";
+import { readToolOutputImage } from "@alstead/shared/toolOutput";
 import * as Predicate from "effect/Predicate";
 import {
   defaultInstanceIdForDriver,
@@ -47,7 +47,7 @@ import {
   type ProviderApprovalDecision,
   type ProviderInstanceId,
   type OrchestrationV2ProviderTurnTokenUsage,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import { PiSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -64,25 +64,26 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ProviderHost from "@alstead/provider-core/server/ProviderHost";
+import { mcpToolPresentation } from "@alstead/provider-core/server/mcpToolPresentation";
+import * as McpProviderSessions from "@alstead/provider-core/server/McpProviderSessions";
 import { makePiGatewaySource, type PiGatewaySource, unmanagedPiGatewaySource } from "./gateway.ts";
 import { parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { mergeProviderInstanceEnvironment } from "@alstead/provider-core/server/instanceEnvironment";
+import * as IdAllocator from "@alstead/provider-core/server/IdAllocator";
+import * as ProviderAdapter from "@alstead/provider-core/server/ProviderAdapter";
+import * as ProviderContinuationRequests from "@alstead/provider-core/server/ProviderContinuationRequests";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriver,
   type ProviderAdapterDriverCreateInput,
-} from "@t3tools/provider-core/server/adapterDriver";
+} from "@alstead/provider-core/server/adapterDriver";
 import {
+  classifyProviderFailure,
   makeProviderFailure,
   makeProviderRetryTurnItem,
-} from "@t3tools/provider-core/server/failure";
-import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+} from "@alstead/provider-core/server/failure";
+import { turnScopedSelectionTransition } from "@alstead/provider-core/server/selectionTransition";
 import {
   makePiRpcConnection,
   parsePiModelSlug,
@@ -1975,11 +1976,13 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               Math.trunc(recordNumber(event, "maxAttempts") ?? attempt),
             );
             const retryDelayMs = Math.max(0, Math.trunc(recordNumber(event, "delayMs") ?? 0));
-            const failure = makeProviderFailure({
-              message: recordString(event, "errorMessage") ?? "Pi provider request failed.",
+            const errorMessage =
+              recordString(event, "errorMessage") ?? "Pi provider request failed.";
+            const failure = classifyProviderFailure(errorMessage, {
+              message: errorMessage,
               class: "provider_error",
               retryable: true,
-            });
+            }).failure;
             const current = turn.activeProviderRetry;
             const providerRetry = {
               retry: { attempt, maxAttempts, retryDelayMs },
@@ -2017,11 +2020,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               turn.failure = null;
               return;
             }
-            const failure = makeProviderFailure({
-              message: recordString(event, "finalError") ?? "Pi auto-retry failed.",
+            const finalError = recordString(event, "finalError") ?? "Pi auto-retry failed.";
+            const failure = classifyProviderFailure(finalError, {
+              message: finalError,
               class: "provider_error",
               retryable: false,
-            });
+            }).failure;
             const attempt = Math.max(1, Math.trunc(recordNumber(event, "attempt") ?? 1));
             const current = turn.activeProviderRetry;
             const providerRetry = {
@@ -2259,11 +2263,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               if (state?.activeTurn != null) {
                 state.activeTurn.failure = interrupted
                   ? null
-                  : makeProviderFailure({
-                      cause,
+                  : classifyProviderFailure(cause, {
                       message: "Pi process exited unexpectedly.",
                       class: "transport_error",
-                    });
+                    }).failure;
                 yield* finalizeTurn(state, false);
               } else {
                 yield* cancelPendingPrompts(yield* DateTime.now);

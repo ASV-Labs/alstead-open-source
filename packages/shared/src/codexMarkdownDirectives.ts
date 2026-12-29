@@ -226,19 +226,29 @@ function renderArtifactTemplate(node: MarkdownAstNode, source: string): void {
   delete node.url;
 }
 
-function transformCodexDirectives(node: MarkdownAstNode, source: string, insideLink = false): void {
-  if (node.type === "textDirective" && node.name === CODEX_FILE_CITATION_NAME) {
-    renderFileCitation(node, source, insideLink);
-    return;
-  }
-  if (node.type === "leafDirective" && node.name === CODEX_ARTIFACT_TEMPLATE_NAME) {
-    renderArtifactTemplate(node, source);
-    return;
-  }
+function transformCodexDirectives(root: MarkdownAstNode, source: string, insideLink = false): void {
+  const stack: Array<{ node: MarkdownAstNode; insideLink: boolean }> = [{ node: root, insideLink }];
+  while (stack.length > 0) {
+    const entry = stack.pop()!;
+    const { node } = entry;
+    if (node.type === "textDirective" && node.name === CODEX_FILE_CITATION_NAME) {
+      renderFileCitation(node, source, entry.insideLink);
+      continue;
+    }
+    if (node.type === "leafDirective" && node.name === CODEX_ARTIFACT_TEMPLATE_NAME) {
+      renderArtifactTemplate(node, source);
+      continue;
+    }
 
-  const childrenInsideLink = insideLink || node.type === "link" || node.type === "linkReference";
-  for (const child of node.children ?? []) {
-    transformCodexDirectives(child, source, childrenInsideLink);
+    const childrenInsideLink =
+      entry.insideLink || node.type === "link" || node.type === "linkReference";
+    const children = node.children;
+    if (children) {
+      for (let i = children.length - 1; i >= 0; i -= 1) {
+        const child = children[i];
+        if (child) stack.push({ node: child, insideLink: childrenInsideLink });
+      }
+    }
   }
 }
 
@@ -272,20 +282,30 @@ interface DirectiveMatch {
   readonly template?: CodexArtifactTemplate;
 }
 
-function collectDirectiveMatches(node: MarkdownAstNode, matches: DirectiveMatch[]): void {
-  const start = node.position?.start.offset;
-  const end = node.position?.end.offset;
-  if (start !== undefined && end !== undefined) {
-    if (node.data?.codexFileCitationMarkdown !== undefined) {
-      matches.push({ start, end, markdown: node.data.codexFileCitationMarkdown });
-      return;
+function collectDirectiveMatches(root: MarkdownAstNode, matches: DirectiveMatch[]): void {
+  const stack: MarkdownAstNode[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start !== undefined && end !== undefined) {
+      if (node.data?.codexFileCitationMarkdown !== undefined) {
+        matches.push({ start, end, markdown: node.data.codexFileCitationMarkdown });
+        continue;
+      }
+      if (node.data?.codexArtifactTemplate !== undefined) {
+        matches.push({ start, end, template: node.data.codexArtifactTemplate });
+        continue;
+      }
     }
-    if (node.data?.codexArtifactTemplate !== undefined) {
-      matches.push({ start, end, template: node.data.codexArtifactTemplate });
-      return;
+    const children = node.children;
+    if (children) {
+      for (let i = children.length - 1; i >= 0; i -= 1) {
+        const child = children[i];
+        if (child) stack.push(child);
+      }
     }
   }
-  for (const child of node.children ?? []) collectDirectiveMatches(child, matches);
 }
 
 function renderDirectiveMatches(

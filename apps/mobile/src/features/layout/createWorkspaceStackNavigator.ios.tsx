@@ -22,11 +22,16 @@ import {
 import { use, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { Platform, View } from "react-native";
 import { Split, type SplitHostCommands } from "react-native-screens";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@alstead/contracts";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { WorkspaceTabsProvider, useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
 import { WorkspaceNativeTabs } from "../workspace/WorkspaceNativeTabs.ios";
 import { BoardDetailPane } from "../board/BoardDetailPane";
+import {
+  useBoardSelectionControls,
+  useBoardState,
+  usePrimaryBoardEnvironmentId,
+} from "../board/useBoardState";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 
 import { useAdaptiveWorkspaceLayout } from "./AdaptiveWorkspaceLayout";
@@ -129,6 +134,28 @@ function WorkspaceColumns(
   const inspector = use(NativeWorkspaceInspectorContext);
   const hostRef = useRef<SplitHostCommands>(null);
   const activeDetailKey = props.detail.at(-1)?.key;
+  const isBoardDetailVisible =
+    layout.usesSplitView && !activeDetailKey && workspace?.state.selectedTab === "board";
+  const boardEnvironmentId = usePrimaryBoardEnvironmentId();
+  const boardState = useBoardState(isBoardDetailVisible ? boardEnvironmentId : null);
+  const { inspection: boardInspection } = useBoardSelectionControls();
+  const boardDetailTitle = (() => {
+    if (!isBoardDetailVisible) return "";
+    if (boardInspection.kind === "bot") {
+      const bot = boardState.snapshot.agents.find((a) => a.id === boardInspection.agentId);
+      return bot ? bot.name : "Bot workspace";
+    }
+    if (boardInspection.kind === "card") {
+      const card = boardState.snapshot.cards.find((c) => c.id === boardInspection.cardId);
+      return card?.title ?? "Card details";
+    }
+    if (boardInspection.kind === "onlineCard") {
+      const card = boardState.syncStatus?.alsteadCards.find((c) => c.id === boardInspection.cardId);
+      return card?.title ?? "Alstead Online";
+    }
+    return "Team overview";
+  })();
+  const isDuoSplit = Platform.OS === "ios" && !Platform.isPad && layout.hasHinge === true;
   const compactColumn = activeDetailKey ? "secondary" : "primary";
   const shownCompactColumn = useRef(compactColumn);
   const threadParams = props.detail.findLast((route) => route.name === "Thread")?.params;
@@ -197,12 +224,21 @@ function WorkspaceColumns(
       onInspectorHide={() => {
         if (inspector.visible) toggleAuxiliaryPane();
       }}
-      columnMetrics={{
-        minimumPrimaryColumnWidth: 280,
-        maximumPrimaryColumnWidth: Math.max(380, layout.listPaneWidth ?? 0),
-        preferredPrimaryColumnWidthOrFraction: layout.listPaneWidth ?? 320,
-        minimumSecondaryColumnWidth: 320,
-      }}
+      columnMetrics={
+        isDuoSplit && !layout.verticalDivision
+          ? {
+              // Let UIKit's UISplitViewController align columns naturally to the
+              // iPhone Duo's inner display symmetry when flat unfolded.
+              minimumPrimaryColumnWidth: 260,
+              minimumSecondaryColumnWidth: 280,
+            }
+          : {
+              minimumPrimaryColumnWidth: isDuoSplit ? 260 : 280,
+              maximumPrimaryColumnWidth: Math.max(380, layout.listPaneWidth ?? 0),
+              preferredPrimaryColumnWidthOrFraction: layout.listPaneWidth ?? 320,
+              minimumSecondaryColumnWidth: isDuoSplit ? 280 : 320,
+            }
+      }
     >
       <Split.Column>
         <Split.Stack>
@@ -225,7 +261,7 @@ function WorkspaceColumns(
             <V5StackHeader
               options={{
                 headerShown: true,
-                title: "",
+                title: boardDetailTitle,
                 unstable_headerRightItems: () =>
                   Platform.OS === "ios" &&
                   !Platform.isPad &&
@@ -294,13 +330,20 @@ function WorkspaceColumns(
 function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean }) {
   const { layout } = useAdaptiveWorkspaceLayout();
   // Native dismiss commits the route pop after the transition. Restore the dock
-  // when the primary screen starts appearing, including interactive back gestures.
+  // when the primary screen starts appearing during an interactive back gesture,
+  // and always clear it when a detail route is pushed so iPhone hides the tab bar.
   const [primaryVisible, setPrimaryVisible] = useState(false);
   const metrics = useNativeLayoutMetrics();
   const projection = projectWorkspaceStack(props.state, (route) => {
     const presentation = props.descriptors[route.key]?.options.presentation;
     return presentation !== undefined && presentation !== "card";
   });
+  const detailCount = projection.detail.length;
+  const previousDetailCount = useRef(detailCount);
+  if (detailCount > previousDetailCount.current && primaryVisible) {
+    setPrimaryVisible(false);
+  }
+  previousDetailCount.current = detailCount;
   // Linking normally restores Home via initialRouteName. A detail-only history
   // must stay a single stack: placeholder descriptors cannot own an interactive
   // sidebar because React Navigation rejects their actions and setOptions.
@@ -331,7 +374,8 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
             props.navigation.dispatch({ type: "POP_TO_TOP", target: props.state.key });
         }}
       >
-        {props.nativeColumns ? (
+        {props.nativeColumns &&
+        ((Platform.OS === "ios" && Platform.isPad) || layout.usesSplitView) ? (
           <WorkspaceColumns
             {...props}
             descriptors={descriptors}

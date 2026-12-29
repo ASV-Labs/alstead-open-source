@@ -31,7 +31,8 @@ class AlsteadComplicationService : SuspendingComplicationDataSourceService() {
     val snapshot = WatchAmbientStore.state.value
     val active = snapshot.activeProject
     val mood = snapshot.effectiveMood
-    val project = active?.projectTitle ?: "Alstead"
+    val project = active?.projectTitle
+      ?: if (!snapshot.pinnedProjectKey.isNullOrBlank()) "Offline" else "Alstead"
 
     val shortStatus = when {
       snapshot.hasUnreadReply -> "Reply"

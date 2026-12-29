@@ -11,8 +11,8 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import { EnvironmentId } from "@t3tools/contracts";
-import { RelayApi } from "@t3tools/contracts/relay";
+import { EnvironmentId } from "@alstead/contracts";
+import { RelayApi } from "@alstead/contracts/relay";
 
 import * as EnvironmentCredentials from "../environments/EnvironmentCredentials.ts";
 import * as HookInbox from "../hooks/HookInbox.ts";

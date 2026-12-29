@@ -1,5 +1,5 @@
-import type { PullRequestReviewGuideExcerpt, PullRequestReviewGuideStop } from "@t3tools/contracts";
-import type { ReviewGuideGenerationResult } from "@t3tools/provider-core/server/textGeneration";
+import type { PullRequestReviewGuideExcerpt, PullRequestReviewGuideStop } from "@alstead/contracts";
+import type { ReviewGuideGenerationResult } from "@alstead/provider-core/server/textGeneration";
 
 /** Longest excerpt kept. The reader wants the lines that carry the idea, not the whole hunk. */
 const MAX_EXCERPT_LINES = 25;
@@ -24,6 +24,65 @@ export interface ReviewGuideChange {
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: false });
+
+const C_ESCAPES: Readonly<Record<string, number>> = {
+  a: 0x07,
+  b: 0x08,
+  f: 0x0c,
+  n: 0x0a,
+  r: 0x0d,
+  t: 0x09,
+  v: 0x0b,
+  "\\": 0x5c,
+  '"': 0x22,
+};
+
+function unquoteGitDiffPath(quoted: string): string | null {
+  if (!quoted.startsWith('"') || !quoted.endsWith('"') || quoted.length < 2) {
+    return null;
+  }
+  const bytes: Array<number> = [];
+  for (let i = 1; i < quoted.length - 1; i += 1) {
+    const ch = quoted[i]!;
+    if (ch !== "\\") {
+      const encoded = new TextEncoder().encode(ch);
+      for (const byte of encoded) bytes.push(byte);
+      continue;
+    }
+    i += 1;
+    const next = quoted[i];
+    if (next === undefined) return null;
+    if (next >= "0" && next <= "7") {
+      const octal = quoted.slice(i, i + 3);
+      if (/^[0-7]{3}$/.test(octal)) {
+        bytes.push(Number.parseInt(octal, 8));
+        i += 2;
+        continue;
+      }
+    }
+    const escaped = C_ESCAPES[next];
+    if (escaped !== undefined) {
+      bytes.push(escaped);
+    } else {
+      const encoded = new TextEncoder().encode(next);
+      for (const byte of encoded) bytes.push(byte);
+    }
+  }
+  return UTF8_DECODER.decode(new Uint8Array(bytes));
+}
+
+function parseDiffHeaderPath(line: string, prefix: "a/" | "b/"): string | null {
+  const raw = line.slice(4);
+  const path = raw.startsWith('"')
+    ? unquoteGitDiffPath(raw.endsWith("\t") ? raw.slice(0, -1) : raw)
+    : raw.replace(/\t$/, "");
+  if (path === null || path === "/dev/null" || !path.startsWith(prefix)) {
+    return null;
+  }
+  return path.slice(prefix.length);
+}
+
 const hunkRange = (start: string, count: string | undefined): LineRange | null => {
   const lines = count === undefined ? 1 : Number(count);
   return lines === 0 ? null : { start: Number(start), end: Number(start) + lines - 1 };
@@ -46,9 +105,9 @@ export function parseReviewGuideChange(nameOnly: string, patch: string): ReviewG
       current = null;
       inHunks = false;
     } else if (!inHunks && line.startsWith("--- ")) {
-      oldPath = line.startsWith("--- a/") ? line.slice(6) : null;
+      oldPath = parseDiffHeaderPath(line, "a/");
     } else if (!inHunks && line.startsWith("+++ ")) {
-      const path = line.startsWith("+++ b/") ? line.slice(6) : oldPath;
+      const path = parseDiffHeaderPath(line, "b/") ?? oldPath;
       if (path === null) continue;
       current = hunks.get(path) ?? { new: [], old: [] };
       hunks.set(path, current);
@@ -88,8 +147,14 @@ function clampExcerpt(
 function mergeExcerpts(
   excerpts: ReadonlyArray<PullRequestReviewGuideExcerpt>,
 ): Array<PullRequestReviewGuideExcerpt> {
+  const sorted = excerpts.toSorted((left, right) => {
+    if (left.path !== right.path) return left.path < right.path ? -1 : 1;
+    if (left.side !== right.side) return left.side < right.side ? -1 : 1;
+    if (left.start !== right.start) return left.start - right.start;
+    return left.end - right.end;
+  });
   const merged: Array<PullRequestReviewGuideExcerpt> = [];
-  for (const excerpt of excerpts) {
+  for (const excerpt of sorted) {
     const index = merged.findIndex(
       (other) =>
         other.path === excerpt.path &&

@@ -10,12 +10,12 @@ import {
   type CoworkResolveEscalationInput,
   type CoworkUpsertPolicyInput,
   type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@alstead/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { normalizeHandle } from "@t3tools/shared/agentAttribution";
+} from "@alstead/client-runtime/state/runtime";
+import { normalizeHandle } from "@alstead/shared/agentAttribution";
 import {
   AlertTriangleIcon,
   BotIcon,

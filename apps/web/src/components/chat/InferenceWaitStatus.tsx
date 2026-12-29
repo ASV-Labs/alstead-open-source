@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ScopedThreadRef } from "@t3tools/contracts";
-import { formatThreadInferenceWait } from "@t3tools/client-runtime/state/inference-activity";
+import type { ScopedThreadRef } from "@alstead/contracts";
+import { formatThreadInferenceWait } from "@alstead/client-runtime/state/inference-activity";
 
 import { threadInferenceWaitAtom } from "../../state/inference";
 

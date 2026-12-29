@@ -1,4 +1,4 @@
-import type { DesktopUpdateActionResult, DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateActionResult, DesktopUpdateState } from "@alstead/contracts";
 
 export type DesktopUpdateButtonAction = "download" | "install" | "none";
 
@@ -130,6 +130,33 @@ export function canCheckForUpdate(state: DesktopUpdateState | null): boolean {
 export function getDesktopUpdateNoticeVersion(state: DesktopUpdateState | null): string | null {
   if (!state || resolveDesktopUpdateButtonAction(state) === "none") return null;
   return getDesktopUpdateDownloadedVersion(state);
+}
+
+const MAX_UPDATE_NOTICE_SUMMARY_ITEMS = 4;
+
+export interface DesktopUpdateNoticeSummary {
+  readonly items: ReadonlyArray<string>;
+  readonly remainingCount: number;
+}
+
+/**
+ * Extracts a concise bulleted summary of what changed for the update popup toast/dialog
+ * from the updater feed's normalized release notes (across both stable and nightly channels).
+ */
+export function getDesktopUpdateNoticeSummary(
+  state: Pick<DesktopUpdateState, "releaseNotes">,
+  version: string | null,
+  maxItems = MAX_UPDATE_NOTICE_SUMMARY_ITEMS,
+): DesktopUpdateNoticeSummary {
+  const entry =
+    (version ? state.releaseNotes.find((note) => note.version === version) : undefined) ??
+    state.releaseNotes[0];
+  if (!entry || entry.items.length === 0) {
+    return { items: [], remainingCount: 0 };
+  }
+  const items = entry.items.slice(0, maxItems);
+  const remainingCount = Math.max(0, entry.totalItems - items.length);
+  return { items, remainingCount };
 }
 
 /** The first line of the feed's release notes for that version, or a plain fallback. */

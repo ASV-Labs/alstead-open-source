@@ -1,6 +1,6 @@
 import * as NodeZlib from "node:zlib";
 
-import type { InferenceImageCheckInput, InferenceImageCheckResult } from "@t3tools/contracts";
+import type { InferenceImageCheckInput, InferenceImageCheckResult } from "@alstead/contracts";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -140,7 +140,7 @@ export class InferenceImageChecks extends Context.Service<
   {
     readonly check: (input: InferenceImageCheckInput) => Effect.Effect<InferenceImageCheckResult>;
   }
->()("t3/inference/InferenceImageChecks") {}
+>()("@alstead/server/inference/InferenceImageChecks") {}
 
 export const make = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;

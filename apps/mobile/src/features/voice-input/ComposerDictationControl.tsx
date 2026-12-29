@@ -1,4 +1,4 @@
-import type { VoiceInputPhase, VoiceInputState } from "@t3tools/client-runtime/voice-input";
+import type { VoiceInputPhase, VoiceInputState } from "@alstead/client-runtime/voice-input";
 import { memo, useCallback, useLayoutEffect, useState, type ReactNode } from "react";
 import {
   Linking,
@@ -458,5 +458,51 @@ export function ComposerDictationStartAction(props: {
           : props.onStart
       }
     />
+  );
+}
+
+/**
+ * One-tap Slop-to-Prompt override toggle for mobile composers. Overrides everyday
+ * dictation settings to shape loose speech into a structured AI prompt.
+ */
+export function ComposerPromptModeToggle(props: {
+  readonly isAvailable: boolean;
+  readonly active: boolean;
+  readonly ready: boolean;
+  readonly disabled?: boolean;
+  readonly onToggle: () => void;
+}) {
+  if (!props.isAvailable) return null;
+  const label = props.active ? "Slop-to-Prompt: On" : "Slop-to-Prompt: Off";
+  return (
+    <Pressable
+      accessibilityLabel={label}
+      accessibilityHint={
+        props.active
+          ? "Double tap to switch back to normal dictation"
+          : "Double tap to shape spoken dictation into a structured AI prompt"
+      }
+      accessibilityRole="button"
+      accessibilityState={{ disabled: props.disabled, selected: props.active }}
+      className="size-[44px] shrink-0 items-center justify-center active:opacity-70"
+      disabled={props.disabled}
+      onPress={props.onToggle}
+      style={{ opacity: props.disabled ? 0.4 : !props.active && !props.ready ? 0.65 : 1 }}
+    >
+      <View
+        className={cn(
+          "size-[30px] items-center justify-center rounded-full",
+          props.active ? "bg-primary" : "bg-transparent",
+        )}
+      >
+        <SymbolView
+          name="sparkles"
+          size={16}
+          weight={props.active ? "semibold" : "regular"}
+          tintColorClassName={props.active ? "accent-primary-foreground" : "accent-icon"}
+          type="monochrome"
+        />
+      </View>
+    </Pressable>
   );
 }

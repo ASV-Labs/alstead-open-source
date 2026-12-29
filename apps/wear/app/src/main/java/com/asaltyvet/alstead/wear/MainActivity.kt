@@ -215,29 +215,43 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val dispatchPrompt: (String) -> Unit = { promptText ->
           pendingTranscript.value = null
           previewMoodIndex.intValue = 0
-          val projectTitle = ui.activeProject?.projectTitle ?: "Alstead"
-          WatchAmbientStore.appendUserMessage(this@MainActivity, projectTitle, promptText)
-          WatchAmbientStore.setTransientMood(AgentMood.THINKING)
-          WatchAmbientStore.updateStatusLine("Thinking…")
-          scope.launch {
-            val payload = WatchAmbientStore.buildVoicePromptPayload(
-              clientMessageId = "w_${UUID.randomUUID()}",
-              project = ui.activeProject,
-              transcript = promptText
-            )
-            val sent = WatchPhoneMessenger.sendVoicePrompt(this@MainActivity, payload)
-            sent.onSuccess {
-              WatchPhoneMessenger.buzz(this@MainActivity, doubleTap = false)
-              WatchAmbientStore.updateStatusLine("Sent to $projectTitle")
-              delay(1_400L)
-              if (WatchAmbientStore.state.value.transientMood == AgentMood.THINKING) {
-                WatchAmbientStore.setTransientMood(AgentMood.WORKING)
-                WatchAmbientStore.updateStatusLine("Working on $projectTitle")
+          val targetProject = ui.activeProject
+          if (targetProject == null) {
+            transientError.value = if (!ui.pinnedProjectKey.isNullOrBlank()) {
+              "Pinned project offline — switch project first"
+            } else {
+              "No project available — sync from phone"
+            }
+            WatchAmbientStore.setTransientMood(AgentMood.FAILED)
+          } else {
+            val projectTitle = targetProject.projectTitle
+            val clientMessageId = "w_${UUID.randomUUID()}"
+            WatchAmbientStore.appendUserMessage(this@MainActivity, projectTitle, promptText)
+            WatchAmbientStore.beginPromptDispatch(clientMessageId, "Thinking…")
+            scope.launch {
+              val payload = WatchAmbientStore.buildVoicePromptPayload(
+                clientMessageId = clientMessageId,
+                project = targetProject,
+                transcript = promptText
+              )
+              val sent = WatchPhoneMessenger.sendVoicePrompt(this@MainActivity, payload)
+              sent.onSuccess {
+                WatchPhoneMessenger.buzz(this@MainActivity, doubleTap = false)
+                WatchAmbientStore.updateStatusLineIfCurrentPrompt(
+                  clientMessageId,
+                  "Sent to $projectTitle"
+                )
+                delay(1_400L)
+                WatchAmbientStore.transitionIfCurrentMood(
+                  expectedMood = AgentMood.THINKING,
+                  nextMood = AgentMood.WORKING,
+                  nextStatusLine = "Working on $projectTitle",
+                  clientMessageId = clientMessageId
+                )
+              }.onFailure { err ->
+                transientError.value = err.message ?: "Phone unreachable"
+                WatchAmbientStore.failPromptIfCurrent(clientMessageId, null)
               }
-            }.onFailure { err ->
-              transientError.value = err.message ?: "Phone unreachable"
-              WatchAmbientStore.setTransientMood(AgentMood.FAILED)
-              WatchAmbientStore.updateStatusLine(null)
             }
           }
         }
@@ -601,8 +615,13 @@ private fun CompanionStageScreen(
   onSendDraft: (String) -> Unit
 ) {
   val active = ui.activeProject
+  val pinnedOffline = active == null && !ui.pinnedProjectKey.isNullOrBlank()
   // Keep Project identity distinct from the Agent persona
-  val projectLabel = active?.projectTitle ?: "Agent"
+  val projectLabel = when {
+    active != null -> active.projectTitle
+    pinnedOffline -> "Pinned offline"
+    else -> "Agent"
+  }
   val moodLabel = when (mood) {
     AgentMood.LISTENING -> "Listening"
     AgentMood.THINKING -> "Thinking"
@@ -610,7 +629,7 @@ private fun CompanionStageScreen(
     AgentMood.WAITING -> "Needs you"
     AgentMood.DONE -> "Done"
     AgentMood.FAILED -> "Issue"
-    AgentMood.IDLE -> active?.statusWord ?: "Ready"
+    AgentMood.IDLE -> active?.statusWord ?: if (pinnedOffline) "Offline" else "Ready"
   }
   val dotColor = when (mood) {
     AgentMood.LISTENING -> Color(0xFF38BDF8)
@@ -627,6 +646,7 @@ private fun CompanionStageScreen(
     !ui.lastStatusLine.isNullOrBlank() && mood != AgentMood.IDLE -> ui.lastStatusLine
     ui.hasUnreadReply && ui.lastReply != null -> ui.lastReply.replyText
     !active?.activeThreadTitle.isNullOrBlank() && mood == AgentMood.WORKING -> active?.activeThreadTitle
+    pinnedOffline -> "Pinned project offline — tap Projects"
     else -> null
   }
 

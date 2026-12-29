@@ -15,7 +15,7 @@ import {
   searchOfflineGuides,
   type OfflineGuideCategory,
   type OfflineGuideEntry,
-} from "@t3tools/shared/offlineGuides";
+} from "@alstead/shared/offlineGuides";
 
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";

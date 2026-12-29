@@ -185,8 +185,13 @@ export const InferenceApiProtocol = Schema.Literals([
 ]);
 export type InferenceApiProtocol = typeof InferenceApiProtocol.Type;
 
-/** Who asked: a user's turn, a scheduled task, or Workshop's own background writing. */
-export const InferenceRequestPurpose = Schema.Literals(["interactive", "scheduled", "background"]);
+/** Who asked: a user's turn, a scheduled task, a persistent session, or Workshop's own background writing. */
+export const InferenceRequestPurpose = Schema.Literals([
+  "interactive",
+  "scheduled",
+  "persistent",
+  "background",
+]);
 export type InferenceRequestPurpose = typeof InferenceRequestPurpose.Type;
 
 /**

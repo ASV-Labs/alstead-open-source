@@ -3,8 +3,8 @@ import {
   formatRamGb,
   STAKES_CATEGORY_LABELS,
   TASK_LANE_LABELS,
-} from "@t3tools/client-runtime/task-routing";
-import { STAKES_CATEGORIES, type StakesCategory } from "@t3tools/contracts";
+} from "@alstead/client-runtime/task-routing";
+import { STAKES_CATEGORIES, type StakesCategory } from "@alstead/contracts";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Switch, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -66,6 +66,8 @@ export function RoutingReceiptSheet(props: RoutingReceiptSheetProps) {
   return (
     <AppSheet title="JEV Routing & Compute" onClose={props.onClose}>
       <ScrollView
+        nestedScrollEnabled
+        className="flex-1"
         contentContainerClassName="gap-4 px-4 pt-3"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 20) + 16 }}
         showsVerticalScrollIndicator={false}

@@ -1,5 +1,5 @@
-import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
-import type { ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import type { VoiceInputState } from "@alstead/client-runtime/voice-input";
+import type { ResolvedKeybindingsConfig } from "@alstead/contracts";
 import { useEffect, useRef, type RefObject } from "react";
 
 import { isCommandPaletteOpen } from "../commandPaletteBus";
@@ -19,7 +19,17 @@ type SpeechActions = {
   start(): Promise<void>;
   stop(): Promise<void>;
   cancel(): void;
+  togglePromptMode?: () => boolean;
 };
+
+export function promptModeShortcutLabelFor(
+  keybindings: ResolvedKeybindingsConfig,
+  terminalOpen: boolean,
+): string | null {
+  return shortcutLabelForCommand(keybindings, "composer.dictationPromptMode", {
+    context: { terminalFocus: false, terminalOpen },
+  });
+}
 
 export type DictationKeyHandlers = {
   keydown(event: KeyboardEvent): void;
@@ -124,6 +134,14 @@ export function useDictationShortcut(input: ShortcutInput) {
           ...(previewFocus ? { editableFocus: true } : {}),
         },
       });
+      if (command === "composer.dictationPromptMode") {
+        if (!speech.available || disabled || !speech.togglePromptMode) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        speech.togglePromptMode();
+        return;
+      }
       if (command !== "composer.dictation") return;
       const canStart = speech.state.phase === "idle" || speech.state.phase === "error";
       if (canStart && (!speech.available || disabled)) return;
