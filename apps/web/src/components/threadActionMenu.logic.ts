@@ -27,6 +27,9 @@ export type ThreadActionMenuId =
   | "copy-path"
   | "copy-branch"
   | "copy-thread-id"
+  | "export"
+  | "export-markdown"
+  | "export-json"
   | "archive"
   | "delete";
 
@@ -111,6 +114,9 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "copy-path",
     "copy-branch",
     "copy-thread-id",
+    "export",
+    "export-markdown",
+    "export-json",
   ].includes(action);
 }
 
@@ -227,6 +233,14 @@ export function buildThreadActionMenuItems(
           ? [{ id: "copy-branch" as const, label: "Branch", icon: "git-branch" }]
           : []),
         { id: "copy-thread-id", label: "Thread ID", icon: "hash" },
+      ],
+    },
+    {
+      id: "export",
+      label: "Export",
+      children: [
+        { id: "export-markdown", label: "Export Markdown" },
+        { id: "export-json", label: "Export JSON" },
       ],
     },
     { id: "project-settings", label: "Project settings", icon: "settings" },

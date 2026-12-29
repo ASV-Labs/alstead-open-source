@@ -8,7 +8,7 @@ import type {
   ScheduledTaskWebhookSignature,
 } from "@alstead/contracts";
 
-import { DEFAULT_SERVER_SETTINGS } from "@alstead/contracts";
+import { DEFAULT_RUNTIME_MODE, DEFAULT_SERVER_SETTINGS } from "@alstead/contracts";
 import { parseMaxDeliveryAge } from "@alstead/client-runtime/scheduled-task-webhook";
 import {
   resolveProjectSettings,
@@ -196,7 +196,7 @@ export function createDraft(
     checkoutPath: "",
     enabled: true,
     startFromOrigin: true,
-    runtimeMode: "full-access",
+    runtimeMode: DEFAULT_RUNTIME_MODE,
   };
 }
 

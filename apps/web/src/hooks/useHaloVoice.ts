@@ -12,6 +12,7 @@ import {
 } from "@alstead/client-runtime/voice-input";
 import {
   DEFAULT_HALO_SETTINGS,
+  DEFAULT_RUNTIME_MODE,
   type DesktopHaloHudActionEvent,
   type EnvironmentId,
   type HaloHudPhase,
@@ -21,6 +22,7 @@ import {
   type HaloWorkflow,
   type ModelSelection,
   type ProjectId,
+  type RuntimeMode,
   type ScopedThreadRef,
   type ServerProvider,
   type SpeechStreamText,
@@ -1997,17 +1999,16 @@ export function useHaloVoiceSession(
 
         const isFirstTurn = !threadCreatedRef.current || sessionThreadRefCurrent.current === null;
         const wasBusyBeforeDispatch = turnRunningRef.current;
-        const runtimeMode =
-          haloStateRef.current.settings.approvalMode === "strict"
-            ? "approval-required"
-            : "full-access";
+        // HALO desktop GUI automation respects haloState.settings.approvalMode, while
+        // voice-created coding threads fail closed to DEFAULT_RUNTIME_MODE ("approval-required").
+        const runtimeMode = DEFAULT_RUNTIME_MODE;
         let targetThreadId: ThreadId;
         let bootstrapCreate:
           | {
               readonly projectId: ProjectId;
               readonly title: string;
               readonly modelSelection: ModelSelection;
-              readonly runtimeMode: "approval-required" | "full-access";
+              readonly runtimeMode: RuntimeMode;
               readonly interactionMode: "default";
               readonly branch: null;
               readonly worktreePath: null;

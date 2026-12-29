@@ -1151,4 +1151,117 @@ describe("TaskModelRouter — Pillar 2 Precision, Safety, Residency & Memory Gua
     );
     expect(localReceipt.isLocal).toBe(true);
   });
+
+  it("selects an eligible healthy local lane for usage-limit (429) failover and refuses cloud targets", () => {
+    const cloudId = InferenceServerId.make("anthropic-gateway");
+    const secondaryCloudId = InferenceServerId.make("openai-gateway");
+    const localId = InferenceServerId.make("local-ollama");
+    const servers: ReadonlyArray<InferenceServerSnapshot> = [
+      {
+        id: cloudId,
+        displayName: "Cloud Primary",
+        baseUrl: "https://api.anthropic.com/v1",
+        enabled: true,
+        status: "ready",
+        onThisComputer: false,
+        checkedAt: null,
+        models: [{ id: "claude-opus-4-6", servedContextWindow: 200_000 }],
+        apiProtocols: ["messages"],
+      },
+      {
+        id: secondaryCloudId,
+        displayName: "Secondary Cloud",
+        baseUrl: "https://api.openai.com/v1",
+        enabled: true,
+        status: "ready",
+        checkedAt: null,
+        models: [{ id: "gpt-5.4", servedContextWindow: 200_000 }],
+        apiProtocols: ["chat-completions", "responses"],
+      },
+      ...localServers.map((s) => ({
+        ...s,
+        id: localId,
+        apiProtocols: ["chat-completions", "responses"] as const,
+        models: s.models.map((m) => ({ ...m, servedContextWindow: 65_536 })),
+      })),
+    ];
+
+    const decision = TaskModelRouter.selectUsageLimitLocalFailover({
+      failedServerId: cloudId,
+      failedModel: "claude-opus-4-6",
+      prompt: "Refactor this TypeScript auth middleware cleanly.",
+      protocol: "responses",
+      contextTokens: 8_000,
+      policy: DEFAULT_TASK_ROUTING_POLICY,
+      servers,
+    });
+
+    expect(decision.eligible).toBe(true);
+    expect(decision.reason).toBe("usage_limit");
+    expect(decision.fromServerId).toBe(cloudId);
+    expect(decision.targetServerId).toBe(localId);
+    expect(decision.targetLane).toBe("code");
+    expect(decision.targetModel).toBe("qwen3-coder:30b");
+    expect(decision.receipt?.isLocal).toBe(true);
+    expect(decision.receipt?.fallbackNote).toBe("usage_limit_local_failover");
+    // Must never fail over to secondaryCloudId
+    expect(decision.targetServerId).not.toBe(secondaryCloudId);
+
+    // Returns ineligible when no local server fits contextTokens
+    const tooLarge = TaskModelRouter.selectUsageLimitLocalFailover({
+      failedServerId: cloudId,
+      failedModel: "claude-opus-4-6",
+      prompt: "Hello",
+      protocol: "responses",
+      contextTokens: 128_000,
+      policy: DEFAULT_TASK_ROUTING_POLICY,
+      servers,
+    });
+    expect(tooLarge.eligible).toBe(false);
+    expect(tooLarge.targetServerId).toBeNull();
+    expect(tooLarge.receipt).toBeNull();
+  });
+
+  it("never classifies a non-private URL server with onThisComputer: undefined and local engine name as local failover target", () => {
+    const cloudId = InferenceServerId.make("cloud-primary");
+    const publicVllmId = InferenceServerId.make("public-vllm");
+    const servers: ReadonlyArray<InferenceServerSnapshot> = [
+      {
+        id: cloudId,
+        displayName: "Cloud Primary",
+        baseUrl: "https://api.anthropic.com/v1",
+        enabled: true,
+        status: "ready",
+        onThisComputer: false,
+        checkedAt: null,
+        models: [{ id: "claude-opus-4-6", servedContextWindow: 200_000 }],
+        apiProtocols: ["chat-completions"],
+      },
+      {
+        id: publicVllmId,
+        displayName: "Public vLLM",
+        baseUrl: "https://vllm.public-cloud.example/v1",
+        enabled: true,
+        status: "ready",
+        engine: "vllm",
+        checkedAt: null,
+        models: [{ id: "qwen3-coder:30b", servedContextWindow: 65_536 }],
+        apiProtocols: ["chat-completions"],
+      },
+    ];
+
+    const decision = TaskModelRouter.selectUsageLimitLocalFailover({
+      failedServerId: cloudId,
+      failedModel: "claude-opus-4-6",
+      prompt: "Refactor this TypeScript function",
+      protocol: "chat-completions",
+      contextTokens: 4_000,
+      policy: DEFAULT_TASK_ROUTING_POLICY,
+      servers,
+    });
+
+    expect(decision.eligible).toBe(false);
+    expect(decision.targetServerId).toBeNull();
+    expect(decision.receipt).toBeNull();
+  });
 });

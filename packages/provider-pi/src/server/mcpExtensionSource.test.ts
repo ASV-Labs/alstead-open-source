@@ -356,6 +356,51 @@ describe("Pi tool discovery permissions", () => {
     assert.equal(replaced?.block, true);
     assert.equal(confirmations.at(-1), "Allow tool_search?");
   });
+
+  it.each([undefined, "unknown-mode"])(
+    "fails closed to approval-required when ALSTEAD_PI_RUNTIME_MODE is %s",
+    async (envMode) => {
+      type ToolCallHook = (
+        event: { toolName: string; input: unknown },
+        ctx: {
+          signal: AbortSignal;
+          ui: { confirm: (title: string) => Promise<boolean> };
+        },
+      ) => Promise<{ block: true; reason: string } | undefined>;
+      let toolCall: ToolCallHook | undefined;
+      const source = NodeModule.stripTypeScriptTypes(
+        PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
+          "export default async function",
+          "async function",
+        ),
+      );
+      await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
+        process: { env: envMode === undefined ? {} : { ALSTEAD_PI_RUNTIME_MODE: envMode } },
+        pi: {
+          on: (name: string, handler: ToolCallHook) => {
+            if (name === "tool_call") toolCall = handler;
+          },
+          getAllTools: () => [],
+        },
+      });
+      assert.isDefined(toolCall);
+      const confirmations: string[] = [];
+      const result = await toolCall!(
+        { toolName: "bash", input: { command: "ls" } },
+        {
+          signal: new AbortController().signal,
+          ui: {
+            confirm: async (title: string) => {
+              confirmations.push(title);
+              return false;
+            },
+          },
+        },
+      );
+      assert.equal(result?.block, true);
+      assert.deepEqual(confirmations, ["Allow bash?"]);
+    },
+  );
 });
 
 async function loadRequestHook(): Promise<RequestHook> {

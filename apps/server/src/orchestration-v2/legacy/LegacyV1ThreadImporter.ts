@@ -4,11 +4,12 @@ import {
 } from "@alstead/shared/threadPullRequests";
 import {
   ChatAttachment,
-  OrchestrationMessageContext,
   DEFAULT_MODEL,
+  DEFAULT_RUNTIME_MODE,
   EventId,
   MessageId,
   ModelSelection,
+  OrchestrationMessageContext,
   type OrchestrationV2AppThread,
   OrchestrationV2AppThreadJson,
   type OrchestrationV2ConversationMessage,
@@ -167,7 +168,7 @@ function runtimeModeFor(value: string): OrchestrationV2AppThread["runtimeMode"] 
     value === "auto" ||
     value === "full-access"
     ? value
-    : "full-access";
+    : DEFAULT_RUNTIME_MODE;
 }
 
 function interactionModeFor(value: string): OrchestrationV2AppThread["interactionMode"] {

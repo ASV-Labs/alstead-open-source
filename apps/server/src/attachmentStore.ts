@@ -191,6 +191,15 @@ export function resolveAttachmentPath(input: {
   });
 }
 
+function isRegularNonSymlinkFile(filePath: string): boolean {
+  try {
+    const stat = NodeFS.lstatSync(filePath);
+    return !stat.isSymbolicLink() && stat.isFile();
+  } catch {
+    return false;
+  }
+}
+
 export function resolveAttachmentPathById(input: {
   readonly attachmentsDir: string;
   readonly attachmentId: string;
@@ -205,14 +214,14 @@ export function resolveAttachmentPathById(input: {
       attachmentsDir: input.attachmentsDir,
       relativePath: `${normalizedId}.${fileExtension.toLowerCase()}`,
     });
-    return filePath && NodeFS.existsSync(filePath) ? filePath : null;
+    return filePath && isRegularNonSymlinkFile(filePath) ? filePath : null;
   }
   for (const extension of ATTACHMENT_FILENAME_EXTENSIONS) {
     const maybePath = resolveAttachmentRelativePath({
       attachmentsDir: input.attachmentsDir,
       relativePath: `${normalizedId}${extension}`,
     });
-    if (maybePath && NodeFS.existsSync(maybePath)) {
+    if (maybePath && isRegularNonSymlinkFile(maybePath)) {
       return maybePath;
     }
   }

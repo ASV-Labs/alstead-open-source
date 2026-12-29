@@ -22,7 +22,9 @@ import {
   DEFAULT_TASK_ROUTING_POLICY,
   JEV_TIERS,
   TaskRoutingPolicy as TaskRoutingPolicySchema,
+  isPrivateNetworkAddress,
   type ActiveLocalModelSelection,
+  type InferenceApiProtocol,
   type InferenceServerId,
   type InferenceServerModel,
   type InferenceServerSnapshot,
@@ -1786,6 +1788,257 @@ export async function routeTaskWithJev(
       ? { tokensPerSecond: context.tokensPerSecond }
       : {}),
     ...(typeof context.unifiedRamGb === "number" ? { unifiedRamGb: context.unifiedRamGb } : {}),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Usage-Limit (429 / usage_limit_exhausted) Local Lane Failover Planner
+// ---------------------------------------------------------------------------
+
+const AUTO_JEV_SENTINEL_NAMES = new Set(["auto-jev", "alstead-auto", "jev-auto"]);
+
+export interface UsageLimitFailoverDecision {
+  readonly eligible: boolean;
+  readonly reason: "usage_limit";
+  readonly fromServerId: InferenceServerId | null;
+  readonly fromModel: string | null;
+  readonly targetServerId: InferenceServerId | null;
+  readonly targetEndpoint: string | null;
+  readonly targetModel: string | null;
+  readonly targetLane: TaskLane;
+  readonly receipt: RoutingReceipt | null;
+  readonly explanation: string;
+}
+
+export interface UsageLimitFailoverInput {
+  readonly failedServerId?: InferenceServerId;
+  readonly failedModel?: string;
+  readonly excludedServerIds?: ReadonlySet<InferenceServerId>;
+  readonly preferredLane?: TaskLane;
+  readonly prompt?: string;
+  readonly history?: ReadonlyArray<{ readonly role: string; readonly content: string }>;
+  readonly hasImageAttachments?: boolean;
+  readonly protocol?: InferenceApiProtocol;
+  readonly contextTokens?: number;
+  readonly policy: TaskRoutingPolicy;
+  readonly servers: ReadonlyArray<InferenceServerSnapshot>;
+  readonly loadedModels?: ReadonlyArray<LoadedLocalModel>;
+  readonly memory?: UnifiedMemoryTelemetry;
+  readonly tokensPerSecond?: number | null;
+  readonly isModelAllowed?: (serverId: InferenceServerId, modelId: string) => boolean;
+  readonly nowIso?: () => string;
+  readonly generateReceiptId?: () => string;
+}
+
+function isLocalFailoverServer(server: InferenceServerSnapshot): boolean {
+  return (
+    server.onThisComputer !== false &&
+    (server.onThisComputer === true || isPrivateNetworkAddress(server.baseUrl))
+  );
+}
+
+function failoverLaneOrder(preferred: TaskLane, hasImages: boolean): ReadonlyArray<TaskLane> {
+  if (hasImages || preferred === "vision") return ["vision"];
+  switch (preferred) {
+    case "deep":
+      return ["deep", "code", "quick"];
+    case "code":
+      return ["code", "deep", "quick"];
+    case "quick":
+      return ["quick", "code", "deep"];
+  }
+}
+
+const LANE_TO_TIER: Record<TaskLane, JevTier> = {
+  quick: "fast",
+  code: "balanced",
+  deep: "frontier",
+  vision: "balanced",
+};
+
+/**
+ * Deterministically selects an eligible healthy local lane/server when a primary server or
+ * cloud endpoint rejects a turn due to usage limits (`429` / `usage_limit_exhausted`).
+ * Never routes to a non-local cloud endpoint and never emits prompt/secret telemetry.
+ */
+export function selectUsageLimitLocalFailover(
+  input: UsageLimitFailoverInput,
+): UsageLimitFailoverDecision {
+  const startedNs = performance.now();
+  const nowIso = input.nowIso ?? (() => DateTime.formatIso(DateTime.nowUnsafe()));
+  routeReceiptSeq += 1;
+  const receiptId =
+    input.generateReceiptId?.() ?? `jev_failover_${routeReceiptSeq}_${Math.floor(startedNs)}`;
+
+  const prompt = input.prompt ?? "";
+  const stakes = assessStakes({
+    userMessage: prompt,
+    ...(input.history !== undefined ? { history: input.history } : {}),
+    enabled: input.policy.stakesGuardEnabled,
+  });
+  let preferredLane: TaskLane;
+  if (input.preferredLane !== undefined) {
+    preferredLane = input.preferredLane;
+  } else if (input.hasImageAttachments === true) {
+    preferredLane = stakes.triggered ? "deep" : "vision";
+  } else if (stakes.triggered) {
+    preferredLane = "deep";
+  } else if (prompt.trim() !== "") {
+    const heuristic = classifyWithHeuristic(prompt, input.history);
+    const tier = tierAfterEscalation(
+      winningTier(heuristic.probabilities),
+      heuristic.confidence,
+      input.policy.confidenceBumpThreshold,
+    );
+    preferredLane = TIER_TO_LANE[tier];
+  } else {
+    preferredLane = "code";
+  }
+
+  const excluded = new Set<InferenceServerId>(input.excludedServerIds);
+  if (input.failedServerId !== undefined) {
+    excluded.add(input.failedServerId);
+  }
+
+  const eligibleServers: InferenceServerSnapshot[] = [];
+  for (const server of input.servers) {
+    if (!server.enabled || server.status !== "ready") continue;
+    if (excluded.has(server.id)) continue;
+    if (!isLocalFailoverServer(server)) continue;
+    if (
+      input.protocol !== undefined &&
+      server.apiProtocols !== undefined &&
+      !server.apiProtocols.includes(input.protocol)
+    ) {
+      continue;
+    }
+    const filteredModels = server.models.filter((model) => {
+      if (AUTO_JEV_SENTINEL_NAMES.has(model.id.trim().toLowerCase())) return false;
+      if (
+        input.contextTokens !== undefined &&
+        model.servedContextWindow !== undefined &&
+        model.servedContextWindow < input.contextTokens
+      ) {
+        return false;
+      }
+      if (input.isModelAllowed !== undefined && !input.isModelAllowed(server.id, model.id)) {
+        return false;
+      }
+      return true;
+    });
+    if (filteredModels.length === 0) continue;
+    eligibleServers.push({
+      ...server,
+      models: filteredModels,
+    });
+  }
+
+  const fromServerId = input.failedServerId ?? null;
+  const fromModel = input.failedModel ?? null;
+
+  if (eligibleServers.length === 0) {
+    return Object.freeze({
+      eligible: false,
+      reason: "usage_limit",
+      fromServerId,
+      fromModel,
+      targetServerId: null,
+      targetEndpoint: null,
+      targetModel: null,
+      targetLane: preferredLane,
+      receipt: null,
+      explanation:
+        "No healthy protocol-compatible local server is available for usage-limit failover.",
+    });
+  }
+
+  const selectionHints: SelectModelRuntimeHints = {
+    ...(input.memory !== undefined ? { memory: input.memory } : {}),
+    ...(input.loadedModels !== undefined ? { loadedModels: input.loadedModels } : {}),
+  };
+
+  const lanesToTry = failoverLaneOrder(preferredLane, input.hasImageAttachments === true);
+  for (const lane of lanesToTry) {
+    const selected =
+      input.hasImageAttachments === true && stakes.triggered
+        ? selectHighStakesVisionModel(input.policy, eligibleServers, selectionHints)
+        : selectModelForLane(lane, input.policy, eligibleServers, selectionHints);
+
+    if (!selected.isLocal || selected.serverId === undefined || selected.modelId === "unassigned") {
+      continue;
+    }
+    if (
+      input.isModelAllowed !== undefined &&
+      !input.isModelAllowed(selected.serverId, selected.modelId)
+    ) {
+      continue;
+    }
+    if (lane === "vision") {
+      const targetServer = eligibleServers.find((s) => s.id === selected.serverId);
+      const targetModel = targetServer?.models.find((m) => m.id === selected.modelId);
+      if (
+        targetModel !== undefined &&
+        !isVisionCapableCandidate({
+          serverId: selected.serverId,
+          baseUrl: selected.endpoint,
+          model: targetModel,
+        })
+      ) {
+        continue;
+      }
+    }
+
+    const fromLabel = fromServerId ?? "primary";
+    const explanation = `Usage limit (429) on ${fromLabel}; failed over locally to ${selected.modelId} on ${selected.serverId} (${lane} lane).`;
+    const latencyMs = Number(Math.max(0, performance.now() - startedNs).toFixed(2));
+    const receipt: RoutingReceipt = Object.freeze({
+      receiptId,
+      timestamp: nowIso(),
+      requestedMode: input.policy.mode,
+      decidedLane: lane,
+      tier: stakes.triggered ? STAKES_FLOOR : LANE_TO_TIER[lane],
+      selectedModel: selected.modelId,
+      selectedEndpoint: selected.endpoint,
+      selectedServerId: selected.serverId,
+      isLocal: true,
+      reason: explanation,
+      confidence: stakes.triggered ? 0.96 : 0.85,
+      stakesTriggered: stakes.triggered,
+      stakesCategories: [...stakes.categories],
+      scorerMode: input.hasImageAttachments === true ? "vision-attachment" : "heuristic",
+      fallbackNote: "usage_limit_local_failover",
+      latencyMs,
+      ...(typeof input.tokensPerSecond === "number"
+        ? { tokensPerSecond: input.tokensPerSecond }
+        : {}),
+      ...(input.memory !== undefined ? { unifiedRamGb: input.memory.usedGb } : {}),
+    });
+
+    return Object.freeze({
+      eligible: true,
+      reason: "usage_limit",
+      fromServerId,
+      fromModel,
+      targetServerId: selected.serverId,
+      targetEndpoint: selected.endpoint,
+      targetModel: selected.modelId,
+      targetLane: lane,
+      receipt,
+      explanation,
+    });
+  }
+
+  return Object.freeze({
+    eligible: false,
+    reason: "usage_limit",
+    fromServerId,
+    fromModel,
+    targetServerId: null,
+    targetEndpoint: null,
+    targetModel: null,
+    targetLane: preferredLane,
+    receipt: null,
+    explanation: "No compatible local model matched the required lane or context budget.",
   });
 }
 

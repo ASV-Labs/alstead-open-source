@@ -1492,4 +1492,65 @@ describe("AssetAccess", () => {
       }
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "rejects sensitive host paths, .git metadata paths, and symlinked attachments",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-asset-sensitive-" });
+
+        // 1. Sensitive host path & .git metadata path via media-file.
+        const fakeHome = path.join(tempRoot, "home");
+        const sshDir = path.join(fakeHome, ".ssh");
+        yield* fs.makeDirectory(sshDir, { recursive: true });
+        const sensitiveMedia = path.join(sshDir, "secret.png");
+        yield* fs.writeFile(sensitiveMedia, screenshotPng);
+        const sensitiveError = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-1"),
+            path: sensitiveMedia,
+          },
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome), Effect.flip);
+        expect(sensitiveError._tag).toBe("AssetWorkspaceAssetNotFoundError");
+
+        const gitDir = path.join(tempRoot, ".git");
+        yield* fs.makeDirectory(gitDir, { recursive: true });
+        const gitMedia = path.join(gitDir, "hook.png");
+        yield* fs.writeFile(gitMedia, screenshotPng);
+        const gitError = yield* issueAssetUrl({
+          resource: { _tag: "media-file", threadId: ThreadId.make("thread-1"), path: gitMedia },
+        }).pipe(Effect.flip);
+        expect(gitError._tag).toBe("AssetWorkspaceAssetNotFoundError");
+
+        // 2. Symlinked attachment rejected on resolveAsset even if swapped after minting.
+        const attachmentId = "thread-1-00000000-0000-4000-8000-000000000099";
+        const attachmentFile = path.join(config.attachmentsDir, `${attachmentId}.png`);
+        yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+        yield* fs.writeFile(attachmentFile, screenshotPng);
+
+        const issued = yield* issueAssetUrl({
+          resource: {
+            _tag: "attachment",
+            attachmentId,
+          },
+        });
+        const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const separator = suffix.indexOf("/");
+        const token = suffix.slice(0, separator);
+        const name = suffix.slice(separator + 1);
+
+        expect(yield* resolveAsset(token, name)).toMatchObject({ kind: "file" });
+
+        const outsideTarget = path.join(tempRoot, "outside.png");
+        yield* fs.writeFile(outsideTarget, screenshotPng);
+        yield* fs.remove(attachmentFile);
+        yield* fs.symlink(outsideTarget, attachmentFile);
+
+        expect(yield* resolveAsset(token, name)).toBeNull();
+      }).pipe(Effect.provide(layerTest)),
+  );
 });

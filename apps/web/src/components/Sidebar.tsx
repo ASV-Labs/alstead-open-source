@@ -9,6 +9,11 @@ import {
   moveThreadContextDrag as moveThreadContextDragGhost,
 } from "./chat/threadContextDrag";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
+import {
+  exportThreadTranscript,
+  resolveThreadProjectionForExport,
+  type TranscriptExportFormat,
+} from "../lib/transcriptExport";
 import { requestCustomSnooze } from "./CustomSnoozeDialog";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { resolveThreadCurrentPullRequestLink } from "@alstead/shared/threadPullRequests";
@@ -5030,6 +5035,46 @@ export default function Sidebar() {
           case "copy-thread-id":
             copyThreadIdToClipboard(thread.id, { threadId: thread.id });
             return;
+          case "export-markdown":
+          case "export-json": {
+            const format: TranscriptExportFormat =
+              clicked.value === "export-markdown" ? "markdown" : "json";
+            try {
+              const { projection, hasMoreHistory } =
+                await resolveThreadProjectionForExport(threadRef);
+              if (projection === null) {
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "error",
+                    title: "Transcript unavailable",
+                    description: "Thread history is still loading or unavailable.",
+                  }),
+                );
+                return;
+              }
+              const { filename } = exportThreadTranscript({
+                thread,
+                projection,
+                projectTitle: threadProjectGroup?.displayName ?? null,
+                hasMoreHistory,
+                format,
+              });
+              toastManager.add({
+                type: "success",
+                title: format === "markdown" ? "Markdown exported" : "JSON exported",
+                description: filename,
+              });
+            } catch (error) {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: "Failed to export transcript",
+                  description: error instanceof Error ? error.message : "An error occurred.",
+                }),
+              );
+            }
+            return;
+          }
           case "archive": {
             if (confirmThreadArchive) {
               const confirmed = await settlePromise(() =>

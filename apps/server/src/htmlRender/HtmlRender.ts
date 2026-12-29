@@ -21,7 +21,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import type * as Path from "effect/Path";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -31,6 +31,10 @@ import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { createAttachmentId } from "../attachmentStore.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
+import {
+  hasGitMetadataInPath,
+  makeSensitiveHostPathChecker,
+} from "../workspace/sensitiveHostPaths.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
@@ -236,17 +240,54 @@ const afterDoctype = (text: string, from: number) => {
 /** Replaces every local image reference with a data URI; unreadable paths stay as written. */
 const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (html: string) {
   const fileSystem = yield* FileSystem.FileSystem;
+  const pathService = yield* Path.Path;
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const { isSensitiveHostPath } = makeSensitiveHostPathChecker({
+    path: pathService,
+    serverConfigOption,
+  });
   const references = findLocalImages(html);
   const files = yield* Effect.forEach(
     [...new Set(references.map((reference) => reference.path))],
     (path) =>
-      fileSystem.stat(filePathFor(path)).pipe(
-        Effect.map((info) => ({
-          path,
-          size: info.type === "File" ? Number(info.size) : undefined,
-        })),
-        Effect.orElseSucceed(() => ({ path, size: undefined })),
-      ),
+      Effect.gen(function* () {
+        const targetPath = filePathFor(path);
+        if (
+          targetPath.includes("\0") ||
+          hasGitMetadataInPath(targetPath) ||
+          (yield* isSensitiveHostPath(targetPath))
+        ) {
+          return { path, size: undefined, resolvedPath: undefined };
+        }
+        // Reject leaf symlinks without rejecting symlinked macOS temp-dir ancestors
+        // (such as /var/folders -> /private/var/folders or /tmp -> /private/tmp).
+        const isLeafSymlink = yield* fileSystem.readLink(targetPath).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+        if (isLeafSymlink) {
+          return { path, size: undefined, resolvedPath: undefined };
+        }
+        const realPathOption = yield* fileSystem.realPath(targetPath).pipe(
+          Effect.asSome,
+          Effect.orElseSucceed(() => Option.none<string>()),
+        );
+        if (Option.isNone(realPathOption)) {
+          return { path, size: undefined, resolvedPath: undefined };
+        }
+        const resolvedPath = realPathOption.value;
+        if (hasGitMetadataInPath(resolvedPath) || (yield* isSensitiveHostPath(resolvedPath))) {
+          return { path, size: undefined, resolvedPath: undefined };
+        }
+        return yield* fileSystem.stat(resolvedPath).pipe(
+          Effect.map((info) => ({
+            path,
+            size: info.type === "File" ? Number(info.size) : undefined,
+            resolvedPath: info.type === "File" ? resolvedPath : undefined,
+          })),
+          Effect.orElseSucceed(() => ({ path, size: undefined, resolvedPath: undefined })),
+        );
+      }),
     { concurrency: 8 },
   );
   const oversized = files.find((file) => file.size !== undefined && file.size > MAX_IMAGE_BYTES);
@@ -273,11 +314,19 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (h
   // limit, and reading stops once the images read so far cannot fit the page.
   let readBytes = 0;
   const images = yield* Effect.forEach(
-    files.filter((file) => file.size !== undefined),
+    files.filter(
+      (
+        file,
+      ): file is {
+        readonly path: string;
+        readonly size: number;
+        readonly resolvedPath: string;
+      } => file.size !== undefined && file.resolvedPath !== undefined,
+    ),
     (file) =>
       Effect.gen(function* () {
         const read = yield* fileSystem
-          .stream(filePathFor(file.path), { bytesToRead: MAX_IMAGE_BYTES + 1 })
+          .stream(file.resolvedPath, { bytesToRead: MAX_IMAGE_BYTES + 1 })
           .pipe(Stream.mkUint8Array, Effect.option);
         if (Option.isNone(read) || !isImageBytes(read.value)) return [];
         const bytes = read.value;
@@ -342,7 +391,10 @@ const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const services = yield* Effect.context<
-    FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+    | FileSystem.FileSystem
+    | Path.Path
+    | ChildProcessSpawner.ChildProcessSpawner
+    | ServerConfig.ServerConfig
   >();
   const browsers = yield* Semaphore.make(MAX_CONCURRENT_BROWSERS);
   // Chrome's sandbox stays on unless the operator explicitly turns it off.

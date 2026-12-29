@@ -533,4 +533,42 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
       assert.deepStrictEqual(eventsAfterRestart, eventsBeforeRetry);
     }),
   );
+
+  it.effect("fails closed to approval-required when legacy runtime_mode is unrecognized", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:legacy-unknown-runtime-mode");
+
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, default_model_selection_json, scripts_json,
+          created_at, updated_at, deleted_at
+        ) VALUES (
+          'project:legacy-unknown', 'Legacy', '/tmp/legacy-unknown',
+          '{"instanceId":"codex","model":"gpt-5.4"}', '[]',
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO projection_threads (
+          thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
+          branch, worktree_path, latest_turn_id, created_at, updated_at, archived_at,
+          settled_override, settled_at, unsettled_at, snoozed_until, snoozed_at,
+          pinned_at, pin_order_key, linked_pull_request_json, deleted_at
+        ) VALUES (
+          ${threadId}, 'project:legacy-unknown', 'Unknown mode thread',
+          '{"instanceId":"codex","model":"gpt-5.4"}', 'unexpected-legacy-mode', 'default',
+          NULL, NULL, NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+          NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+        )
+      `;
+
+      const summary = yield* importer.reconcileShells;
+      assert.equal(summary.importedThreadCount, 1);
+      const projection = yield* projections.getThreadProjection(threadId);
+      assert.equal(projection.thread.runtimeMode, "approval-required");
+    }),
+  );
 });

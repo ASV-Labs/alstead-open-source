@@ -47,6 +47,11 @@ import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { useThreadActions } from "./useThreadActions";
+import {
+  exportThreadTranscript,
+  resolveThreadProjectionForExport,
+  type TranscriptExportFormat,
+} from "../lib/transcriptExport";
 
 function failureToast(title: string, error: unknown) {
   toastManager.add(
@@ -288,6 +293,45 @@ export function useThreadActionMenu(input: {
           case "copy-thread-id":
             copyThreadIdToClipboard(thread.id, { threadId: thread.id });
             return;
+          case "export-markdown":
+          case "export-json": {
+            const format: TranscriptExportFormat =
+              action === "export-markdown" ? "markdown" : "json";
+            try {
+              const { projection, hasMoreHistory } =
+                await resolveThreadProjectionForExport(threadRef);
+              if (projection === null) {
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "error",
+                    title: "Transcript unavailable",
+                    description: "Thread history is still loading or unavailable.",
+                  }),
+                );
+                return;
+              }
+              const project = projects.find(
+                (candidate) =>
+                  candidate.environmentId === thread.environmentId &&
+                  candidate.id === thread.projectId,
+              );
+              const { filename } = exportThreadTranscript({
+                thread,
+                projection,
+                projectTitle: project?.title ?? null,
+                hasMoreHistory,
+                format,
+              });
+              toastManager.add({
+                type: "success",
+                title: format === "markdown" ? "Markdown exported" : "JSON exported",
+                description: filename,
+              });
+            } catch (error) {
+              failureToast("Failed to export transcript", error);
+            }
+            return;
+          }
           case "archive": {
             if (confirmThreadArchive) {
               const confirmed = await settlePromise(() =>

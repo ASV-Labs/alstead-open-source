@@ -206,6 +206,33 @@ it("classifies transient transport errors, HTTP failover statuses, and OOM 500 e
     true,
   );
   expect(InferenceRouting.isTransientFailoverStatus(500, "invalid jinja template")).toBe(false);
+  expect(
+    InferenceRouting.isTransientFailoverStatus(
+      500,
+      '{"error":{"code":"usage_limit_exhausted","message":"Monthly quota exceeded"}}',
+    ),
+  ).toBe(true);
+  expect(InferenceRouting.isUsageLimitErrorBody("rate_limit_exceeded")).toBe(true);
+  expect(InferenceRouting.isUsageLimitErrorBody("normal syntax error")).toBe(false);
+  expect(InferenceRouting.classifyFailoverReason({ status: 429 })).toBe("usage_limit");
+  expect(
+    InferenceRouting.classifyFailoverReason({
+      status: 500,
+      errorBody: "usage_limit_exhausted",
+    }),
+  ).toBe("usage_limit");
+  expect(
+    InferenceRouting.classifyFailoverReason({
+      status: 500,
+      errorBody: "CUDA out of memory",
+    }),
+  ).toBe("oom");
+  expect(InferenceRouting.classifyFailoverReason({ status: 503 })).toBe("upstream_unavailable");
+  expect(
+    InferenceRouting.classifyFailoverReason({
+      error: wrapped("ECONNREFUSED"),
+    }),
+  ).toBe("connect_error");
 });
 
 it("trips per-server circuit breaker deterministically and recovers via single half-open probe after cooldown", () => {

@@ -4521,6 +4521,109 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect(
+    "adds actionable Auto mode gateway/CLI compatibility guidance when permissionMode=auto is rejected by a result error",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = yield* makeWakeHarness;
+          const now = yield* DateTime.now;
+          yield* harness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now,
+              attemptId: RunAttemptId.make("attempt-claude-auto-mode-rejected"),
+              text: "Run checks.",
+              attachments: [],
+              runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                runtimeMode: "auto",
+                interactionMode: "default",
+                cwd: "/workspace",
+              }),
+            }),
+          );
+          yield* Queue.offer(
+            harness.sdkMessages,
+            makeResultFrame({
+              uuid: "00000000-0000-4000-8000-000000000901",
+              result: "Invalid permission mode 'auto': unsupported by gateway.",
+              isError: true,
+              apiErrorStatus: 400,
+              terminalReason: "api_error",
+            }),
+          );
+          yield* awaitUntil(() => harness.terminalEvents().length === 1, "auto rejection turn");
+
+          const terminal = harness.terminalEvents()[0];
+          assert.equal(terminal?.status, "failed");
+          if (terminal?.status !== "failed") return;
+          assert.include(terminal.failure.message, "Invalid permission mode 'auto'");
+          assert.include(terminal.failure.message, "Feb 16, 2027 Auto mode boundary");
+          assert.include(terminal.failure.message, "approval-required");
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "handles advisor_tool_result blocks gracefully when advisor is absent or disabled by default",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = yield* makeWakeHarness;
+          const now = yield* DateTime.now;
+          yield* harness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now,
+              attemptId: RunAttemptId.make("attempt-claude-advisor-block"),
+              text: "Inspect architecture.",
+              attachments: [],
+            }),
+          );
+          yield* Queue.offer(
+            harness.sdkMessages,
+            claudeSdkFrame({
+              type: "assistant",
+              uuid: "00000000-0000-4000-8000-000000000902",
+              session_id: WAKE_NATIVE_SESSION,
+              message: {
+                id: "msg-advisor-1",
+                role: "assistant",
+                content: [
+                  {
+                    type: "advisor_tool_result",
+                    tool_use_id: "advisor-call-1",
+                    content: { type: "text", text: "Consider isolating the gateway boundary." },
+                  },
+                  { type: "text", text: "Done inspecting." },
+                ],
+              },
+            }),
+          );
+          yield* Queue.offer(
+            harness.sdkMessages,
+            makeResultFrame({
+              uuid: "00000000-0000-4000-8000-000000000903",
+              result: "Done inspecting.",
+            }),
+          );
+          yield* awaitUntil(() => harness.terminalEvents().length === 1, "advisor block turn");
+          const terminal = harness.terminalEvents()[0];
+          assert.equal(terminal?.status, "completed");
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer),
+          ),
+        ),
+      ),
+  );
+
   const providerThreadRosterEvents = (
     events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
   ) =>

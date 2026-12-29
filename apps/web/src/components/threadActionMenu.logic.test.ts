@@ -85,6 +85,7 @@ describe("buildThreadActionMenuItems", () => {
       "new-thread-on-branch",
       "mark-unread",
       "copy",
+      "export",
       "project-settings",
     ]);
     const allowed = buildThreadActionMenuItems({ ...baseState, canOperate: true });
@@ -103,18 +104,26 @@ describe("buildThreadActionMenuItems", () => {
           titleRegeneration: false,
         },
       }),
-    ).toEqual(["rename", "mark-unread", "copy", "project-settings", "archive", "delete"]);
+    ).toEqual(["rename", "mark-unread", "copy", "export", "project-settings", "archive", "delete"]);
   });
 
-  it("groups project settings with utility actions before archive", () => {
+  it("groups export and project settings with utility actions before archive", () => {
     const items = buildThreadActionMenuItems(baseState);
     const copyIndex = items.findIndex((item) => item.id === "copy");
     expect(items[copyIndex + 1]).toMatchObject({
+      id: "export",
+      label: "Export",
+    });
+    expect(items[copyIndex + 1]?.children?.map((child) => [child.id, child.label])).toEqual([
+      ["export-markdown", "Export Markdown"],
+      ["export-json", "Export JSON"],
+    ]);
+    expect(items[copyIndex + 2]).toMatchObject({
       id: "project-settings",
       label: "Project settings",
       icon: "settings",
     });
-    expect(items[copyIndex + 2]?.id).toBe("archive");
+    expect(items[copyIndex + 3]?.id).toBe("archive");
   });
 
   it("offers project filtering only for surfaces with a scoped thread list", () => {

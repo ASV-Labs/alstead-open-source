@@ -129,6 +129,20 @@ checkpoints but cannot roll back its conversation. The [checkpoint boundary](./o
 therefore rejects revert before touching files. Native permission and question option IDs must
 also survive normalization; a display label is not necessarily a valid reply.
 
+### Claude Code Auto mode & Advisor compatibility (Jan–Feb 2027)
+
+- **Experimental Advisor default-off (Jan 5, 2027):** Anthropic's Claude Code disables the
+  experimental advisor tool by default starting January 5, 2027. `ClaudeCapabilitiesProbe` does not
+  assume advisor is enabled, and `ClaudeAdapterV2` treats `advisor_tool_result` blocks as optional
+  typed content blocks when present.
+- **Auto mode gateway requirement (Feb 16, 2027):** When a thread uses `runtimeMode: "auto"`,
+  `ClaudeAdapterV2` passes `permissionMode: "auto"` to `@anthropic-ai/claude-agent-sdk`. Starting
+  February 16, 2027, older Claude Code CLIs or third-party `ANTHROPIC_BASE_URL` gateway proxies that
+  have not updated to support Auto mode's classifier/endpoint contract may reject
+  `permissionMode: "auto"`. `ClaudeAdapterV2` detects `permissionMode: "auto"` rejections on query
+  open, mode reset, stream exit, and result errors and surfaces actionable remediation guidance
+  (upgrade Claude Code / gateway proxy or switch to `approval-required` / `auto-accept-edits`).
+
 ## Attachments and stored history
 
 Attachments live outside the project workspace. The

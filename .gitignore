@@ -13,7 +13,9 @@ packages/*/dist
 .env.local
 build/
 .logs/
-release/
+release/*
+!release/homebrew/
+!release/homebrew/**
 release-mock/
 __pycache__/
 .haven
