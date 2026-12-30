@@ -4,6 +4,8 @@ import type {
   AuthClientMetadata,
   AuthEnvironmentScope,
   AuthGrantScope,
+  AuthIssueMcpClientResult,
+  AuthMcpClientAccess,
   AuthPairingCredentialResult,
   ServerAuthSessionMethod,
   AuthSessionId,
@@ -28,6 +30,7 @@ const PrimaryEnvironmentRequestOperation = Schema.Literals([
   "exchange-bootstrap-credential",
   "fetch-environment-descriptor",
   "create-pairing-credential",
+  "issue-mcp-client",
   "list-pairing-links",
   "revoke-pairing-link",
   "list-client-sessions",
@@ -376,6 +379,35 @@ export async function createServerPairingCredential(input?: {
   } catch (error) {
     throw PrimaryEnvironmentRequestError.fromCause({
       operation: "create-pairing-credential",
+      cause: error,
+    });
+  }
+}
+
+export async function issueServerMcpClientToken(input: {
+  readonly label: string;
+  readonly access?: AuthMcpClientAccess;
+  readonly ttlDays?: number;
+}): Promise<AuthIssueMcpClientResult> {
+  const trimmedLabel = input.label.trim();
+  try {
+    return await runPrimaryHttp(
+      PrimaryEnvironmentHttpClient.pipe(
+        Effect.flatMap((client) =>
+          client.auth.issueMcpClient({
+            headers: {},
+            payload: {
+              label: trimmedLabel,
+              ...(input.access !== undefined ? { access: input.access } : {}),
+              ...(input.ttlDays !== undefined ? { ttlDays: input.ttlDays } : {}),
+            },
+          }),
+        ),
+      ),
+    );
+  } catch (error) {
+    throw PrimaryEnvironmentRequestError.fromCause({
+      operation: "issue-mcp-client",
       cause: error,
     });
   }

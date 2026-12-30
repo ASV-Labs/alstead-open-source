@@ -481,6 +481,28 @@ export const AuthMcpClientAccess = Schema.Literals([
 ]);
 export type AuthMcpClientAccess = typeof AuthMcpClientAccess.Type;
 
+export const AuthIssueMcpClientInput = Schema.Struct({
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
+  access: Schema.optionalKey(AuthMcpClientAccess),
+  ttlDays: Schema.optionalKey(
+    Schema.Number.check(
+      Schema.isInt(),
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(365),
+    ),
+  ),
+});
+export type AuthIssueMcpClientInput = typeof AuthIssueMcpClientInput.Type;
+
+export const AuthIssueMcpClientResult = Schema.Struct({
+  sessionId: AuthSessionId,
+  label: TrimmedNonEmptyString,
+  access: AuthMcpClientAccess,
+  token: TrimmedNonEmptyString,
+  expiresAt: Schema.DateTimeUtc,
+});
+export type AuthIssueMcpClientResult = typeof AuthIssueMcpClientResult.Type;
+
 /** RFC 9728 metadata for an environment's `/mcp` resource. */
 export const AuthMcpProtectedResourceMetadata = Schema.Struct({
   resource: Schema.String,

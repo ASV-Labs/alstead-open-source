@@ -105,5 +105,7 @@ it.effect("a build without Alstead refuses connect entirely", () =>
     );
     const cli = makeCli({ cloudEnabled: false, signInEnabled: false });
     assert.isTrue(Exit.isFailure(yield* run(cli, ["connect", "login"])));
+    assert.isTrue(Exit.isSuccess(yield* run(cli, ["mcp-bridge", "--help"])));
+    assert.isTrue(Exit.isSuccess(yield* run(cli, ["mcp-call", "--help"])));
   }),
 );

@@ -11,7 +11,12 @@ import * as CliError from "effect/cli/CliError";
 
 import * as NetService from "@alstead/shared/Net";
 import packageJson from "../package.json" with { type: "json" };
-import { acpMcpBridgeCommand, acpMcpCallCommand } from "./cli/acpMcpBridge.ts";
+import {
+  acpMcpBridgeCommand,
+  acpMcpCallCommand,
+  mcpBridgeCommand,
+  mcpCallCommand,
+} from "./cli/acpMcpBridge.ts";
 import { authCommand } from "./cli/auth.ts";
 import { appCommand } from "./cli/app.ts";
 import { browserCommand } from "./cli/browser.ts";
@@ -91,6 +96,8 @@ export const makeCli = ({
       ),
       acpMcpBridgeCommand,
       acpMcpCallCommand,
+      mcpBridgeCommand,
+      mcpCallCommand,
       startCommand,
       serveCommand,
       appCommand,

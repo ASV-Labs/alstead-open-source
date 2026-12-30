@@ -8,6 +8,7 @@ export {
 export {
   createServerPairingCredential,
   isPrimaryEnvironmentPairingCredentialRejectedError,
+  issueServerMcpClientToken,
   peekPairingTokenFromUrl,
   PrimaryEnvironmentPairingCredentialRejectedError,
   PrimaryEnvironmentRequestError,

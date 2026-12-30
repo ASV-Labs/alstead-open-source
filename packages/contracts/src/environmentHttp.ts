@@ -16,6 +16,8 @@ import {
   AuthBrowserSessionResult,
   AuthClientSession,
   AuthCreatePairingCredentialInput,
+  AuthIssueMcpClientInput,
+  AuthIssueMcpClientResult,
   AuthMcpApprovalDecisionRequest,
   AuthMcpApprovalDetails,
   AuthMcpApprovalError,
@@ -127,6 +129,7 @@ export const EnvironmentInternalErrorReason = Schema.Literals([
   "access_token_issuance_failed",
   "websocket_ticket_issuance_failed",
   "pairing_credential_issuance_failed",
+  "mcp_client_issuance_failed",
   "pairing_links_load_failed",
   "pairing_link_revoke_failed",
   "client_sessions_load_failed",
@@ -213,6 +216,28 @@ export class EnvironmentOperationForbiddenError extends Schema.TaggedError<Envir
 
   override get message(): string {
     return `The environment refused this operation (${this.reason}).`;
+  }
+}
+
+export class EnvironmentRateLimitedError extends Schema.TaggedError<EnvironmentRateLimitedError>()(
+  "EnvironmentRateLimitedError",
+  {
+    code: Schema.Literal("rate_limited"),
+    reason: Schema.Literal("mcp_client_rate_limited"),
+    retryAfterSeconds: Schema.Number,
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 429 },
+) {
+  [HttpServerRespondable.symbol]() {
+    return HttpServerResponse.schemaJson(EnvironmentRateLimitedError)(this, {
+      status: 429,
+      headers: { "retry-after": String(Math.max(1, Math.ceil(this.retryAfterSeconds))) },
+    });
+  }
+
+  override get message(): string {
+    return `Too many requests (${this.reason}). Try again in ${Math.max(1, Math.ceil(this.retryAfterSeconds))}s.`;
   }
 }
 
@@ -360,6 +385,10 @@ const EnvironmentScopedOperationErrors = [
 const EnvironmentPairingCredentialErrors = [
   EnvironmentRequestInvalidError,
   ...EnvironmentScopedOperationErrors,
+] as const;
+const EnvironmentMcpClientIssuanceErrors = [
+  ...EnvironmentPairingCredentialErrors,
+  EnvironmentRateLimitedError,
 ] as const;
 const EnvironmentSessionRevokeErrors = [
   EnvironmentScopeRequiredError,
@@ -594,6 +623,14 @@ class EnvironmentAuthHttpApi extends HttpApiGroup.make("auth")
       headers: OptionalBearerHeaders,
       success: AuthOtherClientSessionsRevokeResult,
       error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("issueMcpClient", "/api/auth/mcp-clients", {
+      headers: OptionalBearerHeaders,
+      payload: AuthIssueMcpClientInput,
+      success: AuthIssueMcpClientResult,
+      error: EnvironmentMcpClientIssuanceErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 

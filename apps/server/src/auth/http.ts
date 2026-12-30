@@ -10,6 +10,7 @@ import {
   EnvironmentInternalError,
   type EnvironmentInternalErrorReason,
   EnvironmentOperationForbiddenError,
+  EnvironmentRateLimitedError,
   EnvironmentRequestInvalidError,
   type EnvironmentRequestInvalidReason,
   EnvironmentResourceNotFoundError,
@@ -23,9 +24,9 @@ import { parseOAuthScope } from "@alstead/shared/oauthScope";
 import { causeErrorTag } from "@alstead/shared/observability";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { identity } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Cookies from "effect/http/Cookies";
 import * as HttpEffect from "effect/http/HttpEffect";
@@ -37,6 +38,9 @@ import * as SessionStore from "./SessionStore.ts";
 import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/traceRelayRequest.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
 import { verifyRequestDpopProof } from "./dpop.ts";
+
+const MCP_CLIENT_ISSUE_WINDOW_MS = 60_000;
+const MCP_CLIENT_ISSUE_MAX_PER_WINDOW = 20;
 
 const CREDENTIAL_RESPONSE_HEADERS = {
   "cache-control": "no-store",
@@ -265,6 +269,38 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const sessions = yield* SessionStore.SessionStore;
+    const mcpClientIssueTimestamps = new Map<string, Array<number>>();
+
+    const consumeMcpClientIssueQuota = (issuerSessionId: string) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const cutoff = now - MCP_CLIENT_ISSUE_WINDOW_MS;
+        const prior = mcpClientIssueTimestamps.get(issuerSessionId) ?? [];
+        const recent = prior.filter((timestamp) => timestamp > cutoff);
+        if (recent.length >= MCP_CLIENT_ISSUE_MAX_PER_WINDOW) {
+          const oldest = recent[0] ?? now;
+          const retryAfterSeconds = Math.max(
+            1,
+            Math.ceil((oldest + MCP_CLIENT_ISSUE_WINDOW_MS - now) / 1000),
+          );
+          const traceId = yield* currentEnvironmentTraceId;
+          yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+            Effect.succeed(
+              HttpServerResponse.setHeader(response, "retry-after", String(retryAfterSeconds)),
+            ),
+          );
+          return yield* Effect.fail(
+            new EnvironmentRateLimitedError({
+              code: "rate_limited",
+              reason: "mcp_client_rate_limited",
+              retryAfterSeconds,
+              traceId,
+            }),
+          );
+        }
+        recent.push(now);
+        mcpClientIssueTimestamps.set(issuerSessionId, recent);
+      });
 
     return handlers
       .handle(
@@ -523,6 +559,48 @@ export const layer = HttpApiBuilder.group(
           },
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
             failEnvironmentInternal("client_session_revoke_failed", error),
+          ),
+        ),
+      )
+      .handle(
+        "issueMcpClient",
+        Effect.fn("environment.auth.issueMcpClient")(
+          function* (args) {
+            yield* annotateEnvironmentRequest(args.endpoint.name);
+            const session = yield* requireEnvironmentScope(AuthAccessWriteScope);
+            const access = args.payload.access ?? "read-only";
+            for (const requiredScope of EnvironmentAuth.mcpClientScopes(access)) {
+              if (!session.scopes.has(requiredScope)) {
+                return yield* failEnvironmentScopeRequired(requiredScope);
+              }
+            }
+            yield* consumeMcpClientIssueQuota(session.sessionId);
+            yield* appendCredentialResponseHeaders;
+            const issued = yield* serverAuth.issueMcpClientSession({
+              label: args.payload.label,
+              access,
+              client: { deviceType: "bot" },
+              ...(args.payload.ttlDays === undefined
+                ? {}
+                : { ttl: Duration.days(args.payload.ttlDays) }),
+            });
+            yield* Effect.logInfo("Issued MCP client token", {
+              sessionId: issued.sessionId,
+              label: args.payload.label,
+              access,
+              issuerSessionId: session.sessionId,
+              expiresAt: DateTime.formatIso(issued.expiresAt),
+            });
+            return {
+              sessionId: issued.sessionId,
+              label: args.payload.label,
+              access,
+              token: issued.token,
+              expiresAt: issued.expiresAt,
+            };
+          },
+          Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
+            failEnvironmentInternal("mcp_client_issuance_failed", error),
           ),
         ),
       );

@@ -1,7 +1,8 @@
 import * as Effect from "effect/Effect";
-import { Argument, Command } from "effect/cli";
+import * as Option from "effect/Option";
+import { Argument, Command, Flag } from "effect/cli";
 
-import { runAcpMcpCliFastPath } from "../mcp/AcpMcpStdioBridge.ts";
+import { runAcpMcpCliFastPath, runPublicMcpCliFastPath } from "../mcp/AcpMcpStdioBridge.ts";
 
 /**
  * `haven acp-mcp-bridge` — internal stdio MCP server that ACP agents spawn.
@@ -30,5 +31,72 @@ export const acpMcpCallCommand = Command.make("acp-mcp-call", {
   Command.unlisted,
   Command.withHandler(({ tool, argumentsJson }) =>
     Effect.promise(() => runAcpMcpCliFastPath("acp-mcp-call", [tool, argumentsJson])),
+  ),
+);
+
+const publicUrlFlag = Flag.String("url").pipe(
+  Flag.optional,
+  Flag.withDescription(
+    "Workshop /mcp URL (defaults to ALSTEAD_WORKSHOP_MCP_URL or WORKSHOP_MCP_URL).",
+  ),
+);
+
+const publicTokenEnvFlag = Flag.String("token-env").pipe(
+  Flag.optional,
+  Flag.withDescription(
+    "Environment variable holding the scoped bearer token (defaults to ALSTEAD_WORKSHOP_MCP_TOKEN or WORKSHOP_MCP_TOKEN).",
+  ),
+);
+
+const buildPublicMcpArgs = (flags: {
+  readonly url: Option.Option<string>;
+  readonly tokenEnv: Option.Option<string>;
+  readonly extra?: ReadonlyArray<string>;
+}): ReadonlyArray<string> => [
+  ...(Option.isSome(flags.url) ? ["--url", flags.url.value] : []),
+  ...(Option.isSome(flags.tokenEnv) ? ["--token-env", flags.tokenEnv.value] : []),
+  ...(flags.extra ?? []),
+];
+
+/** Public stdio MCP bridge for external desktop/bot agents (Grokbot, Duet, Dot, Claude Desktop, Cursor). */
+export const mcpBridgeCommand = Command.make("mcp-bridge", {
+  url: publicUrlFlag,
+  tokenEnv: publicTokenEnvFlag,
+}).pipe(
+  Command.withDescription(
+    "Run a stdio MCP server forwarding to a Workshop /mcp endpoint using a scoped bearer token.",
+  ),
+  Command.withHandler((flags) =>
+    Effect.promise(() => runPublicMcpCliFastPath("mcp-bridge", buildPublicMcpArgs(flags))).pipe(
+      Effect.asVoid,
+    ),
+  ),
+);
+
+/** Public one-shot MCP tool caller for shell-only external agents and scripts. */
+export const mcpCallCommand = Command.make("mcp-call", {
+  url: publicUrlFlag,
+  tokenEnv: publicTokenEnvFlag,
+  tool: Argument.String("tool").pipe(Argument.withDescription("MCP tool name to invoke.")),
+  argumentsJson: Argument.String("arguments-json").pipe(
+    Argument.optional,
+    Argument.withDescription("JSON object of tool arguments (defaults to '{}')."),
+  ),
+}).pipe(
+  Command.withDescription("Call one Alstead Workshop MCP tool and print JSON to stdout."),
+  Command.withHandler((flags) =>
+    Effect.promise(() =>
+      runPublicMcpCliFastPath(
+        "mcp-call",
+        buildPublicMcpArgs({
+          url: flags.url,
+          tokenEnv: flags.tokenEnv,
+          extra: [
+            flags.tool,
+            ...(Option.isSome(flags.argumentsJson) ? [flags.argumentsJson.value] : []),
+          ],
+        }),
+      ),
+    ).pipe(Effect.asVoid),
   ),
 );

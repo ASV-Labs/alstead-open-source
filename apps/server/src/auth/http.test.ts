@@ -155,6 +155,123 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
           expect(restrictedCookies).toHaveLength(1);
           expect(restrictedCookies[0]).toMatch(/^alstead_session_/);
           expect(restrictedCookies[0]).not.toContain("alstead_dev_session_");
+
+          // Admin session can issue a scoped MCP client token (defaults to read-only, no-store).
+          const mcpClientResponse = await environmentA.handler(
+            postJson(
+              "/api/auth/mcp-clients",
+              { label: "Grokbot", ttlDays: 90 },
+              { cookie: devCookieHeader },
+            ),
+            requestContext,
+          );
+          expect(mcpClientResponse.status).toBe(200);
+          expect(mcpClientResponse.headers.get("cache-control")).toBe("no-store");
+          const mcpClient = (await mcpClientResponse.json()) as {
+            sessionId: string;
+            label: string;
+            access: string;
+            token: string;
+            expiresAt: string;
+          };
+          expect(mcpClient.label).toBe("Grokbot");
+          expect(mcpClient.access).toBe("read-only");
+          expect(mcpClient.token.length).toBeGreaterThan(20);
+
+          // The MCP client token must NOT grant access to non-/mcp admin HTTP routes.
+          const mcpOnAdminRoute = await environmentA.handler(
+            new Request("http://127.0.0.1/api/auth/clients", {
+              headers: { authorization: `Bearer ${mcpClient.token}` },
+            }),
+            requestContext,
+          );
+          expect(mcpOnAdminRoute.status).toBe(401);
+
+          // A caller holding access:write + orchestration:read (without orchestration:write)
+          // can issue a read-only MCP token, but cannot escalate to full-access.
+          const limitedAdminPairingResponse = await environmentA.handler(
+            postJson(
+              "/api/auth/pairing-token",
+              { scopes: ["access:write", "orchestration:read"] },
+              { cookie: devCookieHeader },
+            ),
+            requestContext,
+          );
+          expect(limitedAdminPairingResponse.status).toBe(200);
+          const limitedPairing = (await limitedAdminPairingResponse.json()) as {
+            credential: string;
+          };
+          const limitedSessionResponse = await environmentA.handler(
+            postJson("/api/auth/browser-session", { credential: limitedPairing.credential }),
+            requestContext,
+          );
+          expect(limitedSessionResponse.status).toBe(200);
+          const limitedCookieHeader =
+            limitedSessionResponse.headers.getSetCookie()[0]?.split(";", 1)[0] ?? "";
+
+          const escalatedResponse = await environmentA.handler(
+            postJson(
+              "/api/auth/mcp-clients",
+              { label: "Escalated Bot", access: "full-access" },
+              { cookie: limitedCookieHeader },
+            ),
+            requestContext,
+          );
+          expect(escalatedResponse.status).toBe(403);
+
+          const matchingReadOnlyResponse = await environmentA.handler(
+            postJson(
+              "/api/auth/mcp-clients",
+              { label: "Reader Bot", access: "read-only" },
+              { cookie: limitedCookieHeader },
+            ),
+            requestContext,
+          );
+          expect(matchingReadOnlyResponse.status).toBe(200);
+
+          // Unauthenticated requests are rejected with 401.
+          const unauthenticatedMcpIssue = await environmentA.handler(
+            postJson("/api/auth/mcp-clients", { label: "Anonymous Bot" }),
+            requestContext,
+          );
+          expect(unauthenticatedMcpIssue.status).toBe(401);
+
+          // Malformed payloads (blank label, out-of-range ttlDays, invalid access) are rejected with 400.
+          for (const invalidPayload of [
+            { label: "   " },
+            { label: "Bad TTL Zero", ttlDays: 0 },
+            { label: "Bad TTL Large", ttlDays: 366 },
+            { label: "Bad Access", access: "superadmin" },
+          ]) {
+            const invalidResponse = await environmentA.handler(
+              postJson("/api/auth/mcp-clients", invalidPayload, { cookie: devCookieHeader }),
+              requestContext,
+            );
+            expect(invalidResponse.status).toBe(400);
+          }
+
+          // Per-session rate limit caps burst token minting (20 per minute -> 21st returns 429).
+          for (let attempt = 1; attempt < 20; attempt += 1) {
+            const okResponse = await environmentA.handler(
+              postJson(
+                "/api/auth/mcp-clients",
+                { label: `Burst Bot ${attempt}`, access: "read-only" },
+                { cookie: limitedCookieHeader },
+              ),
+              requestContext,
+            );
+            expect(okResponse.status).toBe(200);
+          }
+          const rateLimitedResponse = await environmentA.handler(
+            postJson(
+              "/api/auth/mcp-clients",
+              { label: "Burst Bot Overflow", access: "read-only" },
+              { cookie: limitedCookieHeader },
+            ),
+            requestContext,
+          );
+          expect(rateLimitedResponse.status).toBe(429);
+          expect(rateLimitedResponse.headers.get("retry-after")).toBeTruthy();
         }),
       ([environmentA, environmentB]) =>
         Effect.promise(() => Promise.all([environmentA.dispose(), environmentB.dispose()])),

@@ -102,6 +102,8 @@ import { GitHubRoutingSettings } from "./GitHubRoutingSettings";
 import { Input } from "../ui/input";
 import { AlsteadBoardSyncSettings } from "./AlsteadBoardSyncSettings";
 import { CoworkSettingsSection } from "./CoworkSettingsSection";
+import { ExternalAgentConnectDialog } from "./ExternalAgentConnectDialog";
+import { resolveWorkshopMcpUrl } from "./ExternalAgentConnectDialog.logic";
 import { CommandShortcut } from "../ui/command";
 import {
   Autocomplete,
@@ -1521,6 +1523,7 @@ function SavedBackendListRow({
 }: SavedBackendListRowProps) {
   const [routesOpen, setRoutesOpen] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
+  const [externalAgentOpen, setExternalAgentOpen] = useState(false);
   const environmentId = environment.environmentId;
   const unsupported = environment.connection.phase === "unsupported";
   const enabled = environment.entry.enabled && !unsupported;
@@ -1558,7 +1561,7 @@ function SavedBackendListRow({
       toastManager.add({
         type: "success",
         title: "MCP URL copied",
-        description: `Add it to an agent, e.g. claude mcp add --transport http t3 ${url}`,
+        description: `Add it to an agent, e.g. claude mcp add --transport http alstead-workshop ${url}`,
       });
     },
     onError: (error) => {
@@ -1802,7 +1805,12 @@ function SavedBackendListRow({
             {routesOpen ? "Hide routes" : "Routes"}
           </MenuItem>
           {mcpUrl ? (
-            <MenuItem onClick={() => copyMcpUrl(mcpUrl, { url: mcpUrl })}>Copy MCP URL</MenuItem>
+            <>
+              <MenuItem onClick={() => setExternalAgentOpen(true)}>
+                Connect external agent…
+              </MenuItem>
+              <MenuItem onClick={() => copyMcpUrl(mcpUrl, { url: mcpUrl })}>Copy MCP URL</MenuItem>
+            </>
           ) : null}
           {errorTraceId ? (
             <MenuItem onClick={() => copyTraceId(errorTraceId)}>Copy trace ID</MenuItem>
@@ -1813,6 +1821,15 @@ function SavedBackendListRow({
           </MenuItem>
         </MenuPopup>
       </Menu>
+      {mcpUrl ? (
+        <ExternalAgentConnectDialog
+          open={externalAgentOpen}
+          onOpenChange={setExternalAgentOpen}
+          environmentLabel={environment.label}
+          mcpUrl={mcpUrl}
+          canIssueToken={false}
+        />
+      ) : null}
     </EnvironmentRow>
   );
 }
@@ -2204,6 +2221,17 @@ export function ConnectionsSettings() {
   const desktopServerExposureState = desktopNetworkAccess.data?.serverExposureState ?? null;
   const desktopAdvertisedEndpoints =
     desktopNetworkAccess.data?.advertisedEndpoints ?? EMPTY_ADVERTISED_ENDPOINTS;
+  const [primaryExternalAgentOpen, setPrimaryExternalAgentOpen] = useState(false);
+  const primaryMcpUrl = useMemo(() => {
+    const preferredEndpoint =
+      desktopAdvertisedEndpoints.find((endpoint) => endpoint.httpBaseUrl.startsWith("https://")) ??
+      desktopAdvertisedEndpoints[0];
+    const baseUrl =
+      preferredEndpoint?.httpBaseUrl ??
+      primaryEnvironment?.displayUrl ??
+      (typeof window !== "undefined" ? window.location.origin : null);
+    return resolveWorkshopMcpUrl(baseUrl);
+  }, [desktopAdvertisedEndpoints, primaryEnvironment?.displayUrl]);
   const desktopServerExposureError =
     desktopServerExposureMutationError ?? desktopNetworkAccess.error;
   const desktopAccessManagementError =
@@ -3626,19 +3654,47 @@ export function ConnectionsSettings() {
               </>
             ) : null}
             {primaryEnvironment ? (
-              <details className="group px-3 sm:px-4">
-                <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-                  Permissions
-                  <ChevronRightIcon
-                    aria-hidden
-                    className="size-3 text-muted-foreground group-open:rotate-90"
-                  />
-                </summary>
-                <SessionPermissions
-                  environmentId={primaryEnvironment.environmentId}
-                  connected={primaryEnvironment.connection.phase === "connected"}
+              <>
+                <SettingsRow
+                  title="External agents (MCP)"
+                  description="Connect Grokbot, Duet, Dot, Claude Code, Codex, or any MCP agent to this computer."
+                  control={
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => setPrimaryExternalAgentOpen(true)}
+                    >
+                      Connect agent…
+                    </Button>
+                  }
                 />
-              </details>
+                <ExternalAgentConnectDialog
+                  open={primaryExternalAgentOpen}
+                  onOpenChange={setPrimaryExternalAgentOpen}
+                  environmentLabel={
+                    primaryEnvironment.label ?? (desktopBridge ? "This computer" : "Host computer")
+                  }
+                  mcpUrl={primaryMcpUrl}
+                  canIssueToken={canWriteAccess}
+                  {...(currentSessionScopes !== null
+                    ? { delegatableScopes: currentSessionScopes }
+                    : {})}
+                />
+                <details className="group px-3 sm:px-4">
+                  <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                    Permissions
+                    <ChevronRightIcon
+                      aria-hidden
+                      className="size-3 text-muted-foreground group-open:rotate-90"
+                    />
+                  </summary>
+                  <SessionPermissions
+                    environmentId={primaryEnvironment.environmentId}
+                    connected={primaryEnvironment.connection.phase === "connected"}
+                  />
+                </details>
+              </>
             ) : null}
           </SettingsSection>
 

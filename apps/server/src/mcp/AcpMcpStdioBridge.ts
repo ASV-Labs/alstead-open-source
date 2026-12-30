@@ -95,6 +95,7 @@ export function callAcpMcpTool(
           try: () =>
             fetchImplementation(options.endpoint, {
               method: "POST",
+              redirect: "error",
               headers: {
                 "content-type": "application/json",
                 accept: "application/json, text/event-stream",
@@ -199,6 +200,7 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
           try: () =>
             fetchImplementation(options.endpoint, {
               method: "POST",
+              redirect: "error",
               headers: {
                 "content-type": "application/json",
                 accept: "application/json, text/event-stream",
@@ -364,4 +366,291 @@ export async function runAcpMcpCliFastPath(
     }),
   );
   process.stdout.write(`${JSON.stringify(result)}\n`);
+}
+
+const DEFAULT_PUBLIC_URL_ENV_VARS = ["ALSTEAD_WORKSHOP_MCP_URL", "WORKSHOP_MCP_URL"] as const;
+const DEFAULT_PUBLIC_TOKEN_ENV_VARS = ["ALSTEAD_WORKSHOP_MCP_TOKEN", "WORKSHOP_MCP_TOKEN"] as const;
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  if (normalized === "localhost" || normalized.endsWith(".localhost") || normalized === "::1") {
+    return true;
+  }
+  const octets = normalized.split(".");
+  if (octets.length === 4 && octets[0] === "127") {
+    return octets.every(
+      (octet) => /^\d+$/.test(octet) && Number(octet) >= 0 && Number(octet) <= 255,
+    );
+  }
+  return false;
+}
+
+export function normalizeBearerAuthorization(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return "";
+  if (/^bearer(?:\s+|$)/i.test(trimmed)) {
+    const token = trimmed.replace(/^bearer\s*/i, "").trim();
+    return token.length > 0 ? `Bearer ${token}` : "";
+  }
+  return `Bearer ${trimmed}`;
+}
+
+export type ParsedPublicMcpCliArgs =
+  | {
+      readonly ok: true;
+      readonly help: boolean;
+      readonly url?: string;
+      readonly tokenEnv?: string;
+      readonly positionals: ReadonlyArray<string>;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+    };
+
+export function parsePublicMcpCliArgs(args: ReadonlyArray<string>): ParsedPublicMcpCliArgs {
+  let url: string | undefined;
+  let tokenEnv: string | undefined;
+  let help = false;
+  const positionals: Array<string> = [];
+  let stopFlags = false;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!stopFlags && arg === "--") {
+      stopFlags = true;
+      continue;
+    }
+    if (!stopFlags && (arg === "--help" || arg === "-h")) {
+      help = true;
+      continue;
+    }
+    if (!stopFlags && (arg === "--url" || arg.startsWith("--url="))) {
+      const value = arg === "--url" ? args[++index] : arg.slice("--url=".length);
+      if (value === undefined || value.trim().length === 0) {
+        return { ok: false, error: "--url requires a Workshop /mcp URL." };
+      }
+      url = value.trim();
+      continue;
+    }
+    if (!stopFlags && (arg === "--token-env" || arg.startsWith("--token-env="))) {
+      const value = arg === "--token-env" ? args[++index] : arg.slice("--token-env=".length);
+      if (value === undefined || value.trim().length === 0) {
+        return { ok: false, error: "--token-env requires an environment variable name." };
+      }
+      tokenEnv = value.trim();
+      continue;
+    }
+    if (!stopFlags && arg.startsWith("-")) {
+      return { ok: false, error: `Unknown option: ${arg}` };
+    }
+    positionals.push(arg);
+  }
+
+  return {
+    ok: true,
+    help,
+    ...(url !== undefined ? { url } : {}),
+    ...(tokenEnv !== undefined ? { tokenEnv } : {}),
+    positionals,
+  };
+}
+
+export type ResolvedPublicMcpConfig =
+  | {
+      readonly ok: true;
+      readonly endpoint: string;
+      readonly authorization: string;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+    };
+
+export function resolvePublicMcpConfig(input: {
+  readonly url?: string;
+  readonly tokenEnv?: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}): ResolvedPublicMcpConfig {
+  const rawUrl =
+    input.url ??
+    DEFAULT_PUBLIC_URL_ENV_VARS.map((name) => input.env[name]?.trim()).find(
+      (value): value is string => Boolean(value),
+    );
+  if (!rawUrl) {
+    return {
+      ok: false,
+      error: `Missing Workshop MCP URL. Pass --url <https://.../mcp> or set ${DEFAULT_PUBLIC_URL_ENV_VARS.join(" or ")}.`,
+    };
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    return {
+      ok: false,
+      error: "Invalid Workshop MCP URL. Expected an https:// URL (or http:// for loopback hosts).",
+    };
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    return {
+      ok: false,
+      error: "Workshop MCP URL must use https:// (or http:// for loopback hosts only).",
+    };
+  }
+  if (parsedUrl.protocol === "http:" && !isLoopbackHostname(parsedUrl.hostname)) {
+    return {
+      ok: false,
+      error:
+        "Refusing unencrypted http:// URL for a non-loopback host; use https:// (plain http:// is allowed only for loopback hosts).",
+    };
+  }
+
+  let rawToken: string | undefined;
+  if (input.tokenEnv !== undefined) {
+    rawToken = input.env[input.tokenEnv];
+    if (!rawToken || rawToken.trim().length === 0) {
+      return {
+        ok: false,
+        error: `Environment variable ${input.tokenEnv} is not set or empty.`,
+      };
+    }
+  } else {
+    rawToken = DEFAULT_PUBLIC_TOKEN_ENV_VARS.map((name) => input.env[name]).find(
+      (value): value is string => Boolean(value && value.trim().length > 0),
+    );
+    if (!rawToken) {
+      return {
+        ok: false,
+        error: `Missing Workshop MCP token. Set ${DEFAULT_PUBLIC_TOKEN_ENV_VARS.join(" or ")} (or pass --token-env <VAR>).`,
+      };
+    }
+  }
+
+  const authorization = normalizeBearerAuthorization(rawToken);
+  if (authorization.length === 0) {
+    return { ok: false, error: "Workshop MCP token is empty." };
+  }
+
+  return {
+    ok: true,
+    endpoint: parsedUrl.toString(),
+    authorization,
+  };
+}
+
+function publicMcpUsage(command: "mcp-bridge" | "mcp-call"): string {
+  if (command === "mcp-bridge") {
+    return [
+      "Usage: alstead mcp-bridge [--url <https://.../mcp>] [--token-env <VAR>]",
+      "",
+      "Runs a stdio MCP server forwarding to a Workshop /mcp endpoint.",
+      "Defaults: ALSTEAD_WORKSHOP_MCP_URL / WORKSHOP_MCP_URL and ALSTEAD_WORKSHOP_MCP_TOKEN / WORKSHOP_MCP_TOKEN.",
+      "",
+    ].join("\n");
+  }
+  return [
+    "Usage: alstead mcp-call [--url <https://.../mcp>] [--token-env <VAR>] <tool> [arguments-json]",
+    "",
+    "Calls one Workshop MCP tool and prints JSON to stdout.",
+    "Defaults: ALSTEAD_WORKSHOP_MCP_URL / WORKSHOP_MCP_URL and ALSTEAD_WORKSHOP_MCP_TOKEN / WORKSHOP_MCP_TOKEN.",
+    "",
+  ].join("\n");
+}
+
+/**
+ * Argv runner for `alstead mcp-bridge` and `alstead mcp-call`. Reads the scoped
+ * bearer token from an environment variable so credentials never appear on argv.
+ */
+export async function runPublicMcpCliFastPath(
+  command: "mcp-bridge" | "mcp-call",
+  args: ReadonlyArray<string>,
+  deps?: {
+    readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly input?: NodeJS.ReadableStream;
+    readonly output?: { readonly write: (chunk: string) => unknown };
+    readonly stderr?: { readonly write: (chunk: string) => unknown };
+    readonly fetchImplementation?: typeof fetch;
+  },
+): Promise<number> {
+  const env = deps?.env ?? process.env;
+  const output = deps?.output ?? process.stdout;
+  const stderr = deps?.stderr ?? process.stderr;
+  const input = deps?.input ?? process.stdin;
+
+  const parsed = parsePublicMcpCliArgs(args);
+  if (!parsed.ok) {
+    stderr.write(`${command}: ${parsed.error}\n`);
+    if (deps === undefined) process.exitCode = 2;
+    return 2;
+  }
+  if (parsed.help) {
+    output.write(publicMcpUsage(command));
+    return 0;
+  }
+
+  const config = resolvePublicMcpConfig({
+    ...(parsed.url !== undefined ? { url: parsed.url } : {}),
+    ...(parsed.tokenEnv !== undefined ? { tokenEnv: parsed.tokenEnv } : {}),
+    env,
+  });
+  if (!config.ok) {
+    stderr.write(`${command}: ${config.error}\n`);
+    if (deps === undefined) process.exitCode = 2;
+    return 2;
+  }
+
+  if (command === "mcp-bridge") {
+    if (parsed.positionals.length > 0) {
+      stderr.write(`mcp-bridge does not take positional arguments.\n`);
+      if (deps === undefined) process.exitCode = 2;
+      return 2;
+    }
+    await Effect.runPromise(
+      runAcpMcpStdioBridge({
+        endpoint: config.endpoint,
+        authorization: config.authorization,
+        input,
+        output,
+        ...(deps?.fetchImplementation ? { fetchImplementation: deps.fetchImplementation } : {}),
+      }),
+    );
+    return 0;
+  }
+
+  const [tool, argumentsJson = "{}"] = parsed.positionals;
+  if (!tool) {
+    stderr.write("mcp-call requires <tool> and optional [arguments-json].\n");
+    if (deps === undefined) process.exitCode = 2;
+    return 2;
+  }
+  let parsedArgs: unknown;
+  try {
+    parsedArgs = JSON.parse(argumentsJson);
+  } catch {
+    stderr.write("mcp-call arguments must be valid JSON.\n");
+    if (deps === undefined) process.exitCode = 2;
+    return 2;
+  }
+  if (typeof parsedArgs !== "object" || parsedArgs === null || Array.isArray(parsedArgs)) {
+    stderr.write("mcp-call arguments must be a JSON object.\n");
+    if (deps === undefined) process.exitCode = 2;
+    return 2;
+  }
+
+  const result = await Effect.runPromise(
+    callAcpMcpTool({
+      endpoint: config.endpoint,
+      authorization: config.authorization,
+      tool,
+      arguments: parsedArgs as Record<string, unknown>,
+      ...(deps?.fetchImplementation ? { fetchImplementation: deps.fetchImplementation } : {}),
+    }),
+  );
+  output.write(`${JSON.stringify(result)}\n`);
+  return 0;
 }
