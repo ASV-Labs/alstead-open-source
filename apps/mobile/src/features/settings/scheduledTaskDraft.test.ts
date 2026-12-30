@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  DEFAULT_RUNTIME_MODE,
   DEFAULT_SERVER_SETTINGS,
   type ServerConfig,
   ProviderDriverKind,
@@ -257,8 +258,10 @@ describe("editing scheduled task branch settings", () => {
   });
 });
 
-it("continues to default newly created tasks to origin", () => {
-  expect(createDraft(null, null).startFromOrigin).toBe(true);
+it("continues to default newly created tasks to origin and approval-required runtime mode", () => {
+  const draft = createDraft(null, null);
+  expect(draft.startFromOrigin).toBe(true);
+  expect(draft.runtimeMode).toBe(DEFAULT_RUNTIME_MODE);
 });
 
 describe("scheduled task model defaults", () => {

@@ -19,6 +19,7 @@
  * @module inference/InferenceGateway
  */
 import {
+  DEFAULT_TASK_ROUTING_POLICY,
   type InferenceApiProtocol,
   type InferenceRequestPurpose,
   InferenceServerId,
@@ -29,6 +30,7 @@ import {
   type RouteTaskInput,
   type RoutingReceipt,
   type RunId,
+  type TaskRoutingPolicy,
   type UnifiedMemoryTelemetry,
 } from "@alstead/contracts";
 import * as Clock from "effect/Clock";
@@ -95,6 +97,7 @@ export const isAutoJevModelId = (model: string): boolean =>
 export interface SharedTaskRoutingRuntime {
   readonly router: TaskModelRouter.TaskModelRouter["Service"];
   readonly telemetry?: LocalComputeTelemetry.LocalComputeTelemetry["Service"];
+  readonly onUsageLimitFailover?: (decision: TaskModelRouter.UsageLimitFailoverDecision) => void;
 }
 
 let sharedTaskRoutingRuntime: SharedTaskRoutingRuntime | undefined;
@@ -157,6 +160,9 @@ const DROPPED_RESPONSE_HEADERS = new Set([
   "x-alstead-cloud-fallback-endpoint",
   "x-alstead-memory-guardrail",
   "x-alstead-protocol-bridge",
+  "x-alstead-failover-reason",
+  "x-alstead-failover-from",
+  "x-alstead-failover-to",
 ]);
 
 /**
@@ -2705,6 +2711,7 @@ const make = Effect.gen(function* () {
     const sentinelInitiallyRequested =
       prepared.parsed !== undefined && isAutoJevModelId(prepared.model);
     let autoRoutingAttempted = false;
+    let activePolicy: TaskRoutingPolicy = DEFAULT_TASK_ROUTING_POLICY;
 
     if (
       prepared.parsed !== undefined &&
@@ -2714,6 +2721,7 @@ const make = Effect.gen(function* () {
         activeRouter !== undefined
           ? yield* activeRouter.getPolicy
           : yield* activeTelemetry!.getPolicy();
+      activePolicy = policy;
       const sentinelRequested = sentinelInitiallyRequested;
       const shouldRoute = sentinelRequested
         ? policy.enabled
@@ -3217,10 +3225,237 @@ const make = Effect.gen(function* () {
           readonly body: string;
         }
       | undefined;
+    let pendingFailover:
+      | {
+          readonly reason: InferenceRouting.FailoverReason;
+          readonly from: InferenceServerId;
+        }
+      | undefined;
+
+    const recordFailoverHeaders = (
+      reason: InferenceRouting.FailoverReason,
+      from: InferenceServerId,
+      to: InferenceServerId,
+    ) => {
+      extraResponseHeaders["x-alstead-failover-reason"] = reason;
+      extraResponseHeaders["x-alstead-failover-from"] = from;
+      extraResponseHeaders["x-alstead-failover-to"] = to;
+    };
+
+    const failoverPolicyHeader = request.headers["x-alstead-failover-policy"]?.trim().toLowerCase();
+    const usageLimitLocalFailoverOptIn =
+      failoverPolicyHeader === "none" || failoverPolicyHeader === "off"
+        ? false
+        : failoverPolicyHeader === "local-lane" || autoRoutingAttempted;
+
+    const tryUsageLimitLocalFailover = Effect.fnUntraced(function* (
+      failedServerId: InferenceServerId,
+      attemptedCount: number,
+    ) {
+      if (
+        !usageLimitLocalFailoverOptIn ||
+        prepared.parsed === undefined ||
+        prepared.previousResponseId !== undefined
+      ) {
+        return undefined;
+      }
+      const excludedServerIds = new Set<InferenceServerId>(
+        plan.success.slice(0, attemptedCount).map((entry) => entry.serverId),
+      );
+      excludedServerIds.add(failedServerId);
+      const routingInput = extractTaskRoutingInput(protocol!, prepared.parsed);
+      const decision = TaskModelRouter.selectUsageLimitLocalFailover({
+        failedServerId,
+        failedModel: prepared.model,
+        excludedServerIds,
+        ...(routingReceipt !== undefined ? { preferredLane: routingReceipt.decidedLane } : {}),
+        prompt: routingInput.prompt,
+        ...(routingInput.history !== undefined ? { history: routingInput.history } : {}),
+        ...(routingInput.hasImageAttachments !== undefined
+          ? { hasImageAttachments: routingInput.hasImageAttachments }
+          : {}),
+        protocol: protocol!,
+        contextTokens: prepared.contextTokens,
+        policy: activePolicy,
+        servers: registrySnapshots,
+        ...(liveLoadedModels !== undefined ? { loadedModels: liveLoadedModels } : {}),
+        ...(liveMemory !== undefined ? { memory: liveMemory } : {}),
+        tokensPerSecond: getRecentDecodeTokensPerSecond(),
+      });
+      sharedTaskRoutingRuntime?.onUsageLimitFailover?.(decision);
+      if (
+        !decision.eligible ||
+        decision.targetServerId === null ||
+        decision.targetModel === null ||
+        decision.targetEndpoint === null
+      ) {
+        return undefined;
+      }
+      const targetServerId = decision.targetServerId;
+      const targetModel = decision.targetModel;
+      let targetBase = parseBaseUrl(decision.targetEndpoint);
+      let targetApiKey = "";
+      if (Option.isSome(settingsOption)) {
+        const currentSettings = yield* settingsOption.value.getSettings.pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        const configured = currentSettings?.inferenceServers[targetServerId];
+        if (configured !== undefined) {
+          if (!configured.enabled) return undefined;
+          const parsedConfigured = parseBaseUrl(configured.baseUrl);
+          if ("error" in parsedConfigured) return undefined;
+          targetBase = parsedConfigured;
+          targetApiKey = configured.apiKey.trim();
+        }
+      }
+      if ("error" in targetBase) return undefined;
+
+      const localPrepared = encodePreparedBody(
+        protocol!,
+        { ...prepared.parsed, model: targetModel },
+        undefined,
+        Math.ceil(estimateJsonBudgetChars(prepared.parsed) / 4),
+        undefined,
+        prepared.namespaces,
+      );
+      let localRoute = route;
+      let localUpstreamProtocol: InferenceApiProtocol = protocol!;
+      let localBodyBytes = localPrepared.body;
+      let localTranslatedResponsesToChat = false;
+      const localTargetSnapshot = registrySnapshots.find((s) => s.id === targetServerId);
+      if (
+        protocol === "responses" &&
+        localPrepared.parsed !== undefined &&
+        localTargetSnapshot?.apiProtocols !== undefined &&
+        !localTargetSnapshot.apiProtocols.includes("responses") &&
+        localTargetSnapshot.apiProtocols.includes("chat-completions")
+      ) {
+        const translatedChatBody = translateResponsesRequestToChatCompletions(localPrepared.parsed);
+        localBodyBytes = encodeJsonUint8Array(translatedChatBody);
+        localRoute = "chat/completions";
+        localUpstreamProtocol = "chat-completions";
+        localTranslatedResponsesToChat = true;
+      } else if (
+        protocol === "chat-completions" &&
+        localPrepared.parsed !== undefined &&
+        localTargetSnapshot?.engine?.toLowerCase().includes("ollama") === true
+      ) {
+        const hoisted = hoistToolImagesForChatCompletions(localPrepared.parsed);
+        if (hoisted !== undefined) {
+          localBodyBytes = encodeJsonUint8Array(hoisted);
+        }
+      }
+
+      const localAttempt = yield* Scope.fork(lifetime);
+      if (routing.acquireProbeLease !== undefined) {
+        const probeAllowed = yield* routing.acquireProbeLease(targetServerId, targetModel).pipe(
+          Scope.provide(localAttempt),
+          Effect.orElseSucceed(() => true),
+        );
+        if (!probeAllowed) {
+          yield* Scope.close(localAttempt, Exit.void);
+          return undefined;
+        }
+      }
+      const localAdmitted = yield* admission
+        .admit({ serverId: targetServerId, purpose, threadId: caller.threadId })
+        .pipe(Scope.provide(localAttempt), untilRevoked, Effect.result);
+      if (localAdmitted._tag === "Failure") {
+        yield* Scope.close(localAttempt, Exit.void);
+        if (localAdmitted.failure === REVOKED) {
+          return { revoked: true as const };
+        }
+        return undefined;
+      }
+
+      const localDispatchedAt = yield* Clock.currentTimeMillis;
+      yield* Ref.set(milestones, {
+        admittedAt: localDispatchedAt,
+        dispatchedAt: localDispatchedAt,
+      });
+      yield* Ref.set(served, { serverId: targetServerId, fallbackFrom: failedServerId });
+
+      const headerDeadlineMs = watchdogEnabled
+        ? FIRST_CONTENT_TIMEOUT_MS
+        : DEFAULT_RUN_MAX_DURATION_MS;
+      const localAnswered = yield* HttpClient.withScope(client)
+        .execute(
+          HttpClientRequest.post(`${targetBase.base}/${localRoute}`).pipe(
+            HttpClientRequest.setHeaders(upstreamHeaders(request, targetApiKey)),
+            HttpClientRequest.bodyUint8Array(localBodyBytes, "application/json"),
+          ),
+        )
+        .pipe(
+          untilRevoked,
+          Effect.timeoutOption(Duration.millis(headerDeadlineMs)),
+          Scope.provide(localAttempt),
+          Effect.result,
+        );
+
+      if (localAnswered._tag === "Failure") {
+        yield* Scope.close(localAttempt, Exit.void);
+        if (localAnswered.failure === REVOKED) {
+          return { revoked: true as const };
+        }
+        return undefined;
+      }
+      if (Option.isNone(localAnswered.success)) {
+        yield* Scope.close(localAttempt, Exit.void);
+        return undefined;
+      }
+      const localCandidate = localAnswered.success.value;
+      if (InferenceRouting.isTransientFailoverStatus(localCandidate.status)) {
+        yield* recordBreakerFailure(targetServerId, "transient_http");
+        yield* Scope.close(localAttempt, Exit.void);
+        return undefined;
+      }
+      if (localCandidate.status >= 200 && localCandidate.status < 300) {
+        yield* recordBreakerSuccess(targetServerId);
+      }
+      prepared = localPrepared;
+      effectiveRoute = localRoute;
+      effectiveUpstreamProtocol = localUpstreamProtocol;
+      translatedResponsesToChat = localTranslatedResponsesToChat;
+      if (localTranslatedResponsesToChat) {
+        extraResponseHeaders["x-alstead-protocol-bridge"] = "responses-to-chat-completions";
+      }
+      if (decision.receipt !== null) {
+        routingReceipt = decision.receipt;
+        if (activeRouter !== undefined) {
+          yield* activeRouter
+            .recordReceipt(decision.receipt)
+            .pipe(Effect.orElseSucceed(() => undefined));
+        }
+        if (activeTelemetry !== undefined) {
+          yield* activeTelemetry
+            .recordReceipt(decision.receipt)
+            .pipe(Effect.orElseSucceed(() => undefined));
+        }
+      }
+      recordFailoverHeaders("usage_limit", failedServerId, targetServerId);
+      return { revoked: false as const, response: localCandidate };
+    });
 
     for (const [index, target] of plan.success.entries()) {
       const next = plan.success[index + 1];
-      if (next !== undefined && !target.ready) continue;
+      if (next !== undefined && !target.ready) {
+        if (pendingFailover === undefined) {
+          let skipReason: InferenceRouting.FailoverReason = "server_not_ready";
+          if (routing.circuitState !== undefined) {
+            const state = yield* routing
+              .circuitState(target.serverId, prepared.model)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            const srvState = yield* routing
+              .circuitState(target.serverId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            if (state?.state === "open" || srvState?.state === "open") {
+              skipReason = "circuit_open";
+            }
+          }
+          pendingFailover = { reason: skipReason, from: target.serverId };
+        }
+        continue;
+      }
       yield* Ref.set(served, { serverId: target.serverId, fallbackFrom: target.fallbackFrom });
       // Fast-fail dead or blackholed local endpoints in <= 10s with the exact error cause
       // instead of hanging for the 5-minute generation first-content window.
@@ -3257,6 +3492,7 @@ const make = Effect.gen(function* () {
         if (!probeAllowed) {
           yield* Scope.close(attempt, Exit.void);
           if (next !== undefined) {
+            pendingFailover ??= { reason: "circuit_open", from: target.serverId };
             continue;
           }
           yield* finish("rejected");
@@ -3302,15 +3538,31 @@ const make = Effect.gen(function* () {
           const candidate = answered.success.value;
           // Pre-header failover on transient HTTP 429/502/503/504
           if (InferenceRouting.isTransientFailoverStatus(candidate.status)) {
+            const failReason =
+              InferenceRouting.classifyFailoverReason({ status: candidate.status }) ??
+              "upstream_unavailable";
             yield* recordBreakerFailure(target.serverId, "transient_http");
             if (next !== undefined) {
+              pendingFailover ??= { reason: failReason, from: target.serverId };
               yield* Scope.close(attempt, Exit.void);
               continue;
+            }
+            if (failReason === "usage_limit") {
+              yield* Scope.close(attempt, Exit.void);
+              const localFallback = yield* tryUsageLimitLocalFailover(target.serverId, index + 1);
+              if (localFallback?.revoked === true) return yield* revokedResponse;
+              if (localFallback !== undefined) {
+                upstream = localFallback.response;
+                break;
+              }
+            }
+            if (pendingFailover !== undefined && target.fallbackFrom !== null) {
+              recordFailoverHeaders(pendingFailover.reason, pendingFailover.from, target.serverId);
             }
             upstream = candidate;
             break;
           }
-          // Pre-header OOM inspection on HTTP 500 (e.g. Ollama / CUDA / Metal out-of-memory)
+          // Pre-header OOM & usage-limit inspection on HTTP 500
           if (candidate.status === 500) {
             const errBody = yield* candidate.text.pipe(
               Effect.timeoutOption(Duration.seconds(5)),
@@ -3320,12 +3572,31 @@ const make = Effect.gen(function* () {
               Effect.orElseSucceed(() => FALLBACK_UPSTREAM_500_BODY),
             );
             const isOom = InferenceRouting.isOomErrorBody(errBody);
+            const isUsageLimit = !isOom && InferenceRouting.isUsageLimitErrorBody(errBody);
             if (isOom) {
               yield* recordBreakerFailure(target.serverId, "oom");
               if (next !== undefined) {
+                pendingFailover ??= { reason: "oom", from: target.serverId };
                 yield* Scope.close(attempt, Exit.void);
                 continue;
               }
+            } else if (isUsageLimit) {
+              yield* recordBreakerFailure(target.serverId, "transient_http");
+              if (next !== undefined) {
+                pendingFailover ??= { reason: "usage_limit", from: target.serverId };
+                yield* Scope.close(attempt, Exit.void);
+                continue;
+              }
+              yield* Scope.close(attempt, Exit.void);
+              const localFallback = yield* tryUsageLimitLocalFailover(target.serverId, index + 1);
+              if (localFallback?.revoked === true) return yield* revokedResponse;
+              if (localFallback !== undefined) {
+                upstream = localFallback.response;
+                break;
+              }
+            }
+            if (pendingFailover !== undefined && target.fallbackFrom !== null) {
+              recordFailoverHeaders(pendingFailover.reason, pendingFailover.from, target.serverId);
             }
             bufferedErrorResponse = {
               status: candidate.status,
@@ -3337,11 +3608,15 @@ const make = Effect.gen(function* () {
           if (candidate.status >= 200 && candidate.status < 300) {
             yield* recordBreakerSuccess(target.serverId);
           }
+          if (pendingFailover !== undefined && target.fallbackFrom !== null) {
+            recordFailoverHeaders(pendingFailover.reason, pendingFailover.from, target.serverId);
+          }
           upstream = candidate;
           break;
         }
         yield* recordBreakerFailure(target.serverId, "transport");
         if (next !== undefined) {
+          pendingFailover ??= { reason: "upstream_unavailable", from: target.serverId };
           yield* Scope.close(attempt, Exit.void);
           continue;
         }
@@ -3367,6 +3642,11 @@ const make = Effect.gen(function* () {
         yield* finish("failed");
         return errorResponse(502, "upstream_error", describeUpstreamError(answered.failure));
       }
+      pendingFailover ??= {
+        reason:
+          InferenceRouting.classifyFailoverReason({ error: answered.failure }) ?? "connect_error",
+        from: target.serverId,
+      };
       yield* Scope.close(attempt, Exit.void);
     }
 

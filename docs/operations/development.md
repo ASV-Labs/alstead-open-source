@@ -151,6 +151,21 @@ DMGs default to the host architecture. Use `--arch` to choose another target and
 to retain packaging files for inspection. Run `vp run dist:desktop:artifact --help` for other
 options.
 
+### Homebrew Cask
+
+The macOS Homebrew Cask manifest template lives at `release/homebrew/alstead-workshop.rb` and
+is rendered/validated by `scripts/generate-homebrew-cask.ts` using the desktop package version
+and `arm64`/`x64` `.dmg` SHA-256 digests:
+
+```sh
+node scripts/generate-homebrew-cask.ts \
+  --arm64-dmg release/Alstead-Workshop-<version>-arm64.dmg \
+  --x64-dmg release/Alstead-Workshop-<version>-x64.dmg
+```
+
+Pass `--check` to verify `release/homebrew/alstead-workshop.rb` matches the expected output
+before publishing a release tap update.
+
 ### In-app updates
 
 A build checks for updates only if it was built with a feed. Without one, the desktop app's

@@ -11,6 +11,8 @@ import { TestClock } from "effect/testing";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
+import * as HostProcess from "@alstead/shared/HostProcess";
+import { symlinksSupported } from "@alstead/shared/testing/symlinks";
 
 const layerTest = Layer.empty.pipe(
   Layer.provideMerge(
@@ -532,6 +534,53 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         expect(resolved).not.toBeNull();
         expect(resolved).toBe((yield* Path.Path).join(cwd, "public", "brand", "logo.svg"));
       }),
+    );
+
+    it.effect.skipIf(!symlinksSupported)(
+      "rejects symlinked workspace favicons, symlinked source files, and sensitive external overrides",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+
+          const cwd = yield* makeTempDir;
+          const outside = yield* makeTempDir;
+          const outsideIcon = path.join(outside, "outside.svg");
+          yield* fileSystem.writeFileString(outsideIcon, "<svg>outside</svg>");
+
+          // 1. Symlinked well-known workspace candidate escaping root.
+          yield* fileSystem.symlink(outsideIcon, path.join(cwd, "favicon.svg"));
+          expect(yield* resolver.resolvePath(cwd)).toBeNull();
+
+          // 2. Symlinked workspace directory escaping root for alstead.json iconPath.
+          const linkedDir = path.join(cwd, "brand");
+          yield* fileSystem.symlink(outside, linkedDir);
+          yield* writeTextFile(cwd, "alstead.json", '{ "iconPath": "brand/outside.svg" }');
+          expect(yield* resolver.resolvePath(cwd)).toBeNull();
+
+          // 3. Symlinked icon source HTML file escaping root.
+          const outsideHtml = path.join(outside, "index.html");
+          yield* fileSystem.writeFileString(outsideHtml, '<link rel="icon" href="/favicon.svg">');
+          yield* fileSystem.symlink(outsideHtml, path.join(cwd, "index.html"));
+          expect(yield* resolver.resolvePath(cwd)).toBeNull();
+
+          // 4. External filesystem override pointing to a symlink or sensitive host path.
+          const externalSymlink = path.join(outside, "link.png");
+          yield* fileSystem.symlink(outsideIcon, externalSymlink);
+          expect(yield* resolver.resolvePath(cwd, externalSymlink)).toBeNull();
+
+          const fakeHome = yield* makeTempDir;
+          const sshDir = path.join(fakeHome, ".ssh");
+          yield* fileSystem.makeDirectory(sshDir, { recursive: true });
+          const sensitiveExternal = path.join(sshDir, "icon.png");
+          yield* fileSystem.writeFileString(sensitiveExternal, "secret");
+          expect(
+            yield* resolver
+              .resolvePath(cwd, sensitiveExternal)
+              .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome)),
+          ).toBeNull();
+        }),
     );
   });
 });

@@ -74,6 +74,24 @@ const OOM_ERROR_PATTERNS: ReadonlyArray<RegExp> = [
   /failed to allocate (?:kv|memory|buffer|tensor|vram)/i,
 ];
 
+const USAGE_LIMIT_ERROR_PATTERNS: ReadonlyArray<RegExp> = [
+  /usage_limit_exhausted/i,
+  /rate_limit_exceeded/i,
+  /insufficient_quota/i,
+  /quota_exceeded/i,
+  /too many requests/i,
+  /\busage limit\b/i,
+  /\brate limit\b/i,
+];
+
+export type FailoverReason =
+  | "usage_limit"
+  | "oom"
+  | "upstream_unavailable"
+  | "connect_error"
+  | "circuit_open"
+  | "server_not_ready";
+
 function findErrorCode(error: unknown): string | undefined {
   let current: unknown = error;
   for (let depth = 0; depth < 6 && typeof current === "object" && current !== null; depth += 1) {
@@ -127,6 +145,44 @@ export function isOomErrorBody(body: string): boolean {
   return OOM_ERROR_PATTERNS.some((pattern) => pattern.test(body));
 }
 
+/** True when an upstream error body indicates a provider usage-limit / rate-limit / quota exhaustion. */
+export function isUsageLimitErrorBody(body: string): boolean {
+  if (!body.trim()) return false;
+  return USAGE_LIMIT_ERROR_PATTERNS.some((pattern) => pattern.test(body));
+}
+
+/** Classifies why a pre-header failover occurred for structured headers and receipts. */
+export function classifyFailoverReason(input: {
+  readonly status?: number;
+  readonly errorBody?: string;
+  readonly error?: unknown;
+}): FailoverReason | null {
+  if (input.status === 429) {
+    return "usage_limit";
+  }
+  if (
+    input.status !== undefined &&
+    (input.status === 402 || input.status === 500 || input.status === 503) &&
+    input.errorBody !== undefined &&
+    isUsageLimitErrorBody(input.errorBody)
+  ) {
+    return "usage_limit";
+  }
+  if (input.status === 500 && input.errorBody !== undefined && isOomErrorBody(input.errorBody)) {
+    return "oom";
+  }
+  if (input.status === 502 || input.status === 503 || input.status === 504) {
+    return "upstream_unavailable";
+  }
+  if (
+    input.error !== undefined &&
+    (isPreDispatchFailure(input.error) || isConnectTimeoutFailure(input.error))
+  ) {
+    return "connect_error";
+  }
+  return null;
+}
+
 /**
  * True when an upstream HTTP status (and optional error body for HTTP 500) is eligible for
  * automatic pre-header failover to the next healthy compatible server/model.
@@ -134,7 +190,7 @@ export function isOomErrorBody(body: string): boolean {
 export function isTransientFailoverStatus(status: number, errorBody?: string): boolean {
   if (TRANSIENT_FAILOVER_STATUSES.has(status)) return true;
   if (status === 500 && errorBody !== undefined) {
-    return isOomErrorBody(errorBody);
+    return isOomErrorBody(errorBody) || isUsageLimitErrorBody(errorBody);
   }
   return false;
 }

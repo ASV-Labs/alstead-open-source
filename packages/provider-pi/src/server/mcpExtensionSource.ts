@@ -79,7 +79,7 @@ function runtimeMode(): RuntimeMode {
     value === "auto" ||
     value === "full-access"
     ? value
-    : "full-access";
+    : "approval-required";
 }
 
 function toolInputSummary(input: unknown): string {

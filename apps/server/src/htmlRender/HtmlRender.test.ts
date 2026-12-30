@@ -9,6 +9,7 @@ import {
   htmlRenderTheme,
 } from "@alstead/shared/htmlRender";
 import { T3_CODE_DARK_THEME_COLORS } from "@alstead/shared/themePalettes";
+import { symlinksSupported } from "@alstead/shared/testing/symlinks";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Base64 from "effect/encoding/Base64";
@@ -175,6 +176,50 @@ describe("HtmlRender", () => {
         scripted,
       ]);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "rejects leaf symlinks, .git metadata paths, and sensitive host paths when inlining images",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const htmlRender = yield* HtmlRender.HtmlRender;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-symlink-" });
+        const realPng = path.join(directory, "real.png");
+        yield* fileSystem.writeFile(realPng, PNG_BYTES);
+        const leafLink = path.join(directory, "alias.png");
+        yield* fileSystem.symlink(realPng, leafLink);
+
+        const gitDir = path.join(directory, ".git");
+        yield* fileSystem.makeDirectory(gitDir);
+        const gitPng = path.join(gitDir, "hook.png");
+        yield* fileSystem.writeFile(gitPng, PNG_BYTES);
+
+        const fakeHome = path.join(directory, "home");
+        const sshDir = path.join(fakeHome, ".ssh");
+        yield* fileSystem.makeDirectory(sshDir, { recursive: true });
+        const sshPng = path.join(sshDir, "id.png");
+        yield* fileSystem.writeFile(sshPng, PNG_BYTES);
+
+        const dirLink = path.join(directory, "linked-dir");
+        yield* fileSystem.symlink(sshDir, dirLink);
+        const viaLinkedDir = path.join(dirLink, "id.png");
+
+        const error = yield* htmlRender
+          .prepare(
+            `<img src="${leafLink}"><img src="${gitPng}"><img src="${sshPng}"><img src="${viaLinkedDir}">`,
+          )
+          .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome), Effect.flip);
+
+        expect(error).toBeInstanceOf(HtmlRender.HtmlRenderImagesNotFoundError);
+        expect(error._tag === "HtmlRenderImagesNotFoundError" && error.paths).toEqual([
+          leafLink,
+          gitPng,
+          sshPng,
+          viaLinkedDir,
+        ]);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("publishes the prepared page as an html thread attachment", () =>

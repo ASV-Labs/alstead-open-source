@@ -65,7 +65,27 @@ vi.mock("../state/entities", () => ({
   useProjects: () => [{ id: "project", environmentId: "secondary" }],
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
-vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
+vi.mock("../state/threads", () => ({
+  threadEnvironment: { updateMetadata: "metadata" },
+  environmentThreadDetails: { stateAtom: () => "stateAtom" },
+}));
+vi.mock("../lib/transcriptExport", () => ({
+  resolveThreadProjectionForExport: vi.fn(async () => ({
+    projection: {
+      thread: { id: "thread", title: "Thread" },
+      messages: [],
+      plans: [],
+      visibleTurnItems: [],
+    },
+    hasMoreHistory: false,
+  })),
+  exportThreadTranscript: vi.fn((input: { format: "markdown" | "json" }) => {
+    recordEffect(`export-${input.format}`);
+    return {
+      filename: input.format === "markdown" ? "thread.md" : "thread.json",
+    };
+  }),
+}));
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: () => async () => {
     recordEffect("metadata");
@@ -210,6 +230,8 @@ describe("thread menu permissions", () => {
   it.each([
     ["new-thread-on-branch", "draft"],
     ["copy-thread-id", "copy"],
+    ["export-markdown", "export-markdown"],
+    ["export-json", "export-json"],
     ["mark-unread", "mark-unread"],
     ["project-settings", "project-settings"],
   ] as const)("keeps %s available without task permission", async (action, effect) => {

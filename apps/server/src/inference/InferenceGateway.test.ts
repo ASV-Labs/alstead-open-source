@@ -3593,3 +3593,572 @@ describe("InferenceGateway Auto-JEV live task-aware switching", () => {
     expect(keptNames).toContain("mcp__alstead__halo_click_target");
   });
 });
+
+describe("InferenceGateway usage-limit (429) local failover hook and receipt headers", () => {
+  it.effect(
+    "emits x-alstead-failover-* headers on configured fallback 429 failover and blocks spoofed failover headers",
+    () =>
+      Effect.gen(function* () {
+        const { start, exchanges, gates, settledOnce } = yield* makeLifecycle({ fallback: true });
+        yield* Deferred.succeed(gates[rtx]!, undefined);
+        yield* Deferred.succeed(gates[spark]!, undefined);
+        const { handler, serve } = yield* start();
+        const primary429 = yield* Queue.take(exchanges);
+        yield* Deferred.succeed(
+          primary429.reply,
+          new Response(JSON.stringify({ error: { code: "rate_limit_exceeded" } }), {
+            status: 429,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+        const fallback = yield* Queue.take(exchanges);
+        expect(fallback.url).toBe("http://spark1.test/v1/chat/completions");
+        const fallbackResp = new Response(CHAT_STREAM, {
+          status: 200,
+          headers: {
+            "content-type": "text/event-stream",
+            "x-alstead-failover-reason": "spoofed",
+            "x-alstead-failover-from": "spoofed-from",
+            "x-alstead-failover-to": "spoofed-to",
+          },
+        });
+        yield* serve(fallback, fallbackResp);
+        const finalResponse = yield* Fiber.join(handler);
+        expect(finalResponse.status).toBe(200);
+        expect(finalResponse.headers["x-alstead-failover-reason"]).toBe("usage_limit");
+        expect(finalResponse.headers["x-alstead-failover-from"]).toBe(rtx);
+        expect(finalResponse.headers["x-alstead-failover-to"]).toBe(spark);
+        expect(yield* settledOnce({ [rtx]: 1, [spark]: 1 })).toMatchObject({
+          status: "completed",
+          serverId: spark,
+          fallbackFrom: rtx,
+        });
+      }),
+  );
+
+  it.effect(
+    "fails over opt-in 429 usage-limit turns to an eligible healthy local lane server, emits receipt + failover headers, and invokes the hook without leaking secrets",
+    () =>
+      Effect.gen(function* () {
+        const seen = yield* Queue.unbounded<Seen>();
+        const records = yield* Queue.unbounded<InferenceRequests.InferenceRequestRecord>();
+        const hookCalls: Array<TaskModelRouter.UsageLimitFailoverDecision> = [];
+        const cloudId = InferenceServerId.make("cloud-primary");
+        const localId = InferenceServerId.make("local-ollama");
+
+        const cloudConfig = {
+          baseUrl: "https://api.cloud.example/v1",
+          apiKey: "cloud-secret-key",
+          enabled: true,
+        };
+        const localConfig = {
+          baseUrl: "http://127.0.0.1:11434/v1",
+          apiKey: "local-secret-key",
+          enabled: true,
+        };
+        const snapshots: ReadonlyArray<InferenceServerSnapshot> = [
+          {
+            id: cloudId,
+            displayName: "Cloud Primary",
+            baseUrl: cloudConfig.baseUrl,
+            enabled: true,
+            status: "ready",
+            onThisComputer: false,
+            checkedAt: null,
+            models: [{ id: "frontier-cloud-model", servedContextWindow: 128_000 }],
+            apiProtocols: ["chat-completions"],
+          },
+          {
+            id: localId,
+            displayName: "Local Ollama",
+            baseUrl: localConfig.baseUrl,
+            enabled: true,
+            status: "ready",
+            onThisComputer: true,
+            checkedAt: null,
+            engine: "Ollama",
+            models: [
+              { id: "qwen3-coder:30b", servedContextWindow: 65_536 },
+              { id: "qwen3:8b", servedContextWindow: 32_768 },
+            ],
+            apiProtocols: ["chat-completions"],
+          },
+        ];
+
+        const upstream = HttpClient.make((request, url) =>
+          Effect.gen(function* () {
+            const body =
+              request.body._tag === "Uint8Array"
+                ? JSON.parse(new TextDecoder().decode(request.body.body))
+                : undefined;
+            yield* Queue.offer(seen, {
+              url: url.toString(),
+              headers: request.headers,
+              body,
+            });
+            if (url.host === "api.cloud.example") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({
+                    error: { type: "usage_limit_exhausted", message: "Quota exhausted" },
+                  }),
+                  {
+                    status: 429,
+                    headers: { "content-type": "application/json" },
+                  },
+                ),
+              );
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(CHAT_STREAM, {
+                status: 200,
+                headers: { "content-type": "text/event-stream" },
+              }),
+            );
+          }),
+        );
+
+        const taskRouter = yield* TaskModelRouter.make({
+          ...DEFAULT_TASK_ROUTING_POLICY,
+          mode: "manual",
+        });
+        const unregisterHook = InferenceGateway.registerSharedTaskRoutingRuntime({
+          router: taskRouter,
+          onUsageLimitFailover: (decision) => {
+            hookCalls.push(decision);
+          },
+        });
+        try {
+          const settingsLayer = ServerSettings.layerTest({
+            inferenceServers: {
+              [cloudId]: cloudConfig,
+              [localId]: localConfig,
+            },
+          });
+          const registryLayer = Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+            current: Effect.succeed(snapshots),
+          });
+          const requestLog = Layer.succeed(InferenceRequests.InferenceRequestLog, {
+            record: (record) => Queue.offer(records, record).pipe(Effect.asVoid),
+            summarize: () =>
+              Effect.succeed({
+                window: "24h",
+                generatedAt: "2026-12-29T18:00:00.000Z",
+                rows: [],
+              }),
+            latestForThread: () => Effect.succeed(null),
+          });
+          const built = yield* Layer.build(
+            InferenceGateway.layer.pipe(
+              Layer.provide(InferenceRouting.layer),
+              Layer.provide([
+                Layer.succeed(HttpClient.HttpClient, upstream),
+                settingsLayer,
+                registryLayer,
+                Layer.succeed(TaskModelRouter.TaskModelRouter, taskRouter),
+                InferenceStops.layer.pipe(Layer.provideMerge(requestLog)),
+                NodeCrypto.layer,
+                Layer.succeed(InferenceAdmission.InferenceAdmission, {
+                  admit: () => Effect.void,
+                }),
+                Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+                  resolveInference: () =>
+                    Effect.succeed({
+                      serverId: cloudId,
+                      pinned: cloudConfig,
+                      threadId: thread,
+                      revoked: Effect.never,
+                    }),
+                }),
+              ]),
+            ),
+          );
+
+          const gateway = Context.get(built, InferenceGateway.InferenceGateway);
+          const requestScope = yield* Scope.make();
+          const response = yield* gateway
+            .handle(
+              HttpServerRequest.fromWeb(
+                new Request(`http://gateway.test/inference/${cloudId}/v1/chat/completions`, {
+                  method: "POST",
+                  headers: {
+                    authorization: "Bearer thread-token",
+                    "content-type": "application/json",
+                    "x-alstead-failover-policy": "local-lane",
+                  },
+                  body: JSON.stringify({
+                    model: "frontier-cloud-model",
+                    stream: true,
+                    messages: [
+                      {
+                        role: "user",
+                        content: "Refactor this TypeScript service; secret sk-live-secret-12345",
+                      },
+                    ],
+                  }),
+                }),
+              ),
+            )
+            .pipe(Scope.provide(requestScope));
+          yield* Stream.runDrain(bodyText(response));
+          yield* Scope.close(requestScope, Exit.void);
+
+          expect(response.status).toBe(200);
+          expect(response.headers["x-alstead-failover-reason"]).toBe("usage_limit");
+          expect(response.headers["x-alstead-failover-from"]).toBe(cloudId);
+          expect(response.headers["x-alstead-failover-to"]).toBe(localId);
+          expect(response.headers["x-alstead-routing-lane"]).toBe("code");
+          expect(response.headers["x-alstead-routing-model"]).toBe("qwen3-coder:30b");
+          expect(response.headers["x-alstead-routing-receipt-id"]).toMatch(/^jev_failover_/);
+
+          const firstCall = yield* Queue.take(seen);
+          expect(firstCall.url).toBe("https://api.cloud.example/v1/chat/completions");
+          expect(firstCall.headers.authorization).toBe("Bearer cloud-secret-key");
+
+          const secondCall = yield* Queue.take(seen);
+          expect(secondCall.url).toBe("http://127.0.0.1:11434/v1/chat/completions");
+          expect(secondCall.headers.authorization).toBe("Bearer local-secret-key");
+          expect(secondCall.body).toMatchObject({ model: "qwen3-coder:30b" });
+
+          const record = yield* Queue.take(records);
+          expect(record).toMatchObject({
+            status: "completed",
+            serverId: localId,
+            fallbackFrom: cloudId,
+          });
+
+          expect(hookCalls).toHaveLength(1);
+          expect(hookCalls[0]).toMatchObject({
+            eligible: true,
+            reason: "usage_limit",
+            fromServerId: cloudId,
+            targetServerId: localId,
+            targetModel: "qwen3-coder:30b",
+            targetLane: "code",
+          });
+          const serializedHook = JSON.stringify(hookCalls[0]);
+          expect(serializedHook).not.toContain("sk-live-secret-12345");
+          expect(serializedHook).not.toContain("cloud-secret-key");
+          expect(serializedHook).not.toContain("local-secret-key");
+        } finally {
+          unregisterHook();
+        }
+      }),
+  );
+
+  it.effect("preserves upstream 429 when local-lane failover is not opted in", () =>
+    Effect.gen(function* () {
+      const { start, exchanges, gate, settledOnce } = yield* makeLifecycle({ fallback: false });
+      yield* Deferred.succeed(gate, undefined);
+      const { serve } = yield* start();
+      const primary429 = yield* Queue.take(exchanges);
+      const response = yield* serve(
+        primary429,
+        new Response(JSON.stringify({ error: "rate_limit" }), {
+          status: 429,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      expect(response.status).toBe(429);
+      expect(response.headers["x-alstead-failover-reason"]).toBeUndefined();
+      expect(yield* settledOnce()).toMatchObject({ status: "failed", serverId: rtx });
+    }),
+  );
+
+  it.effect(
+    "does not trigger local-lane failover when only onUsageLimitFailover observer is registered without opt-in header or auto-routing",
+    () =>
+      Effect.gen(function* () {
+        const seen = yield* Queue.unbounded<Seen>();
+        const records = yield* Queue.unbounded<InferenceRequests.InferenceRequestRecord>();
+        const hookCalls: Array<TaskModelRouter.UsageLimitFailoverDecision> = [];
+        const cloudId = InferenceServerId.make("cloud-primary");
+        const localId = InferenceServerId.make("local-ollama");
+        const cloudConfig = {
+          baseUrl: "https://api.cloud.example/v1",
+          apiKey: "cloud-secret-key",
+          enabled: true,
+        };
+        const localConfig = {
+          baseUrl: "http://127.0.0.1:11434/v1",
+          apiKey: "local-secret-key",
+          enabled: true,
+        };
+        const snapshots: ReadonlyArray<InferenceServerSnapshot> = [
+          {
+            id: cloudId,
+            displayName: "Cloud Primary",
+            baseUrl: cloudConfig.baseUrl,
+            enabled: true,
+            status: "ready",
+            onThisComputer: false,
+            checkedAt: null,
+            models: [{ id: "frontier-cloud-model", servedContextWindow: 128_000 }],
+            apiProtocols: ["chat-completions"],
+          },
+          {
+            id: localId,
+            displayName: "Local Ollama",
+            baseUrl: localConfig.baseUrl,
+            enabled: true,
+            status: "ready",
+            onThisComputer: true,
+            checkedAt: null,
+            engine: "Ollama",
+            models: [{ id: "qwen3-coder:30b", servedContextWindow: 65_536 }],
+            apiProtocols: ["chat-completions"],
+          },
+        ];
+        const upstream = HttpClient.make((request, url) =>
+          Effect.gen(function* () {
+            yield* Queue.offer(seen, {
+              url: url.toString(),
+              headers: request.headers,
+              body: undefined,
+            });
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(JSON.stringify({ error: "rate_limit_exceeded" }), {
+                status: 429,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }),
+        );
+        const taskRouter = yield* TaskModelRouter.make({
+          ...DEFAULT_TASK_ROUTING_POLICY,
+          mode: "manual",
+        });
+        const unregisterHook = InferenceGateway.registerSharedTaskRoutingRuntime({
+          router: taskRouter,
+          onUsageLimitFailover: (decision) => {
+            hookCalls.push(decision);
+          },
+        });
+        try {
+          const settingsLayer = ServerSettings.layerTest({
+            inferenceServers: { [cloudId]: cloudConfig, [localId]: localConfig },
+          });
+          const registryLayer = Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+            current: Effect.succeed(snapshots),
+          });
+          const requestLog = Layer.succeed(InferenceRequests.InferenceRequestLog, {
+            record: (record) => Queue.offer(records, record).pipe(Effect.asVoid),
+            summarize: () =>
+              Effect.succeed({
+                window: "24h",
+                generatedAt: "2026-12-29T18:00:00.000Z",
+                rows: [],
+              }),
+            latestForThread: () => Effect.succeed(null),
+          });
+          const built = yield* Layer.build(
+            InferenceGateway.layer.pipe(
+              Layer.provide(InferenceRouting.layer),
+              Layer.provide([
+                Layer.succeed(HttpClient.HttpClient, upstream),
+                settingsLayer,
+                registryLayer,
+                Layer.succeed(TaskModelRouter.TaskModelRouter, taskRouter),
+                InferenceStops.layer.pipe(Layer.provideMerge(requestLog)),
+                NodeCrypto.layer,
+                Layer.succeed(InferenceAdmission.InferenceAdmission, { admit: () => Effect.void }),
+                Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+                  resolveInference: () =>
+                    Effect.succeed({
+                      serverId: cloudId,
+                      pinned: cloudConfig,
+                      threadId: thread,
+                      revoked: Effect.never,
+                    }),
+                }),
+              ]),
+            ),
+          );
+          const gateway = Context.get(built, InferenceGateway.InferenceGateway);
+          const requestScope = yield* Scope.make();
+          const response = yield* gateway
+            .handle(
+              HttpServerRequest.fromWeb(
+                new Request(`http://gateway.test/inference/${cloudId}/v1/chat/completions`, {
+                  method: "POST",
+                  headers: {
+                    authorization: "Bearer thread-token",
+                    "content-type": "application/json",
+                  },
+                  body: JSON.stringify({
+                    model: "frontier-cloud-model",
+                    stream: true,
+                    messages: [{ role: "user", content: "Refactor this function" }],
+                  }),
+                }),
+              ),
+            )
+            .pipe(Scope.provide(requestScope));
+          yield* Stream.runDrain(bodyText(response));
+          yield* Scope.close(requestScope, Exit.void);
+
+          expect(response.status).toBe(429);
+          expect(response.headers["x-alstead-failover-reason"]).toBeUndefined();
+          expect(hookCalls).toHaveLength(0);
+          expect(yield* Queue.size(seen)).toBe(1);
+          expect((yield* Queue.take(seen)).url).toBe(
+            "https://api.cloud.example/v1/chat/completions",
+          );
+        } finally {
+          unregisterHook();
+        }
+      }),
+  );
+
+  it.effect.each(["none", "off"] as const)(
+    "suppresses local-lane failover when x-alstead-failover-policy is %s even during Auto-JEV routing",
+    (optOutPolicy) =>
+      Effect.gen(function* () {
+        const seen = yield* Queue.unbounded<Seen>();
+        const records = yield* Queue.unbounded<InferenceRequests.InferenceRequestRecord>();
+        const hookCalls: Array<TaskModelRouter.UsageLimitFailoverDecision> = [];
+        const primaryId = InferenceServerId.make("primary-local");
+        const secondaryId = InferenceServerId.make("secondary-local");
+        const primaryConfig = {
+          baseUrl: "http://127.0.0.1:11434/v1",
+          apiKey: "primary-key",
+          enabled: true,
+        };
+        const secondaryConfig = {
+          baseUrl: "http://127.0.0.1:11435/v1",
+          apiKey: "secondary-key",
+          enabled: true,
+        };
+        const snapshots: ReadonlyArray<InferenceServerSnapshot> = [
+          {
+            id: primaryId,
+            displayName: "Primary Local",
+            baseUrl: primaryConfig.baseUrl,
+            enabled: true,
+            status: "ready",
+            onThisComputer: true,
+            checkedAt: null,
+            engine: "Ollama",
+            models: [{ id: "qwen3:8b", servedContextWindow: 32_768 }],
+            apiProtocols: ["chat-completions"],
+          },
+          {
+            id: secondaryId,
+            displayName: "Secondary Local",
+            baseUrl: secondaryConfig.baseUrl,
+            enabled: true,
+            status: "ready",
+            onThisComputer: true,
+            checkedAt: null,
+            engine: "Ollama",
+            models: [{ id: "qwen3-coder:30b", servedContextWindow: 65_536 }],
+            apiProtocols: ["chat-completions"],
+          },
+        ];
+        const upstream = HttpClient.make((request, url) =>
+          Effect.gen(function* () {
+            yield* Queue.offer(seen, {
+              url: url.toString(),
+              headers: request.headers,
+              body: undefined,
+            });
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(JSON.stringify({ error: "usage_limit_exhausted" }), {
+                status: 429,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }),
+        );
+        const taskRouter = yield* TaskModelRouter.make({
+          ...DEFAULT_TASK_ROUTING_POLICY,
+          mode: "auto-jev",
+          laneModels: {
+            quick: { serverId: primaryId, modelId: "qwen3:8b" },
+          },
+        });
+        const unregisterHook = InferenceGateway.registerSharedTaskRoutingRuntime({
+          router: taskRouter,
+          onUsageLimitFailover: (decision) => {
+            hookCalls.push(decision);
+          },
+        });
+        try {
+          const settingsLayer = ServerSettings.layerTest({
+            inferenceServers: { [primaryId]: primaryConfig, [secondaryId]: secondaryConfig },
+          });
+          const registryLayer = Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+            current: Effect.succeed(snapshots),
+          });
+          const requestLog = Layer.succeed(InferenceRequests.InferenceRequestLog, {
+            record: (record) => Queue.offer(records, record).pipe(Effect.asVoid),
+            summarize: () =>
+              Effect.succeed({
+                window: "24h",
+                generatedAt: "2026-12-29T18:00:00.000Z",
+                rows: [],
+              }),
+            latestForThread: () => Effect.succeed(null),
+          });
+          const built = yield* Layer.build(
+            InferenceGateway.layer.pipe(
+              Layer.provide(InferenceRouting.layer),
+              Layer.provide([
+                Layer.succeed(HttpClient.HttpClient, upstream),
+                settingsLayer,
+                registryLayer,
+                Layer.succeed(TaskModelRouter.TaskModelRouter, taskRouter),
+                InferenceStops.layer.pipe(Layer.provideMerge(requestLog)),
+                NodeCrypto.layer,
+                Layer.succeed(InferenceAdmission.InferenceAdmission, { admit: () => Effect.void }),
+                Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+                  resolveInference: () =>
+                    Effect.succeed({
+                      serverId: primaryId,
+                      pinned: primaryConfig,
+                      threadId: thread,
+                      revoked: Effect.never,
+                    }),
+                }),
+              ]),
+            ),
+          );
+          const gateway = Context.get(built, InferenceGateway.InferenceGateway);
+          const requestScope = yield* Scope.make();
+          const response = yield* gateway
+            .handle(
+              HttpServerRequest.fromWeb(
+                new Request(`http://gateway.test/inference/${primaryId}/v1/chat/completions`, {
+                  method: "POST",
+                  headers: {
+                    authorization: "Bearer thread-token",
+                    "content-type": "application/json",
+                    "x-alstead-failover-policy": optOutPolicy,
+                  },
+                  body: JSON.stringify({
+                    model: "auto-jev",
+                    stream: true,
+                    messages: [{ role: "user", content: "hey thanks!" }],
+                  }),
+                }),
+              ),
+            )
+            .pipe(Scope.provide(requestScope));
+          yield* Stream.runDrain(bodyText(response));
+          yield* Scope.close(requestScope, Exit.void);
+
+          expect(response.status).toBe(429);
+          expect(response.headers["x-alstead-failover-reason"]).toBeUndefined();
+          expect(hookCalls).toHaveLength(0);
+          expect(yield* Queue.size(seen)).toBe(1);
+          expect((yield* Queue.take(seen)).url).toBe("http://127.0.0.1:11434/v1/chat/completions");
+        } finally {
+          unregisterHook();
+        }
+      }),
+  );
+});

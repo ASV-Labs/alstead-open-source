@@ -19,6 +19,11 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
+import {
+  hasGitMetadataInPath,
+  makeSensitiveHostPathChecker,
+} from "../workspace/sensitiveHostPaths.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
 
@@ -181,6 +186,22 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const projectFileLoader = yield* T3ProjectFileLoader.T3ProjectFileLoader;
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const { isSensitiveHostPath } = makeSensitiveHostPathChecker({
+    path,
+    serverConfigOption,
+  });
+
+  const isLeafSymlink = (targetPath: string): Effect.Effect<boolean> =>
+    fileSystem.readLink(targetPath).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+
+  const isWithinCanonicalRoot = (canonicalRoot: string, canonicalTarget: string): boolean => {
+    const relative = path.relative(canonicalRoot, canonicalTarget);
+    return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+  };
 
   const resolveIconHref = (href: string): ReadonlyArray<string> => {
     const clean = href.replace(/^\//, "");
@@ -193,8 +214,9 @@ export const make = Effect.gen(function* () {
     candidateScope: "workspace" | "filesystem",
   ): Effect.fn.Return<string | null, ProjectFaviconResolutionError> {
     for (const relativePath of relativeCandidates) {
+      const isFilesystemOverride = candidateScope === "filesystem" && path.isAbsolute(relativePath);
       const candidate = yield* (
-        candidateScope === "filesystem" && path.isAbsolute(relativePath)
+        isFilesystemOverride
           ? Effect.succeed({ absolutePath: relativePath, relativePath })
           : workspacePaths.resolveRelativePathWithinRoot({
               workspaceRoot: projectCwd,
@@ -212,6 +234,13 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(candidate)) {
         continue;
       }
+      if (
+        candidate.value.absolutePath.includes("\0") ||
+        hasGitMetadataInPath(candidate.value.absolutePath) ||
+        (yield* isSensitiveHostPath(candidate.value.absolutePath))
+      ) {
+        continue;
+      }
       const stats = yield* optionOnNotFound(fileSystem.stat(candidate.value.absolutePath)).pipe(
         Effect.mapError(
           (cause) =>
@@ -224,9 +253,55 @@ export const make = Effect.gen(function* () {
             }),
         ),
       );
-      if (Option.isSome(stats) && stats.value.type === "File") {
-        return candidate.value.absolutePath;
+      if (Option.isNone(stats) || stats.value.type !== "File") {
+        continue;
       }
+      if (yield* isLeafSymlink(candidate.value.absolutePath)) {
+        continue;
+      }
+      const canonicalFile = yield* optionOnNotFound(
+        fileSystem.realPath(candidate.value.absolutePath),
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectFaviconResolutionError({
+              operation: "resolve-path",
+              workspaceRoot: projectCwd,
+              relativePath,
+              absolutePath: candidate.value.absolutePath,
+              cause,
+            }),
+        ),
+      );
+      if (Option.isNone(canonicalFile)) {
+        continue;
+      }
+      if (
+        hasGitMetadataInPath(canonicalFile.value) ||
+        (yield* isSensitiveHostPath(canonicalFile.value))
+      ) {
+        continue;
+      }
+      if (!isFilesystemOverride) {
+        const canonicalRoot = yield* optionOnNotFound(fileSystem.realPath(projectCwd)).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectFaviconResolutionError({
+                operation: "resolve-path",
+                workspaceRoot: projectCwd,
+                relativePath,
+                cause,
+              }),
+          ),
+        );
+        if (
+          Option.isNone(canonicalRoot) ||
+          !isWithinCanonicalRoot(canonicalRoot.value, canonicalFile.value)
+        ) {
+          continue;
+        }
+      }
+      return candidate.value.absolutePath;
     }
     return null;
   });
@@ -252,6 +327,38 @@ export const make = Effect.gen(function* () {
             }),
         ),
       );
+    if (
+      sourcePath.absolutePath.includes("\0") ||
+      hasGitMetadataInPath(sourcePath.absolutePath) ||
+      (yield* isSensitiveHostPath(sourcePath.absolutePath)) ||
+      (yield* isLeafSymlink(sourcePath.absolutePath))
+    ) {
+      return null;
+    }
+    const [canonicalRoot, canonicalSource] = yield* Effect.all([
+      optionOnNotFound(fileSystem.realPath(projectCwd)),
+      optionOnNotFound(fileSystem.realPath(sourcePath.absolutePath)),
+    ]).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProjectFaviconResolutionError({
+            operation: "resolve-path",
+            workspaceRoot: projectCwd,
+            relativePath: sourceFile,
+            absolutePath: sourcePath.absolutePath,
+            cause,
+          }),
+      ),
+    );
+    if (
+      Option.isNone(canonicalRoot) ||
+      Option.isNone(canonicalSource) ||
+      !isWithinCanonicalRoot(canonicalRoot.value, canonicalSource.value) ||
+      hasGitMetadataInPath(canonicalSource.value) ||
+      (yield* isSensitiveHostPath(canonicalSource.value))
+    ) {
+      return null;
+    }
     const source = yield* optionOnNotFound(fileSystem.readFileString(sourcePath.absolutePath)).pipe(
       Effect.mapError(
         (cause) =>
@@ -380,7 +487,7 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
-    if (Option.isSome(stats) && stats.value.type === "File") {
+    if (Option.isSome(stats) && stats.value.type === "File" && !(yield* isLeafSymlink(cached))) {
       return cached;
     }
 

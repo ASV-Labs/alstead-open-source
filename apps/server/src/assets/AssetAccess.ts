@@ -60,6 +60,10 @@ import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { expandHomePath } from "@alstead/provider-core/server/pathExpansion";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
+import {
+  hasGitMetadataInPath,
+  makeSensitiveHostPathChecker,
+} from "../workspace/sensitiveHostPaths.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import { extractIcnsPng } from "./icns.ts";
@@ -285,9 +289,25 @@ const projectFaviconAsset = Effect.fn("AssetAccess.projectFaviconAsset")(functio
 const resolveCanonicalFile = Effect.fn("AssetAccess.resolveCanonicalFile")(function* (
   filePath: string,
 ) {
+  const path = yield* Path.Path;
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const { isSensitiveHostPath } = makeSensitiveHostPathChecker({ path, serverConfigOption });
+  if (
+    filePath.includes("\0") ||
+    hasGitMetadataInPath(filePath) ||
+    (yield* isSensitiveHostPath(filePath))
+  ) {
+    return null;
+  }
   const fileSystem = yield* FileSystem.FileSystem;
   const canonicalFile = yield* optionOnNotFound(fileSystem.realPath(filePath));
   if (Option.isNone(canonicalFile)) return null;
+  if (
+    hasGitMetadataInPath(canonicalFile.value) ||
+    (yield* isSensitiveHostPath(canonicalFile.value))
+  ) {
+    return null;
+  }
 
   const info = yield* optionOnNotFound(fileSystem.stat(canonicalFile.value));
   return Option.isSome(info) && info.value.type === "File" ? canonicalFile.value : null;
@@ -296,6 +316,9 @@ const resolveCanonicalFile = Effect.fn("AssetAccess.resolveCanonicalFile")(funct
 const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanonicalWorkspaceFile")(
   function* (input: { readonly workspaceRoot: string; readonly relativePath: string }) {
     const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+    const { isSensitiveHostPath } = makeSensitiveHostPathChecker({ path, serverConfigOption });
     const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
     const resolved = yield* workspacePaths.resolveRelativePathWithinRoot(input).pipe(
       Effect.asSome,
@@ -304,14 +327,25 @@ const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanonicalWor
       }),
     );
     if (Option.isNone(resolved)) return null;
+    if (
+      hasGitMetadataInPath(resolved.value.absolutePath) ||
+      (yield* isSensitiveHostPath(resolved.value.absolutePath))
+    ) {
+      return null;
+    }
 
     const [canonicalRoot, canonicalFile] = yield* Effect.all([
       optionOnNotFound(fileSystem.realPath(input.workspaceRoot)),
       optionOnNotFound(fileSystem.realPath(resolved.value.absolutePath)),
     ]);
     if (Option.isNone(canonicalRoot) || Option.isNone(canonicalFile)) return null;
+    if (
+      hasGitMetadataInPath(canonicalFile.value) ||
+      (yield* isSensitiveHostPath(canonicalFile.value))
+    ) {
+      return null;
+    }
 
-    const path = yield* Path.Path;
     const relative = path.relative(canonicalRoot.value, canonicalFile.value);
     if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) return null;
 
@@ -861,6 +895,11 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     });
     if (!attachmentPath) return null;
     const fileSystem = yield* FileSystem.FileSystem;
+    const isLeafSymlink = yield* fileSystem.readLink(attachmentPath).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    if (isLeafSymlink) return null;
     const info = yield* optionOnNotFound(fileSystem.stat(attachmentPath)).pipe(
       Effect.tapError((cause) =>
         Effect.logError("Failed to inspect attachment asset.", {

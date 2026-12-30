@@ -2692,11 +2692,46 @@ function isClaudeTaskNotificationOriginResult(message: SDKMessage): message is S
   return message.type === "result" && message.origin?.kind === "task-notification";
 }
 
+const CLAUDE_AUTO_MODE_REJECTION_RE =
+  /(?:(?:permission[-_\s]?mode|['"`]?auto['"`]?\s+mode|auto\s+permission)\b.*\b(?:invalid|unknown|unsupported|not supported|not available|not enabled|rejected|disabled|unrecognized|deprecated|gateway)|(?:invalid|unknown|unsupported|unrecognized|rejected)\b.*\b(?:permission[-_\s]?mode|['"`]?auto['"`]?\s+mode|['"`]auto['"`]))/i;
+
+const CLAUDE_AUTO_MODE_COMPATIBILITY_HINT =
+  'Claude Auto mode requires an updated Claude Code CLI and a compatible Anthropic API gateway (Feb 16, 2027 Auto mode boundary). Update Claude Code / your gateway proxy, or switch the thread runtime mode to Supervised ("approval-required") or Auto-accept edits.';
+
+function annotateClaudeAutoModeFailure(
+  failure: OrchestrationV2ProviderFailure,
+  permissionMode: PermissionMode | undefined,
+): OrchestrationV2ProviderFailure {
+  if (permissionMode !== "auto" || !CLAUDE_AUTO_MODE_REJECTION_RE.test(failure.message)) {
+    return failure;
+  }
+  return {
+    ...failure,
+    message: `${failure.message} ${CLAUDE_AUTO_MODE_COMPATIBILITY_HINT}`,
+  };
+}
+
+function formatClaudeAutoModeRejectionDetail(cause: unknown): string | null {
+  const detail =
+    cause instanceof Error
+      ? cause.message
+      : typeof cause === "string"
+        ? cause
+        : typeof cause === "object" && cause !== null && "message" in cause
+          ? String((cause as { readonly message: unknown }).message)
+          : "";
+  if (detail.length === 0 || !CLAUDE_AUTO_MODE_REJECTION_RE.test(detail)) {
+    return null;
+  }
+  return `${detail} ${CLAUDE_AUTO_MODE_COMPATIBILITY_HINT}`;
+}
+
 function providerFailureFromResult(
   message: SDKResultMessage,
   completedAt: DateTime.Utc,
   failureHint?: string,
   usageLimited = false,
+  permissionMode?: PermissionMode,
 ): OrchestrationV2ProviderFailure | null {
   // shortcut: accept 9router's wrapped 429 cooldown; prefer native reset metadata when available.
   const gatewayLimit =
@@ -2725,6 +2760,14 @@ function providerFailureFromResult(
       });
     }
   }
+  const autoModeFailureHint =
+    permissionMode === "auto" &&
+    message.subtype === "success" &&
+    message.is_error &&
+    CLAUDE_AUTO_MODE_REJECTION_RE.test(message.result)
+      ? `${message.result} ${CLAUDE_AUTO_MODE_COMPATIBILITY_HINT}`
+      : undefined;
+  const effectiveHint = autoModeFailureHint ?? failureHint;
   const failureClass =
     message.terminal_reason === "blocking_limit" ||
     (message.subtype === "success" && message.api_error_status === 429) ||
@@ -2732,47 +2775,58 @@ function providerFailureFromResult(
       ? "usage_limit"
       : "provider_error";
   const listedError = resultUserFacingError(message);
-  const structuredError = isOverloadedResult(message)
-    ? "Claude API is overloaded (529). Try again shortly."
-    : message.subtype === "success" && message.api_error_status === 429
-      ? "Claude API rate limit reached. Try again later."
-      : terminalResultError(message.terminal_reason, failureHint);
+  const structuredError =
+    autoModeFailureHint ??
+    (isOverloadedResult(message)
+      ? "Claude API is overloaded (529). Try again shortly."
+      : message.subtype === "success" && message.api_error_status === 429
+        ? "Claude API rate limit reached. Try again later."
+        : terminalResultError(message.terminal_reason, effectiveHint));
   if (message.subtype !== "success") {
     const failureMessage = listedError ?? structuredError ?? message.errors.join("\n");
-    return classifyProviderFailure(
-      { message: failureMessage, code: message.subtype },
-      {
-        message: failureMessage,
-        code: message.subtype,
-        ...(failureClass === "usage_limit" ? { class: "usage_limit" as const } : {}),
-      },
-    ).failure;
+    return annotateClaudeAutoModeFailure(
+      classifyProviderFailure(
+        { message: failureMessage, code: message.subtype },
+        {
+          message: failureMessage,
+          code: message.subtype,
+          ...(failureClass === "usage_limit" ? { class: "usage_limit" as const } : {}),
+        },
+      ).failure,
+      permissionMode,
+    );
   }
   if (!message.is_error && structuredError === undefined) {
     return null;
   }
   const apiErrorStatus = message.api_error_status ?? null;
-  const failureMessage = listedError ?? structuredError ?? failureHint ?? message.result;
+  const failureMessage = listedError ?? structuredError ?? effectiveHint ?? message.result;
   // When Claude SDK reports an explicit `api_error_status`, preserve its
   // result-level class mapping (`429` -> `usage_limit`, other API statuses ->
   // `provider_error`) while routing unstatused failures through full taxonomy
   // classification and message redaction.
   if (apiErrorStatus !== null) {
-    return classifyProviderFailure(undefined, {
-      message: failureMessage,
-      code: `api_error_${apiErrorStatus}`,
-      class: failureClass,
-      retryable: apiErrorStatus === 429 || apiErrorStatus === 529 ? true : null,
-    }).failure;
+    return annotateClaudeAutoModeFailure(
+      classifyProviderFailure(undefined, {
+        message: failureMessage,
+        code: `api_error_${apiErrorStatus}`,
+        class: failureClass,
+        retryable: apiErrorStatus === 429 || apiErrorStatus === 529 ? true : null,
+      }).failure,
+      permissionMode,
+    );
   }
-  return classifyProviderFailure(
-    { message: failureMessage },
-    {
-      message: failureMessage,
-      code: message.terminal_reason ?? "sdk_result_error",
-      ...(failureClass === "usage_limit" ? { class: "usage_limit" as const } : {}),
-    },
-  ).failure;
+  return annotateClaudeAutoModeFailure(
+    classifyProviderFailure(
+      { message: failureMessage },
+      {
+        message: failureMessage,
+        code: message.terminal_reason ?? "sdk_result_error",
+        ...(failureClass === "usage_limit" ? { class: "usage_limit" as const } : {}),
+      },
+    ).failure,
+    permissionMode,
+  );
 }
 
 function providerFailureFromApiRetry(message: SDKAPIRetryMessage): OrchestrationV2ProviderFailure {
@@ -6075,10 +6129,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ...(interrupted
                 ? {}
                 : {
-                    failure: classifyProviderFailure(
-                      cause === undefined ? undefined : Cause.squash(cause),
-                      { class: "transport_error" },
-                    ).failure,
+                    failure: annotateClaudeAutoModeFailure(
+                      classifyProviderFailure(
+                        cause === undefined ? undefined : Cause.squash(cause),
+                        { class: "transport_error" },
+                      ).failure,
+                      closedQuery.openedPermissionMode,
+                    ),
                   }),
             });
           } else {
@@ -7645,16 +7702,32 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               resetTimes.length > 0 && resetTimes.every((time) => time !== null)
                 ? resetTimes.reduce((latest, time) => (time! > latest ? time! : latest), "")
                 : null;
+            const autoModeFailureHint =
+              permissionModeForClaudeRuntimePolicy(context.input.runtimePolicy) === "auto" &&
+              message.subtype === "success" &&
+              message.is_error &&
+              CLAUDE_AUTO_MODE_REJECTION_RE.test(message.result)
+                ? `${message.result} ${CLAUDE_AUTO_MODE_COMPATIBILITY_HINT}`
+                : undefined;
+            const effectiveTerminalHint = failureHint ?? autoModeFailureHint;
             const resultFailure = interrupted
               ? null
-              : providerFailureFromResult(message, completedAt, failureHint, usageLimited);
+              : providerFailureFromResult(
+                  message,
+                  completedAt,
+                  failureHint,
+                  usageLimited,
+                  permissionModeForClaudeRuntimePolicy(context.input.runtimePolicy),
+                );
             const terminalFailure =
               resultFailure?.class === "usage_limit"
                 ? { ...resultFailure, resetAt: resetAt ?? resultFailure.resetAt ?? null }
                 : resultFailure;
             yield* finalizeActiveTurn({
               context,
-              status: interrupted ? "interrupted" : terminalStatusFromResult(message, failureHint),
+              status: interrupted
+                ? "interrupted"
+                : terminalStatusFromResult(message, effectiveTerminalHint),
               completedAt,
               result: message,
               ...(terminalFailure === null ? {} : { failure: terminalFailure }),
@@ -8263,7 +8336,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // a denied ExitPlanMode leaves it there. Put the live process back
             // in the thread's mode before the next prompt.
             if (existing.permissionMode !== existing.openedPermissionMode) {
-              yield* existing.query.setPermissionMode(existing.openedPermissionMode);
+              yield* existing.query.setPermissionMode(existing.openedPermissionMode).pipe(
+                Effect.mapError((cause) => {
+                  const compatibilityDetail =
+                    existing.openedPermissionMode === "auto"
+                      ? formatClaudeAutoModeRejectionDetail(cause)
+                      : null;
+                  return compatibilityDetail === null
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterProtocolError({
+                        driver: CLAUDE_PROVIDER,
+                        detail: compatibilityDetail,
+                        payload: cause,
+                      });
+                }),
+              );
               existing.permissionMode = existing.openedPermissionMode;
             }
             return existing;
@@ -8342,6 +8429,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               options: queryOptions,
             })
             .pipe(
+              Effect.mapError((cause) => {
+                const compatibilityDetail =
+                  queryOptions.permissionMode === "auto"
+                    ? formatClaudeAutoModeRejectionDetail(cause)
+                    : null;
+                return compatibilityDetail === null
+                  ? cause
+                  : new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CLAUDE_PROVIDER,
+                      detail: compatibilityDetail,
+                      payload: cause,
+                    });
+              }),
               // An interrupted open leaves the old process just as dead.
               Effect.onError(() =>
                 // Same-native-thread replacement: the old process is already

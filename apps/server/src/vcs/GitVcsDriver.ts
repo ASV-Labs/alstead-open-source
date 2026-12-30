@@ -1509,13 +1509,61 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const preRestoreRef = CheckpointRef.make(
         `refs/alstead/pre-restore/${DateTime.toEpochMillis(now)}-${preRestoreId}`,
       );
-      // Discover large/runaway untracked files BEFORE mutating the workspace so
-      // `git clean -fd` preserves excluded artifacts instead of deleting them.
-      const { relativePaths: preservedArtifactPaths } = yield* collectLargeArtifactExclusions(
-        input.cwd,
-        cleanGitEnv,
+      const collectSubmoduleExclusions = Effect.fn("GitVcsDriver.checkpoints.submoduleExclusions")(
+        function* (cwd: string, targetCommitOid: string, env: NodeJS.ProcessEnv) {
+          const paths = new Set<string>();
+          const parseGitlinkOutput = (stdout: string) => {
+            for (const record of stdout.split("\0")) {
+              if (!record.startsWith("160000 ")) continue;
+              const tabIndex = record.indexOf("\t");
+              if (tabIndex === -1) continue;
+              const relPath = record.slice(tabIndex + 1);
+              if (relPath.length > 0) paths.add(relPath);
+            }
+          };
+
+          const [currentStage, targetTree] = yield* Effect.all(
+            [
+              execute({
+                operation,
+                cwd,
+                args: ["ls-files", "--stage", "--full-name", "-z", "--", "."],
+                env,
+                allowNonZeroExit: true,
+                maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+              }),
+              execute({
+                operation,
+                cwd,
+                args: ["ls-tree", "-r", "--full-name", "-z", targetCommitOid, "--", "."],
+                env,
+                allowNonZeroExit: true,
+                maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+              }),
+            ],
+            { concurrency: "unbounded" },
+          );
+          if (currentStage.exitCode === 0 && !currentStage.stdoutTruncated) {
+            parseGitlinkOutput(currentStage.stdout);
+          }
+          if (targetTree.exitCode === 0 && !targetTree.stdoutTruncated) {
+            parseGitlinkOutput(targetTree.stdout);
+          }
+          return [...paths];
+        },
       );
-      const cleanExcludeArgs = preservedArtifactPaths.flatMap((relPath) => [
+
+      // Discover large/runaway untracked files and submodule working trees BEFORE
+      // mutating the workspace so `git clean -fd` preserves them instead of
+      // deleting post-checkpoint work inside submodules or excluded artifacts.
+      const [{ relativePaths: preservedArtifactPaths }, submodulePaths] = yield* Effect.all(
+        [
+          collectLargeArtifactExclusions(input.cwd, cleanGitEnv),
+          collectSubmoduleExclusions(input.cwd, commitOid, cleanGitEnv),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const cleanExcludeArgs = [...preservedArtifactPaths, ...submodulePaths].flatMap((relPath) => [
         "-e",
         escapeGitCleanExcludePattern(relPath),
       ]);
@@ -1548,11 +1596,23 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             env: cleanGitEnv,
           });
           // An empty index and checkpoint have nothing for git restore's pathspec to match.
+          // Always disable `submodule.recurse` so user/repo gitconfig cannot clobber
+          // initialized submodule working trees during checkpoint restore.
           if (tracked.stdout.length > 0) {
             yield* execute({
               operation,
               cwd: input.cwd,
-              args: ["restore", "--source", targetCommitOid, "--worktree", "--staged", "--", "."],
+              args: [
+                "-c",
+                "submodule.recurse=false",
+                "restore",
+                "--source",
+                targetCommitOid,
+                "--worktree",
+                "--staged",
+                "--",
+                ".",
+              ],
               env: cleanGitEnv,
             });
           }
@@ -1561,7 +1621,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           const cleaned = yield* execute({
             operation,
             cwd: input.cwd,
-            args: ["clean", "-fd", ...cleanExcludeArgs, "--", "."],
+            args: ["-c", "submodule.recurse=false", "clean", "-fd", ...cleanExcludeArgs, "--", "."],
             env: cleanGitEnv,
             allowNonZeroExit: true,
           });
@@ -1591,7 +1651,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             yield* execute({
               operation,
               cwd: input.cwd,
-              args: ["reset", "--quiet", "--", "."],
+              args: ["-c", "submodule.recurse=false", "reset", "--quiet", "--", "."],
               env: cleanGitEnv,
             });
           }

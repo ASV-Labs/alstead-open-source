@@ -331,4 +331,30 @@ describe("threadHtmlRenderAttachmentIds", () => {
       }
     }),
   );
+
+  it("rejects symlinked attachment files in resolveAttachmentPathById", () => {
+    const attachmentsDir = NodeFS.mkdtempSync(
+      NodePath.join(NodeOS.tmpdir(), "t3code-attachment-symlink-"),
+    );
+    const outsideDir = NodeFS.mkdtempSync(
+      NodePath.join(NodeOS.tmpdir(), "t3code-attachment-symlink-outside-"),
+    );
+    try {
+      const outsidePng = NodePath.join(outsideDir, "secret.png");
+      const outsidePdf = NodePath.join(outsideDir, "secret.pdf");
+      NodeFS.writeFileSync(outsidePng, "secret");
+      NodeFS.writeFileSync(outsidePdf, "secret");
+
+      const imageId = "thread-1-00000000-0000-4000-8000-000000000010";
+      const pdfId = "thread-1-00000000-0000-4000-8000-000000000011-pdf";
+      NodeFS.symlinkSync(outsidePng, NodePath.join(attachmentsDir, `${imageId}.png`));
+      NodeFS.symlinkSync(outsidePdf, NodePath.join(attachmentsDir, `${pdfId}.pdf`));
+
+      expect(resolveAttachmentPathById({ attachmentsDir, attachmentId: imageId })).toBeNull();
+      expect(resolveAttachmentPathById({ attachmentsDir, attachmentId: pdfId })).toBeNull();
+    } finally {
+      NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
+      NodeFS.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
 });

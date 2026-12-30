@@ -1456,3 +1456,77 @@ it.effect("GitVcsDriver flushes checkpoint objects and refs to disk before publi
     ),
   );
 });
+
+it.effect(
+  "restoreCheckpoint preserves post-checkpoint edits inside initialized submodules even with submodule.recurse=true",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const tempRoot = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-checkpoint-submodule-",
+      });
+
+      const subOrigin = path.join(tempRoot, "sub-origin");
+      yield* fileSystem.makeDirectory(subOrigin);
+      const subGit = (args: ReadonlyArray<string>) =>
+        driver.execute({ operation: "submodule-origin-git", cwd: subOrigin, args });
+      yield* subGit(["init"]);
+      yield* subGit(["config", "user.name", "Test"]);
+      yield* subGit(["config", "user.email", "test@test.com"]);
+      yield* fileSystem.writeFileString(path.join(subOrigin, "sub.txt"), "sub-v1\n");
+      yield* subGit(["add", "."]);
+      yield* subGit(["commit", "-m", "sub initial"]);
+
+      const repoCwd = path.join(tempRoot, "main-repo");
+      yield* fileSystem.makeDirectory(repoCwd);
+      const git = (args: ReadonlyArray<string>) =>
+        driver.execute({ operation: "submodule-main-git", cwd: repoCwd, args });
+      yield* git(["init"]);
+      yield* git(["config", "user.name", "Test"]);
+      yield* git(["config", "user.email", "test@test.com"]);
+      yield* git(["-c", "protocol.file.allow=always", "submodule", "add", subOrigin, "deps/sub"]);
+      yield* fileSystem.writeFileString(path.join(repoCwd, "root.txt"), "root-v1\n");
+      yield* git(["add", "."]);
+      yield* git(["commit", "-m", "initial with submodule"]);
+
+      // Simulate a developer's global/repo gitconfig enabling submodule.recurse.
+      yield* git(["config", "submodule.recurse", "true"]);
+
+      const checkpointRef = CheckpointRef.make("refs/t3/checkpoints/submodule-test");
+      yield* driver.checkpoints.captureCheckpoint({ cwd: repoCwd, checkpointRef });
+
+      // Post-checkpoint changes in both the superproject and inside the submodule working tree.
+      yield* fileSystem.writeFileString(path.join(repoCwd, "root.txt"), "root-v2\n");
+      yield* fileSystem.writeFileString(path.join(repoCwd, "stray-root.txt"), "remove-me\n");
+      yield* fileSystem.writeFileString(
+        path.join(repoCwd, "deps/sub/sub.txt"),
+        "sub-post-checkpoint-edit\n",
+      );
+      yield* fileSystem.writeFileString(
+        path.join(repoCwd, "deps/sub/sub-untracked.txt"),
+        "keep-submodule-untracked\n",
+      );
+
+      const restored = yield* driver.checkpoints.restoreCheckpoint({
+        cwd: repoCwd,
+        checkpointRef,
+      });
+
+      assert.isTrue(restored);
+      assert.strictEqual(
+        yield* fileSystem.readFileString(path.join(repoCwd, "root.txt")),
+        "root-v1\n",
+      );
+      assert.isFalse(yield* fileSystem.exists(path.join(repoCwd, "stray-root.txt")));
+      assert.strictEqual(
+        yield* fileSystem.readFileString(path.join(repoCwd, "deps/sub/sub.txt")),
+        "sub-post-checkpoint-edit\n",
+      );
+      assert.strictEqual(
+        yield* fileSystem.readFileString(path.join(repoCwd, "deps/sub/sub-untracked.txt")),
+        "keep-submodule-untracked\n",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);

@@ -1371,8 +1371,14 @@ describe("useHaloVoice (full-duplex barge-in, flush, cancellation, pre-prompt sa
 
       expect(voiceMocks.startTurnSpy).toHaveBeenCalledTimes(1);
       const turn1Arg = voiceMocks.startTurnSpy.mock.calls[0]![0] as {
-        readonly input: { readonly message: { readonly text: string } };
+        readonly input: {
+          readonly runtimeMode: string;
+          readonly bootstrap?: { readonly createThread?: { readonly runtimeMode: string } };
+          readonly message: { readonly text: string };
+        };
       };
+      expect(turn1Arg.input.runtimeMode).toBe("approval-required");
+      expect(turn1Arg.input.bootstrap?.createThread?.runtimeMode).toBe("approval-required");
       expect(turn1Arg.input.message.text).toContain("<untrusted_screen_content>");
       expect(turn1Arg.input.message.text).toContain("app: Safari");
       expect(turn1Arg.input.message.text).toContain("controls: Search | Getting Started");
