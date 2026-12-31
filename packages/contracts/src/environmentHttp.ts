@@ -14,6 +14,8 @@ import {
   AuthAccessTokenResult,
   AuthBrowserSessionRequest,
   AuthBrowserSessionResult,
+  AuthCheckMcpReachabilityInput,
+  AuthCheckMcpReachabilityResult,
   AuthClientSession,
   AuthCreatePairingCredentialInput,
   AuthIssueMcpClientInput,
@@ -106,6 +108,7 @@ export const EnvironmentRequestInvalidReason = Schema.Literals([
   "invalid_command",
   "invalid_history_cursor",
   "invalid_audio",
+  "invalid_origin",
   "speech_unavailable",
   "speech_busy",
 ]);
@@ -223,7 +226,7 @@ export class EnvironmentRateLimitedError extends Schema.TaggedError<EnvironmentR
   "EnvironmentRateLimitedError",
   {
     code: Schema.Literal("rate_limited"),
-    reason: Schema.Literal("mcp_client_rate_limited"),
+    reason: Schema.Literals(["mcp_client_rate_limited", "mcp_reachability_rate_limited"]),
     retryAfterSeconds: Schema.Number,
     traceId: TrimmedNonEmptyString,
   },
@@ -389,6 +392,12 @@ const EnvironmentPairingCredentialErrors = [
 const EnvironmentMcpClientIssuanceErrors = [
   ...EnvironmentPairingCredentialErrors,
   EnvironmentRateLimitedError,
+] as const;
+const EnvironmentMcpReachabilityErrors = [
+  EnvironmentRequestInvalidError,
+  EnvironmentScopeRequiredError,
+  EnvironmentRateLimitedError,
+  EnvironmentInternalError,
 ] as const;
 const EnvironmentSessionRevokeErrors = [
   EnvironmentScopeRequiredError,
@@ -631,6 +640,14 @@ class EnvironmentAuthHttpApi extends HttpApiGroup.make("auth")
       payload: AuthIssueMcpClientInput,
       success: AuthIssueMcpClientResult,
       error: EnvironmentMcpClientIssuanceErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("checkMcpReachability", "/api/auth/mcp-reachability", {
+      headers: OptionalBearerHeaders,
+      payload: AuthCheckMcpReachabilityInput,
+      success: AuthCheckMcpReachabilityResult,
+      error: EnvironmentMcpReachabilityErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 

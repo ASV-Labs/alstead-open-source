@@ -3,6 +3,7 @@ import {
   AuthAdministrativeScopes,
   type AuthCreatePairingCredentialInput,
   EnvironmentHttpApi,
+  ServerSettingsError,
 } from "@alstead/contracts";
 import { afterAll, beforeAll, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
@@ -21,10 +22,12 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as McpOAuth from "./McpOAuth.ts";
 import * as McpOAuthHttp from "./mcpOAuthHttp.ts";
+import { resolveAllowedOAuthOrigins } from "./mcpOAuthOrigin.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as AuthHttp from "./http.ts";
 
@@ -864,6 +867,103 @@ it.effect("enforces per-caller sliding-window rate limits without cross-client D
         Layer.provide(layerEnvironmentAuth),
         Layer.provide(NodeServices.layer),
       ),
+    ),
+  ),
+);
+
+it.live(
+  "merges ServerSettings.externalAgentPublicOrigin dynamically into OAuth discovery without restart",
+  () =>
+    Effect.gen(function* () {
+      const crypto = yield* Crypto.Crypto;
+      const context = Context.make(Crypto.Crypto, crypto);
+      let settingsService: ServerSettings.ServerSettingsService["Service"] | undefined;
+      const layerSettings = ServerSettings.layerTest({});
+      const layerWithSettings = Layer.mergeAll(
+        Layer.effectDiscard(
+          ServerSettings.ServerSettingsService.pipe(
+            Effect.tap((service) => Effect.sync(() => (settingsService = service))),
+          ),
+        ),
+        HttpApiBuilder.layer(AuthTestApi).pipe(
+          Layer.provide(AuthHttp.layer),
+          Layer.provide(McpOAuthHttp.layer.pipe(Layer.provide(McpOAuth.layer))),
+          Layer.provide(AuthHttp.layerAuthenticatedAuth),
+        ),
+      ).pipe(
+        Layer.provideMerge(layerSettings),
+        Layer.provideMerge(layerEnvironmentAuth),
+        Layer.provide(layerConfig),
+        Layer.provideMerge(
+          HttpPlatform.layer.pipe(
+            Layer.provideMerge(NodeServices.layer),
+            Layer.provideMerge(Etag.layerWeak),
+          ),
+        ),
+        Layer.provide(NodeServices.layer),
+      );
+
+      const customRequest = () =>
+        new Request("http://127.0.0.1/.well-known/oauth-protected-resource/mcp", {
+          headers: { host: "custom.workshop.example", "x-forwarded-proto": "https" },
+        });
+
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => HttpRouter.toWebHandler(layerWithSettings, { disableLogger: true })),
+        (web) =>
+          Effect.gen(function* () {
+            const handle = (request: Request) =>
+              Effect.promise(() => web.handler(request, context));
+
+            // Before configuring externalAgentPublicOrigin, unconfigured host falls back to localhost.
+            const before = yield* json<{ resource: string; authorization_servers: string[] }>(
+              yield* handle(customRequest()),
+            );
+            expect(before.resource).toBe("http://localhost/mcp");
+
+            // Env-configured origin still works alongside settings.
+            const envOrigin = yield* json<{ resource: string }>(
+              yield* handle(at("/.well-known/oauth-protected-resource/mcp")),
+            );
+            expect(envOrigin.resource).toBe(`${ORIGIN}/mcp`);
+
+            // Updating ServerSettings enables the custom origin immediately with zero restart.
+            yield* settingsService!.updateSettings({
+              externalAgentPublicOrigin: "https://Custom.Workshop.Example/",
+            });
+            const afterEnable = yield* json<{
+              resource: string;
+              authorization_servers: string[];
+            }>(yield* handle(customRequest()));
+            expect(afterEnable).toMatchObject({
+              resource: "https://custom.workshop.example/mcp",
+              authorization_servers: ["https://custom.workshop.example"],
+            });
+
+            // Clearing the setting immediately stops trusting that origin.
+            yield* settingsService!.updateSettings({ externalAgentPublicOrigin: null });
+            const afterClear = yield* json<{ resource: string }>(yield* handle(customRequest()));
+            expect(afterClear.resource).toBe("http://localhost/mcp");
+          }),
+        (web) => Effect.promise(() => web.dispose()),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("fails closed in resolveAllowedOAuthOrigins when ServerSettingsService fails", () =>
+  Effect.gen(function* () {
+    const origins = yield* resolveAllowedOAuthOrigins();
+    expect(origins).toEqual([ORIGIN]);
+  }).pipe(
+    Effect.provide(
+      Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.fail(
+          new ServerSettingsError({
+            settingsPath: "/tmp/corrupted-settings.json",
+            operation: "read-file",
+          }),
+        ),
+      }),
     ),
   ),
 );

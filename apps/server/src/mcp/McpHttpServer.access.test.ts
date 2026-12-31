@@ -15,7 +15,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { McpSchema, McpServer } from "effect/ai";
-import { HttpBody, HttpClient, HttpRouter } from "effect/http";
+import { FetchHttpClient, HttpBody, HttpClient, HttpRouter } from "effect/http";
+import * as Etag from "effect/http/Etag";
+import * as HttpPlatform from "effect/http/HttpPlatform";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -546,4 +548,86 @@ it.effect("every registered tool a session is not offered is refused when called
       }
     }),
   ).pipe(Effect.provide(layerHttp)),
+);
+
+it.effect(
+  "advertises dynamic ServerSettings.externalAgentPublicOrigin in 401 WWW-Authenticate header",
+  () =>
+    Effect.gen(function* () {
+      let settingsService: ServerSettings.ServerSettingsService["Service"] | undefined;
+      const routes = Layer.effectDiscard(
+        ServerSettings.ServerSettingsService.pipe(
+          Effect.tap((service) => Effect.sync(() => (settingsService = service))),
+        ),
+      ).pipe(
+        Layer.provideMerge(McpHttpServer.layer),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            resolve: () => Effect.succeed(undefined),
+          }),
+        ),
+        Layer.provide(
+          Layer.succeed(McpHttpServer.McpClientAuthenticator, {
+            authenticate: () => Effect.succeed(undefined),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(environmentId),
+          }),
+        ),
+        Layer.provide(PreviewAutomationBroker.layer),
+        Layer.provide(PreviewBrowser.layer),
+        Layer.provide(FetchHttpClient.layer),
+        Layer.provide(layerStubServices),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-www-auth-test-" })),
+        Layer.provideMerge(
+          HttpPlatform.layer.pipe(
+            Layer.provideMerge(NodeServices.layer),
+            Layer.provideMerge(Etag.layerWeak),
+          ),
+        ),
+        Layer.provide(NodeServices.layer),
+      );
+
+      const probeRequest = () =>
+        new Request("http://127.0.0.1/mcp", {
+          method: "POST",
+          headers: {
+            accept: "application/json, text/event-stream",
+            host: "dynamic.workshop.example",
+            "x-forwarded-proto": "https",
+          },
+          body: "{}",
+        });
+
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true })),
+        (web) =>
+          Effect.gen(function* () {
+            const before = yield* Effect.promise(() => web.handler(probeRequest()));
+            expect(before.status).toBe(401);
+            expect(before.headers.get("www-authenticate")).toBe(
+              'Bearer resource_metadata="http://localhost/.well-known/oauth-protected-resource/mcp"',
+            );
+
+            yield* settingsService!.updateSettings({
+              externalAgentPublicOrigin: "https://Dynamic.Workshop.Example/",
+            });
+            const afterSet = yield* Effect.promise(() => web.handler(probeRequest()));
+            expect(afterSet.status).toBe(401);
+            expect(afterSet.headers.get("www-authenticate")).toBe(
+              'Bearer resource_metadata="https://dynamic.workshop.example/.well-known/oauth-protected-resource/mcp"',
+            );
+
+            yield* settingsService!.updateSettings({ externalAgentPublicOrigin: null });
+            const afterClear = yield* Effect.promise(() => web.handler(probeRequest()));
+            expect(afterClear.status).toBe(401);
+            expect(afterClear.headers.get("www-authenticate")).toBe(
+              'Bearer resource_metadata="http://localhost/.well-known/oauth-protected-resource/mcp"',
+            );
+          }),
+        (web) => Effect.promise(() => web.dispose()),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

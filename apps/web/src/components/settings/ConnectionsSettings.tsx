@@ -103,7 +103,7 @@ import { Input } from "../ui/input";
 import { AlsteadBoardSyncSettings } from "./AlsteadBoardSyncSettings";
 import { CoworkSettingsSection } from "./CoworkSettingsSection";
 import { ExternalAgentConnectDialog } from "./ExternalAgentConnectDialog";
-import { resolveWorkshopMcpUrl } from "./ExternalAgentConnectDialog.logic";
+import { ExternalAgentSystemsSection } from "./ExternalAgentSystemsSection";
 import { CommandShortcut } from "../ui/command";
 import {
   Autocomplete,
@@ -2221,17 +2221,28 @@ export function ConnectionsSettings() {
   const desktopServerExposureState = desktopNetworkAccess.data?.serverExposureState ?? null;
   const desktopAdvertisedEndpoints =
     desktopNetworkAccess.data?.advertisedEndpoints ?? EMPTY_ADVERTISED_ENDPOINTS;
-  const [primaryExternalAgentOpen, setPrimaryExternalAgentOpen] = useState(false);
-  const primaryMcpUrl = useMemo(() => {
-    const preferredEndpoint =
-      desktopAdvertisedEndpoints.find((endpoint) => endpoint.httpBaseUrl.startsWith("https://")) ??
-      desktopAdvertisedEndpoints[0];
-    const baseUrl =
-      preferredEndpoint?.httpBaseUrl ??
+  const primaryRelayHttpsBaseUrl = useMemo(() => {
+    if (primaryEnvironmentId === null) return null;
+    const url =
+      relayDiscoveryState.environments.get(primaryEnvironmentId)?.environment.endpoint.httpBaseUrl;
+    return url && url.startsWith("https://") ? url : null;
+  }, [primaryEnvironmentId, relayDiscoveryState.environments]);
+  const primaryAdvertisedHttpsBaseUrl = useMemo(() => {
+    if (primaryRelayHttpsBaseUrl) return primaryRelayHttpsBaseUrl;
+    return (
+      desktopAdvertisedEndpoints.find(
+        (endpoint) =>
+          endpoint.status !== "unavailable" && endpoint.httpBaseUrl.startsWith("https://"),
+      )?.httpBaseUrl ?? null
+    );
+  }, [desktopAdvertisedEndpoints, primaryRelayHttpsBaseUrl]);
+  const primaryFallbackBaseUrl = useMemo(
+    () =>
+      desktopAdvertisedEndpoints[0]?.httpBaseUrl ??
       primaryEnvironment?.displayUrl ??
-      (typeof window !== "undefined" ? window.location.origin : null);
-    return resolveWorkshopMcpUrl(baseUrl);
-  }, [desktopAdvertisedEndpoints, primaryEnvironment?.displayUrl]);
+      (typeof window !== "undefined" ? window.location.origin : null),
+    [desktopAdvertisedEndpoints, primaryEnvironment?.displayUrl],
+  );
   const desktopServerExposureError =
     desktopServerExposureMutationError ?? desktopNetworkAccess.error;
   const desktopAccessManagementError =
@@ -2256,6 +2267,19 @@ export function ConnectionsSettings() {
       ),
     );
   }, [authAccessChanges.data]);
+  const externalAgentSessionItems = useMemo(
+    () =>
+      desktopClientSessions.map((clientSession) => ({
+        sessionId: clientSession.sessionId,
+        subject: clientSession.subject,
+        scopes: clientSession.scopes,
+        label: clientSession.client.label ?? null,
+        connected: clientSession.connected,
+        lastConnectedAt: clientSession.lastConnectedAt,
+        expiresAt: clientSession.expiresAt,
+      })),
+    [desktopClientSessions],
+  );
   const isLocalBackendNetworkAccessible = desktopBridge
     ? desktopServerExposureState?.mode === "network-accessible"
     : currentAuthPolicy === "remote-reachable";
@@ -3654,49 +3678,39 @@ export function ConnectionsSettings() {
               </>
             ) : null}
             {primaryEnvironment ? (
-              <>
-                <SettingsRow
-                  title="External agents (MCP)"
-                  description="Connect Grokbot, Duet, Dot, Claude Code, Codex, or any MCP agent to this computer."
-                  control={
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() => setPrimaryExternalAgentOpen(true)}
-                    >
-                      Connect agent…
-                    </Button>
-                  }
-                />
-                <ExternalAgentConnectDialog
-                  open={primaryExternalAgentOpen}
-                  onOpenChange={setPrimaryExternalAgentOpen}
-                  environmentLabel={
-                    primaryEnvironment.label ?? (desktopBridge ? "This computer" : "Host computer")
-                  }
-                  mcpUrl={primaryMcpUrl}
-                  canIssueToken={canWriteAccess}
-                  {...(currentSessionScopes !== null
-                    ? { delegatableScopes: currentSessionScopes }
-                    : {})}
-                />
-                <details className="group px-3 sm:px-4">
-                  <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-                    Permissions
-                    <ChevronRightIcon
-                      aria-hidden
-                      className="size-3 text-muted-foreground group-open:rotate-90"
-                    />
-                  </summary>
-                  <SessionPermissions
-                    environmentId={primaryEnvironment.environmentId}
-                    connected={primaryEnvironment.connection.phase === "connected"}
+              <details className="group px-3 sm:px-4">
+                <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                  Permissions
+                  <ChevronRightIcon
+                    aria-hidden
+                    className="size-3 text-muted-foreground group-open:rotate-90"
                   />
-                </details>
-              </>
+                </summary>
+                <SessionPermissions
+                  environmentId={primaryEnvironment.environmentId}
+                  connected={primaryEnvironment.connection.phase === "connected"}
+                />
+              </details>
             ) : null}
           </SettingsSection>
+
+          {primaryEnvironment ? (
+            <ExternalAgentSystemsSection
+              key={primaryEnvironment.environmentId}
+              environmentId={primaryEnvironment.environmentId}
+              environmentLabel={
+                primaryEnvironment.label ?? (desktopBridge ? "This computer" : "Host computer")
+              }
+              advertisedHttpsBaseUrl={primaryAdvertisedHttpsBaseUrl}
+              fallbackBaseUrl={primaryFallbackBaseUrl}
+              clientSessions={externalAgentSessionItems}
+              revokingClientSessionId={revokingDesktopClientSessionId}
+              onRevokeClientSession={handleRevokeDesktopClientSession}
+              canReadAccess={canReadAccess}
+              canWriteAccess={canWriteAccess}
+              delegatableScopes={currentSessionScopes}
+            />
+          ) : null}
 
           {canReadAccess || canWriteAccess ? (
             <FoldedSettingsSection

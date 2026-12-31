@@ -14,7 +14,7 @@ export function AuthSurfaceShell({ children }: { readonly children: ReactNode })
     <StandalonePage
       tone="brand"
       masthead={
-        <header className="relative h-24 overflow-hidden bg-[linear-gradient(135deg,#1e61de,#17348e)] text-white">
+        <header className="relative h-20 overflow-hidden bg-[linear-gradient(135deg,#1e61de,#17348e)] text-white sm:h-24">
           {stageVariant ? (
             <div className="absolute inset-0" aria-hidden>
               <StageBackdropArt variant={stageVariant} />

@@ -1,6 +1,8 @@
 import type { AuthEnvironmentScope, AuthMcpClientAccess } from "@alstead/contracts";
 import { isLoopbackHost } from "@alstead/shared/preview";
 
+import externalAgentSkillRaw from "../../../../../skills/alstead-workshop/SKILL.md?raw";
+
 export type ExternalAgentPresetId =
   | "grokbot"
   | "duet"
@@ -82,19 +84,15 @@ export function buildCliTokenCommand(input: {
   readonly access: AuthMcpClientAccess;
   readonly ttlDays: number;
 }): string {
-  const safeLabel = (input.label.trim() || "External Agent").replaceAll('"', '\\"');
-  return `alstead auth mcp-client issue --label "${safeLabel}" --access ${input.access} --ttl ${input.ttlDays}d --token-only`;
+  const rawLabel = input.label.trim() || "External Agent";
+  const safeLabel = `'${rawLabel.replaceAll("'", "'\\''")}'`;
+  return `alstead auth mcp-client issue --label ${safeLabel} --access ${input.access} --ttl ${input.ttlDays}d --token-only`;
 }
 
-export function buildSkillInstallSnippet(): string {
-  return [
-    "# Portable skill file inside the Alstead Workshop repo:",
-    "skills/alstead-workshop/SKILL.md",
-    "",
-    "# Copy into any agent's skills directory (example):",
-    "mkdir -p ~/.agents/skills/alstead-workshop",
-    "cp skills/alstead-workshop/SKILL.md ~/.agents/skills/alstead-workshop/SKILL.md",
-  ].join("\n");
+export const EXTERNAL_AGENT_SKILL_FILENAME = "alstead-workshop-SKILL.md";
+
+export function getExternalAgentSkillMarkdown(): string {
+  return externalAgentSkillRaw.trim();
 }
 
 export const EXTERNAL_AGENT_PRESETS: ReadonlyArray<ExternalAgentPreset> = [
@@ -102,12 +100,12 @@ export const EXTERNAL_AGENT_PRESETS: ReadonlyArray<ExternalAgentPreset> = [
     id: "grokbot",
     label: "Grokbot",
     defaultClientLabel: "Grokbot",
-    transportSummary: "Streamable HTTP (OAuth 2.1 or env-backed Bearer header)",
+    transportSummary: "Streamable HTTP MCP Server (scoped Bearer header or config.toml)",
     requiresPublicHttps: true,
     steps: [
-      "Open Grokbot (grok.com/bot or the Grok Bot desktop app) → Settings → MCP Servers → Add Server.",
-      "Paste the Workshop /mcp HTTPS URL below (use Alstead Connect, Tailscale Funnel, or Cloudflare Tunnel for cloud Grokbot).",
-      "Choose OAuth (auto-discovered, no client ID needed), or store your copied token in WORKSHOP_MCP_TOKEN / Grokbot's secret header field.",
+      "Open Grokbot (grok.com/bot) → Settings → Connect Apps → Add a custom connector → Add MCP Server.",
+      "Set Name (for example, alstead-workshop), paste your public HTTPS /mcp URL, and add Header Authorization = Bearer <token> using a scoped token generated above.",
+      "Optional: upload alstead-workshop-SKILL.md (from Download SKILL.md below) under Settings → Skills → New Skill → Upload skill file.",
     ],
     snippetLabel: "Grokbot config.toml (env-backed token)",
     buildSnippet: ({ mcpUrl }) =>
@@ -124,19 +122,20 @@ export const EXTERNAL_AGENT_PRESETS: ReadonlyArray<ExternalAgentPreset> = [
     id: "duet",
     label: "Duet",
     defaultClientLabel: "Duet",
-    transportSummary: "Streamable HTTP Custom Connector (OAuth 2.1 or Bearer header)",
+    transportSummary: "Claude / Claude Duet Custom Connector (OAuth 2.1 DCR, auto-synced)",
     requiresPublicHttps: true,
     steps: [
-      "Open Duet → Customize → Connectors → Add → Add Custom Connector.",
-      "Paste the Workshop /mcp HTTPS URL below.",
-      "Choose OAuth to approve in your browser, or paste your copied token directly into Duet's masked Authorization header field.",
+      "Open Claude (desktop app or claude.ai) → Plugins → Add → Add custom connector.",
+      "Paste the public HTTPS /mcp URL and click Continue — Claude auto-detects Alstead Workshop with OAuth (Automatic registration / DCR).",
+      "Click Add and approve in your browser on /connect-agent. Once connected, Alstead Workshop syncs automatically into Claude Duet → Settings → Connections → Your plugins → Connectors.",
     ],
-    snippetLabel: "Duet custom connector settings",
+    snippetLabel: "Claude / Duet custom connector settings",
     buildSnippet: ({ mcpUrl }) =>
       [
         "Name: Alstead Workshop",
         `Remote MCP Server URL: ${mcpUrl}`,
-        `Authorization Header: Bearer ${TOKEN_PLACEHOLDER}`,
+        "Auth: OAuth 2.1 (Automatic registration / DCR — auto-detected)",
+        `Optional Bearer Header: Authorization: Bearer ${TOKEN_PLACEHOLDER}`,
       ].join("\n"),
   },
   {
@@ -148,7 +147,7 @@ export const EXTERNAL_AGENT_PRESETS: ReadonlyArray<ExternalAgentPreset> = [
     steps: [
       "Open Dot → Settings → Connections → Add MCP Server.",
       "Set Name to Alstead Workshop, Slug to alstead-workshop, and paste the HTTPS /mcp URL.",
-      "Paste your copied token directly into Dot's masked Authorization header field and save.",
+      "Paste your copied token directly into Dot's masked Authorization header field and save (for ChatGPT Desktop over OAuth, use the ChatGPT tab instead).",
     ],
     snippetLabel: "Dot MCP connection values",
     buildSnippet: ({ mcpUrl }) =>
@@ -167,7 +166,7 @@ export const EXTERNAL_AGENT_PRESETS: ReadonlyArray<ExternalAgentPreset> = [
     requiresPublicHttps: false,
     steps: [
       "Recommended: register with OAuth (claude mcp add --transport http alstead-workshop <url>, then claude mcp login alstead-workshop).",
-      "For a scoped bearer token without writing it to shell history or process arguments, read it into WORKSHOP_MCP_TOKEN via stdin first, or configure it in Claude's user MCP settings file.",
+      "For a scoped bearer token without recording the raw token in shell history (or use OAuth above to avoid passing headers on CLI arguments), read it into WORKSHOP_MCP_TOKEN via stdin first, or configure it in Claude's user MCP settings file.",
     ],
     snippetLabel: "Claude Code CLI (OAuth or env-referenced header)",
     buildSnippet: ({ mcpUrl }) =>
@@ -177,7 +176,7 @@ export const EXTERNAL_AGENT_PRESETS: ReadonlyArray<ExternalAgentPreset> = [
         "claude mcp login alstead-workshop",
         "",
         "# Option 2: scoped bearer token via env var (read silently so it stays out of shell history)",
-        'read -rs -p "WORKSHOP_MCP_TOKEN: " WORKSHOP_MCP_TOKEN && echo && export WORKSHOP_MCP_TOKEN',
+        'printf "WORKSHOP_MCP_TOKEN: " && IFS= read -rs WORKSHOP_MCP_TOKEN && echo && export WORKSHOP_MCP_TOKEN',
         `claude mcp add --transport http --scope user alstead-workshop "${mcpUrl}" \\`,
         '  --header "Authorization: Bearer ${WORKSHOP_MCP_TOKEN}"',
       ].join("\n"),
@@ -196,7 +195,7 @@ export const EXTERNAL_AGENT_PRESETS: ReadonlyArray<ExternalAgentPreset> = [
     buildSnippet: ({ mcpUrl }) =>
       [
         "# Load token into env without recording it in shell history:",
-        'read -rs -p "WORKSHOP_MCP_TOKEN: " WORKSHOP_MCP_TOKEN && echo && export WORKSHOP_MCP_TOKEN',
+        'printf "WORKSHOP_MCP_TOKEN: " && IFS= read -rs WORKSHOP_MCP_TOKEN && echo && export WORKSHOP_MCP_TOKEN',
         `codex mcp add alstead-workshop --url "${mcpUrl}" --bearer-token-env-var WORKSHOP_MCP_TOKEN`,
       ].join("\n"),
   },
@@ -204,18 +203,19 @@ export const EXTERNAL_AGENT_PRESETS: ReadonlyArray<ExternalAgentPreset> = [
     id: "chatgpt",
     label: "ChatGPT",
     defaultClientLabel: "ChatGPT",
-    transportSummary: "Remote Streamable HTTP MCP (OAuth 2.1)",
+    transportSummary: "Streamable HTTP MCP (OAuth 2.1 Automatic registration)",
     requiresPublicHttps: true,
     steps: [
-      "Open ChatGPT → Settings → Apps & Connectors → Create custom MCP app.",
-      "Set the server URL to your public HTTPS /mcp address (Alstead Connect, Tailscale Funnel, or Cloudflare Tunnel).",
-      "Choose OAuth authentication (discovered automatically; no client ID or secret required) and approve on this machine.",
+      "ChatGPT Desktop: open Settings → Manage extensions → MCPs → Add server, change Type from STDIO to Streamable HTTP, enter your public HTTPS /mcp URL, keep OAuth client registration set to Automatic, click Save, then Authenticate.",
+      "ChatGPT Web: open Settings → Apps & Connectors → Create custom MCP app, paste your public HTTPS /mcp URL, and choose OAuth (auto-discovered; no client ID or secret needed).",
+      "Approve the sign-in in your browser on /connect-agent with a one-time pairing code.",
     ],
-    snippetLabel: "ChatGPT MCP server URL",
+    snippetLabel: "ChatGPT MCP server settings",
     buildSnippet: ({ mcpUrl }) =>
       [
+        "Type: Streamable HTTP",
         `Server URL: ${mcpUrl}`,
-        "Auth: OAuth 2.1 (PKCE + Dynamic Client Registration — auto-discovered)",
+        "Auth: OAuth 2.1 (Automatic client registration / PKCE — auto-discovered)",
       ].join("\n"),
   },
   {

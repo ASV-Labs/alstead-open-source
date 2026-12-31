@@ -4,7 +4,14 @@ import {
   type AuthIssueMcpClientResult,
 } from "@alstead/contracts";
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
-import { CheckIcon, CopyIcon, EyeIcon, KeyRoundIcon, type LucideIcon } from "lucide-react";
+import {
+  CheckIcon,
+  CopyIcon,
+  DownloadIcon,
+  EyeIcon,
+  KeyRoundIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 
 import { issueServerMcpClientToken } from "~/environments/primary";
@@ -28,10 +35,11 @@ import { RadioGroup } from "../ui/radio-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   buildCliTokenCommand,
-  buildSkillInstallSnippet,
   canGrantMcpAccess,
   EXTERNAL_AGENT_PRESETS,
+  EXTERNAL_AGENT_SKILL_FILENAME,
   getExternalAgentPreset,
+  getExternalAgentSkillMarkdown,
   isLoopbackMcpUrl,
   type ExternalAgentPresetId,
 } from "./ExternalAgentConnectDialog.logic";
@@ -82,7 +90,25 @@ export function ExternalAgentConnectDialog({
 
   const preset = useMemo(() => getExternalAgentPreset(presetId), [presetId]);
   const loopbackUrl = useMemo(() => isLoopbackMcpUrl(mcpUrl), [mcpUrl]);
-  const skillSnippet = useMemo(() => buildSkillInstallSnippet(), []);
+  const skillMarkdown = useMemo(() => getExternalAgentSkillMarkdown(), []);
+
+  const handleDownloadSkill = useCallback(() => {
+    const blob = new Blob([`${skillMarkdown}\n`], { type: "text/markdown;charset=utf-8" });
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = EXTERNAL_AGENT_SKILL_FILENAME;
+    try {
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
+    } catch (error) {
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
+      throw error;
+    }
+  }, [skillMarkdown]);
 
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
@@ -209,10 +235,13 @@ export function ExternalAgentConnectDialog({
               {preset.requiresPublicHttps && loopbackUrl ? (
                 <Alert variant="warning" className="mt-2">
                   <AlertDescription>
-                    This address is local-only (<code>localhost</code>). Cloud-hosted {preset.label}{" "}
-                    needs a public HTTPS URL via Alstead Connect, Tailscale Funnel, or Cloudflare
-                    Tunnel. For OAuth 2.1 over a custom tunnel, set{" "}
-                    <code>ALSTEAD_MCP_OAUTH_ALLOWED_ORIGINS</code> on this machine.
+                    <span>
+                      This address is local-only (<code>localhost</code>). Cloud-hosted{" "}
+                      {preset.label} needs a public HTTPS URL via Alstead Connect, Tailscale Funnel,
+                      or Cloudflare Tunnel. Save a <strong>Public HTTPS origin</strong> in the{" "}
+                      <strong>External agent systems</strong> panel to enable OAuth 2.1 discovery
+                      immediately — no environment variables or restart needed.
+                    </span>
                   </AlertDescription>
                 </Alert>
               ) : null}
@@ -399,33 +428,37 @@ export function ExternalAgentConnectDialog({
               </ol>
             </div>
 
-            <div className="space-y-1.5 border-t border-border/60 pt-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
+            <div className="space-y-2 border-t border-border/60 pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
                   <div className="text-xs font-medium text-foreground">
                     Portable agent skill (<code>SKILL.md</code>)
                   </div>
                   <p className="text-2xs text-muted-foreground">
-                    Give any external agent Workshop’s tool playbook and safety rules.
+                    Copy into Grokbot, Dot, or Duet instructions, or download and drop into any
+                    agent’s skills directory.
                   </p>
                 </div>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() => copySkill(skillSnippet)}
-                >
-                  {isSkillCopied ? (
-                    <CheckIcon className="size-3.5" />
-                  ) : (
-                    <CopyIcon className="size-3.5" />
-                  )}
-                  {isSkillCopied ? "Copied" : "Copy path"}
-                </Button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => copySkill(skillMarkdown)}
+                  >
+                    {isSkillCopied ? (
+                      <CheckIcon className="size-3.5" />
+                    ) : (
+                      <CopyIcon className="size-3.5" />
+                    )}
+                    {isSkillCopied ? "Copied" : "Copy SKILL.md"}
+                  </Button>
+                  <Button type="button" size="xs" variant="outline" onClick={handleDownloadSkill}>
+                    <DownloadIcon className="size-3.5" />
+                    Download SKILL.md
+                  </Button>
+                </div>
               </div>
-              <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-2xs text-foreground">
-                <code>{skillSnippet}</code>
-              </pre>
             </div>
           </div>
         </DialogPanel>

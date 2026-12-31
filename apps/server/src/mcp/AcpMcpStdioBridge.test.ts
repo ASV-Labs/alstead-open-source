@@ -530,4 +530,49 @@ describe("AcpMcpStdioBridge", () => {
       result: { protocolVersion: "2025-06-18" },
     });
   });
+
+  it("strips =value when reporting unknown CLI flags so secrets are never echoed", async () => {
+    const parsed = parsePublicMcpCliArgs(["--token=super-secret-value"]);
+    expect(parsed).toEqual({ ok: false, error: "Unknown option: --token" });
+    if (!parsed.ok) {
+      expect(parsed.error).not.toContain("super-secret-value");
+    }
+
+    const stderr: Array<string> = [];
+    const exitCode = await runPublicMcpCliFastPath("mcp-bridge", ["--token=super-secret-value"], {
+      env: {},
+      output: { write: () => {} },
+      stderr: { write: (chunk) => stderr.push(chunk) },
+    });
+    expect(exitCode).toBe(2);
+    expect(stderr.join("")).toContain("Unknown option: --token");
+    expect(stderr.join("")).not.toContain("super-secret-value");
+  });
+
+  it("rejects invalid --token-env names without echoing the invalid value", async () => {
+    const rawSecret = "eyJhbGciOiJIUzI1NiJ9.super-secret-payload.sig";
+    for (const args of [
+      ["--token-env", rawSecret],
+      [`--token-env=${rawSecret}`],
+      ["--token-env", "123_BAD_NAME"],
+    ]) {
+      const parsed = parsePublicMcpCliArgs(args);
+      expect(parsed.ok).toBe(false);
+      if (!parsed.ok) {
+        expect(parsed.error).toContain("valid environment variable name");
+        expect(parsed.error).not.toContain(rawSecret);
+        expect(parsed.error).not.toContain("123_BAD_NAME");
+      }
+    }
+
+    const stderr: Array<string> = [];
+    const exitCode = await runPublicMcpCliFastPath("mcp-bridge", ["--token-env", rawSecret], {
+      env: {},
+      output: { write: () => {} },
+      stderr: { write: (chunk) => stderr.push(chunk) },
+    });
+    expect(exitCode).toBe(2);
+    expect(stderr.join("")).toContain("valid environment variable name");
+    expect(stderr.join("")).not.toContain(rawSecret);
+  });
 });

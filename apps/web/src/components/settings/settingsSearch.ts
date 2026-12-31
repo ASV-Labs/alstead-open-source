@@ -1159,6 +1159,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "external-agent-systems",
+    title: "External agent systems",
+    to: "/settings/connections",
+    targetId: "external-agent-systems",
+    scope: "connections",
+    searchTerms: [
+      "mcp external agents grokbot dot duet chatgpt claude code codex skill.md public https origin oauth tunnel reachability cloudflare",
+    ],
+  },
+  {
     id: "remote-environments",
     title: "Computers",
     to: "/settings/connections",

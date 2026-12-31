@@ -28,6 +28,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
+import { McpReachabilityProbeDeps } from "./mcpReachability.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as AuthHttp from "./http.ts";
 
@@ -55,6 +56,19 @@ const layerEnvironmentAuth = EnvironmentAuth.layer.pipe(
 );
 const layerRoutes = HttpApiBuilder.layer(AuthTestApi).pipe(
   Layer.provide(AuthHttp.layer),
+  Layer.provide(
+    Layer.succeed(McpReachabilityProbeDeps, {
+      dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            resource: "https://workshop.example.com/mcp",
+            authorization_servers: ["https://workshop.example.com"],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    }),
+  ),
   Layer.provide(AuthHttp.layerAuthenticatedAuth),
   Layer.provideMerge(layerEnvironmentAuth),
   Layer.provide(layerConfig),
@@ -272,6 +286,69 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
           );
           expect(rateLimitedResponse.status).toBe(429);
           expect(rateLimitedResponse.headers.get("retry-after")).toBeTruthy();
+
+          // POST /api/auth/mcp-reachability requires authentication (401) and access:read (403).
+          const unauthenticatedProbe = await environmentA.handler(
+            postJson("/api/auth/mcp-reachability", { origin: "https://workshop.example.com" }),
+            requestContext,
+          );
+          expect(unauthenticatedProbe.status).toBe(401);
+
+          const forbiddenProbe = await environmentA.handler(
+            postJson(
+              "/api/auth/mcp-reachability",
+              { origin: "https://workshop.example.com" },
+              { cookie: limitedCookieHeader },
+            ),
+            requestContext,
+          );
+          expect(forbiddenProbe.status).toBe(403);
+
+          // Invalid/non-https and loopback origins are rejected with 400 invalid_origin.
+          for (const badOrigin of [
+            "http://workshop.example.com",
+            "https://127.0.0.1",
+            "https://workshop.example.com/mcp",
+          ]) {
+            const invalidOriginRes = await environmentA.handler(
+              postJson(
+                "/api/auth/mcp-reachability",
+                { origin: badOrigin },
+                { cookie: devCookieHeader },
+              ),
+              requestContext,
+            );
+            expect(invalidOriginRes.status).toBe(400);
+            expect(await invalidOriginRes.json()).toMatchObject({
+              code: "invalid_request",
+              reason: "invalid_origin",
+            });
+          }
+
+          // Valid probe succeeds with 200 ready and enforces 15/min per-session rate limit.
+          // (The 3 invalid origins above also consumed 3 quota slots from devCookieHeader.)
+          for (let attempt = 1; attempt <= 12; attempt += 1) {
+            const probeRes = await environmentA.handler(
+              postJson(
+                "/api/auth/mcp-reachability",
+                { origin: "https://workshop.example.com" },
+                { cookie: devCookieHeader },
+              ),
+              requestContext,
+            );
+            expect(probeRes.status).toBe(200);
+            expect(await probeRes.json()).toMatchObject({ status: "ready", httpStatus: 200 });
+          }
+          const reachabilityRateLimited = await environmentA.handler(
+            postJson(
+              "/api/auth/mcp-reachability",
+              { origin: "https://workshop.example.com" },
+              { cookie: devCookieHeader },
+            ),
+            requestContext,
+          );
+          expect(reachabilityRateLimited.status).toBe(429);
+          expect(reachabilityRateLimited.headers.get("retry-after")).toBeTruthy();
         }),
       ([environmentA, environmentB]) =>
         Effect.promise(() => Promise.all([environmentA.dispose(), environmentB.dispose()])),
@@ -354,3 +431,42 @@ it.effect("exports only verified Haven Connect requests", () =>
     expect(localSpans).toEqual(["EnvironmentAuth.authenticateHttpRequest", "environment.handler"]);
   }).pipe(Effect.scoped),
 );
+
+it("prunes expired session keys and bounds map size in SlidingWindowRateLimiter", () => {
+  const limiter = new AuthHttp.SlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxPerWindow: 2,
+    maxBuckets: 4,
+  });
+
+  expect(limiter.consume("session-a", 1_000)).toEqual({ allowed: true });
+  expect(limiter.consume("session-b", 1_500)).toEqual({ allowed: true });
+  expect(limiter.consume("session-c", 2_000)).toEqual({ allowed: true });
+  expect(limiter.size).toBe(3);
+
+  // After windowMs elapses, next consume sweeps expired session keys automatically.
+  expect(limiter.consume("session-d", 65_000)).toEqual({ allowed: true });
+  expect(limiter.size).toBe(1);
+
+  // Under burst of many distinct keys within the same window, size never exceeds maxBuckets.
+  for (let i = 0; i < 10; i += 1) {
+    expect(limiter.consume(`burst-${i}`, 66_000 + i)).toEqual({ allowed: true });
+  }
+  expect(limiter.size).toBeLessThanOrEqual(4);
+
+  // Backward clock jump resets lastSweepMs cleanly and clamps retryAfterSeconds to windowMs.
+  const clockJumpLimiter = new AuthHttp.SlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxPerWindow: 1,
+    maxBuckets: 4,
+  });
+  expect(clockJumpLimiter.consume("session-x", 100_000)).toEqual({ allowed: true });
+  // Clock jumps backward by 5 minutes: retryAfterSeconds must stay clamped to <= 60s.
+  expect(clockJumpLimiter.consume("session-x", 10_000)).toEqual({
+    allowed: false,
+    retryAfterSeconds: 60,
+  });
+  // Later advancing forward by windowMs from the reset sweep still prunes expired keys.
+  expect(clockJumpLimiter.consume("session-y", 200_000)).toEqual({ allowed: true });
+  expect(clockJumpLimiter.size).toBe(1);
+});

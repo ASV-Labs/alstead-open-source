@@ -503,6 +503,28 @@ export const AuthIssueMcpClientResult = Schema.Struct({
 });
 export type AuthIssueMcpClientResult = typeof AuthIssueMcpClientResult.Type;
 
+export const AuthCheckMcpReachabilityInput = Schema.Struct({
+  origin: TrimmedNonEmptyString.check(Schema.isMaxLength(270)),
+});
+export type AuthCheckMcpReachabilityInput = typeof AuthCheckMcpReachabilityInput.Type;
+
+export const AuthCheckMcpReachabilityStatus = Schema.Literals([
+  "ready",
+  "blocked-by-proxy",
+  "wrong-target",
+  "unreachable",
+]);
+export type AuthCheckMcpReachabilityStatus = typeof AuthCheckMcpReachabilityStatus.Type;
+
+export const AuthCheckMcpReachabilityResult = Schema.Struct({
+  status: AuthCheckMcpReachabilityStatus,
+  checkedUrl: Schema.String,
+  httpStatus: Schema.NullOr(Schema.Number),
+  detail: Schema.String,
+  exemptPaths: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type AuthCheckMcpReachabilityResult = typeof AuthCheckMcpReachabilityResult.Type;
+
 /** RFC 9728 metadata for an environment's `/mcp` resource. */
 export const AuthMcpProtectedResourceMetadata = Schema.Struct({
   resource: Schema.String,

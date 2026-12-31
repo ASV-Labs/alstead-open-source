@@ -1230,6 +1230,68 @@ export const StorageCleanupSettings = Schema.Struct({
 });
 export type StorageCleanupSettings = typeof StorageCleanupSettings.Type;
 
+const MAX_EXTERNAL_AGENT_PUBLIC_ORIGIN_HOSTNAME_LENGTH = 253;
+const RFC1123_HOSTNAME_PATTERN =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+const BRACKETED_IPV6_LITERAL_PATTERN = /^\[[0-9a-f:]+\]$/;
+
+/**
+ * Validates and normalizes an external-agent public origin (`https://host[:port]`).
+ * Accepts only a clean `https://` origin with no credentials, no path other than
+ * empty or `/`, no query or fragment, and a strict RFC 1123 ASCII hostname
+ * (<= 253 chars, no trailing dot) or bracketed IPv6 literal.
+ * Returns `parsed.origin.toLowerCase()` or `null` when invalid.
+ */
+export function normalizeExternalAgentPublicOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.includes("?") ||
+    trimmed.includes("#") ||
+    trimmed.includes("@") ||
+    trimmed.includes("\\") ||
+    /\s/.test(trimmed)
+  ) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  if (parsed.pathname !== "" && parsed.pathname !== "/") return null;
+  if (parsed.search !== "" || parsed.hash !== "") return null;
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname.length === 0 || hostname.length > MAX_EXTERNAL_AGENT_PUBLIC_ORIGIN_HOSTNAME_LENGTH) {
+    return null;
+  }
+  if (!RFC1123_HOSTNAME_PATTERN.test(hostname) && !BRACKETED_IPV6_LITERAL_PATTERN.test(hostname)) {
+    return null;
+  }
+  const origin = parsed.origin.toLowerCase();
+  if (origin === "null" || !origin.startsWith("https://")) return null;
+  return origin;
+}
+
+const ExternalAgentPublicOrigin = TrimmedNonEmptyString.check(
+  Schema.makeFilter(
+    (value: string) =>
+      normalizeExternalAgentPublicOrigin(value) !== null ||
+      "External agent public origin must be a clean https:// origin with no path, query, fragment, or credentials.",
+  ),
+).pipe(
+  Schema.decodeTo(
+    Schema.String,
+    SchemaTransformation.transform({
+      decode: (value) => normalizeExternalAgentPublicOrigin(value) ?? value,
+      encode: (value) => value,
+    }),
+  ),
+);
+
 export const ServerSettings = Schema.Struct({
   // Null means no client has migrated this preference yet; an empty value is
   // authoritative so another device cannot resurrect cleared preferences.
@@ -1523,6 +1585,14 @@ export const ServerSettings = Schema.Struct({
    */
   usageModelAliases: Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  /**
+   * Public HTTPS origin external MCP agents use to reach this Workshop server
+   * (e.g. `https://workshop.example.com`). Merged at runtime with
+   * `ALSTEAD_MCP_OAUTH_ALLOWED_ORIGINS` for RFC 9728 / RFC 8414 OAuth discovery.
+   */
+  externalAgentPublicOrigin: ForwardCompatibleNullable(ExternalAgentPublicOrigin).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
   ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
@@ -1844,6 +1914,7 @@ export const ServerSettingsPatch = Schema.Struct({
   usageModelAliases: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
   ),
+  externalAgentPublicOrigin: Schema.optionalKey(Schema.NullOr(ExternalAgentPublicOrigin)),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

@@ -370,6 +370,7 @@ export async function runAcpMcpCliFastPath(
 
 const DEFAULT_PUBLIC_URL_ENV_VARS = ["ALSTEAD_WORKSHOP_MCP_URL", "WORKSHOP_MCP_URL"] as const;
 const DEFAULT_PUBLIC_TOKEN_ENV_VARS = ["ALSTEAD_WORKSHOP_MCP_TOKEN", "WORKSHOP_MCP_TOKEN"] as const;
+const VALID_ENV_VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname
@@ -438,14 +439,23 @@ export function parsePublicMcpCliArgs(args: ReadonlyArray<string>): ParsedPublic
     }
     if (!stopFlags && (arg === "--token-env" || arg.startsWith("--token-env="))) {
       const value = arg === "--token-env" ? args[++index] : arg.slice("--token-env=".length);
-      if (value === undefined || value.trim().length === 0) {
+      const trimmed = value?.trim() ?? "";
+      if (trimmed.length === 0) {
         return { ok: false, error: "--token-env requires an environment variable name." };
       }
-      tokenEnv = value.trim();
+      if (!VALID_ENV_VAR_NAME_PATTERN.test(trimmed)) {
+        return {
+          ok: false,
+          error:
+            "--token-env must be a valid environment variable name (letters, digits, underscores).",
+        };
+      }
+      tokenEnv = trimmed;
       continue;
     }
     if (!stopFlags && arg.startsWith("-")) {
-      return { ok: false, error: `Unknown option: ${arg}` };
+      const flagName = arg.split("=", 1)[0] ?? arg;
+      return { ok: false, error: `Unknown option: ${flagName}` };
     }
     positionals.push(arg);
   }

@@ -17,7 +17,7 @@ Every external connection is explicitly approved by the owner with a hard permis
 
 In Alstead Workshop:
 
-1. Open **Settings → Connections**, open your computer's menu (`⋯`), and choose **Connect external agent…** (or **Copy MCP URL**).
+1. Open **Settings → Connections → External agent systems → Connect agent…** (or open a saved computer's menu (`⋯`) and choose **Connect external agent…**).
 2. Choose either:
    - **OAuth 2.1 (recommended for interactive clients):** Point the client at `https://<workshop-host>/mcp`. Workshop serves RFC 9728 / RFC 8414 discovery (`/.well-known/oauth-protected-resource/mcp`) and dynamic client registration; approve the request in the `/connect-agent` browser screen.
    - **Scoped Bearer Token (for headless bots or fixed-header connectors):** Mint one scoped token per agent in **Connect external agent…** or via CLI:
@@ -26,13 +26,13 @@ In Alstead Workshop:
      ```
      Tokens work **strictly on `/mcp`** and never grant access to the rest of the host.
 
-> **Cloud reachability note:** Agents on the same machine or tailnet can reach `http://127.0.0.1:<port>/mcp` or your Tailscale Serve HTTPS URL. Cloud-hosted agents (such as `grok.com/bot`, cloud Duet, or Dot) require a public HTTPS route to `/mcp` (Alstead Connect, Tailscale Funnel, or Cloudflare Tunnel). When using OAuth 2.1 over a non-loopback HTTPS origin, configure `ALSTEAD_MCP_OAUTH_ALLOWED_ORIGINS=https://<your-public-origin>` on the Workshop host so OAuth discovery advertises that exact origin.
+> **Cloud reachability note:** Agents on the same machine or tailnet can reach `http://127.0.0.1:<port>/mcp` or your Tailscale Serve HTTPS URL. Cloud-hosted agents (such as `grok.com/bot`, Claude / Claude Duet, ChatGPT, or Dot) require a public HTTPS route to `/mcp` (Alstead Connect, Tailscale Funnel, or Cloudflare Tunnel). When using OAuth 2.1 over a custom HTTPS origin, save your **Public HTTPS origin** directly in **Settings → Connections → External agent systems** (takes effect immediately with zero restart), or set `ALSTEAD_MCP_OAUTH_ALLOWED_ORIGINS=https://<your-public-origin>` on headless/container Workshop hosts so OAuth discovery advertises that exact origin. If you put Cloudflare Access or an SSO gateway in front of your tunnel, add a Bypass policy for `/mcp`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, and `/oauth/mcp/*` (Cloudflare Access's `/.well-known/*` wildcard only matches a single path segment).
 
 ### Client Setup Snippets
 
-#### Grokbot (`grok.com/bot` / Grok Bot app / `config.toml`)
+#### Grokbot (`grok.com/bot` / `config.toml`)
 
-- **UI (Custom Connector):** Open **Connect apps / Connectors → Add custom connector** → enter your public HTTPS `/mcp` URL → either select **OAuth** (automatic discovery) or add header `Authorization: Bearer <token>`.
+- **Web UI (`grok.com/bot`):** Open **Settings → Connect Apps → Add a custom connector → Add MCP Server** → enter **Name** (`alstead-workshop`), **Server URL** (`https://<workshop-host>/mcp`), and **Headers** (`Authorization` = `Bearer <token>` using a scoped token from **Connect agent…**). Upload `alstead-workshop-SKILL.md` under **Settings → Skills → New Skill → Upload skill file**.
 - **TOML (`config.toml`):**
   ```toml
   [mcp_servers.alstead_workshop]
@@ -43,16 +43,21 @@ In Alstead Workshop:
   Authorization = "Bearer ${env:WORKSHOP_MCP_TOKEN}"
   ```
 
-#### Duet (Claude Duet / Custom Connectors)
+#### Claude & Claude Duet (Custom Connectors over OAuth 2.1)
 
-1. Open **Customize → Connectors → Add → Add Custom Connector**.
-2. Paste `https://<workshop-host>/mcp`.
-3. Select **OAuth** (or **Bearer token** with your scoped `mcp-client` token) and save.
+1. Open **Claude** (`Claude` desktop app or `claude.ai`) → **Plugins → Add → Add custom connector**.
+2. Paste `https://<workshop-host>/mcp` and click **Continue** — Claude auto-detects **Alstead Workshop** with **OAuth Detected** (**Automatic registration (DCR)**).
+3. Click **Add** and approve in your browser on `/connect-agent`. Once connected, **Alstead Workshop** syncs automatically into **Claude Duet → Settings → Connections → Your plugins → Connectors**.
+
+#### ChatGPT (Desktop & Web over OAuth 2.1)
+
+- **ChatGPT Desktop:** Open **Settings → Manage extensions → MCPs → Add server** → switch **Type** from `STDIO` to **Streamable HTTP** → enter **Name** (`alstead_workshop`) and **URL** (`https://<workshop-host>/mcp`) → keep **OAuth client registration: Automatic** → click **Save**, then click **Authenticate** and approve in your browser on `/connect-agent`.
+- **ChatGPT Web:** Open **Settings → Apps & Connectors → Create custom MCP app** → enter `https://<workshop-host>/mcp` → choose **OAuth** (auto-discovered) and approve on `/connect-agent`.
 
 #### Dot (`getdot.ai`)
 
-1. Open **Settings → Connections → MCP Server**.
-2. Set Name `Alstead Workshop`, Slug `alstead_workshop`, and Server URL `https://<workshop-host>/mcp`.
+1. Open **Settings → Connections → Add MCP Server**.
+2. Set Name `Alstead Workshop`, Slug `alstead-workshop`, and Server URL `https://<workshop-host>/mcp`.
 3. Add header `Authorization` = `Bearer <token>`, save, and verify which mutating tools you want enabled.
 
 #### Claude Code & Codex CLI
@@ -98,7 +103,7 @@ Shell-only agents can invoke single tools directly:
 
 ```sh
 export WORKSHOP_MCP_URL="http://127.0.0.1:3773/mcp"
-read -rs -p "WORKSHOP_MCP_TOKEN: " WORKSHOP_MCP_TOKEN && echo && export WORKSHOP_MCP_TOKEN
+printf "WORKSHOP_MCP_TOKEN: " && IFS= read -rs WORKSHOP_MCP_TOKEN && echo && export WORKSHOP_MCP_TOKEN
 alstead mcp-call alstead_project_list '{}'
 ```
 

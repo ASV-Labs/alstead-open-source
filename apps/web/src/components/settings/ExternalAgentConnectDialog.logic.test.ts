@@ -2,10 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildCliTokenCommand,
-  buildSkillInstallSnippet,
   canGrantMcpAccess,
   EXTERNAL_AGENT_PRESETS,
+  EXTERNAL_AGENT_SKILL_FILENAME,
   getExternalAgentPreset,
+  getExternalAgentSkillMarkdown,
   isLoopbackMcpUrl,
   resolveWorkshopMcpUrl,
 } from "./ExternalAgentConnectDialog.logic";
@@ -51,7 +52,17 @@ describe("ExternalAgentConnectDialog.logic", () => {
       mcpUrl: "https://desk.example/mcp",
       access: "auto",
     });
-    expect(duet).toContain("Authorization Header: Bearer <WORKSHOP_MCP_TOKEN>");
+    expect(duet).toContain("OAuth 2.1 (Automatic registration / DCR");
+    expect(duet).toContain("Authorization: Bearer <WORKSHOP_MCP_TOKEN>");
+
+    const chatgpt = getExternalAgentPreset("chatgpt");
+    expect(chatgpt.steps[0]).toContain("Streamable HTTP");
+    expect(
+      chatgpt.buildSnippet({
+        mcpUrl: "https://desk.example/mcp",
+        access: "auto",
+      }),
+    ).toContain("Type: Streamable HTTP");
 
     const dot = getExternalAgentPreset("dot").buildSnippet({
       mcpUrl: "https://desk.example/mcp",
@@ -66,6 +77,8 @@ describe("ExternalAgentConnectDialog.logic", () => {
     });
     expect(claude).toContain("${WORKSHOP_MCP_TOKEN}");
     expect(claude).toContain("claude mcp login alstead-workshop");
+    expect(claude).toContain('printf "WORKSHOP_MCP_TOKEN: " && IFS= read -rs WORKSHOP_MCP_TOKEN');
+    expect(claude).not.toContain("read -rs -p");
 
     const codex = getExternalAgentPreset("codex").buildSnippet({
       mcpUrl: "https://desk.example/mcp",
@@ -73,6 +86,8 @@ describe("ExternalAgentConnectDialog.logic", () => {
     });
     expect(codex).toContain("--bearer-token-env-var WORKSHOP_MCP_TOKEN");
     expect(codex).not.toContain('export WORKSHOP_MCP_TOKEN="');
+    expect(codex).toContain('printf "WORKSHOP_MCP_TOKEN: " && IFS= read -rs WORKSHOP_MCP_TOKEN');
+    expect(codex).not.toContain("read -rs -p");
 
     const generic = getExternalAgentPreset("generic");
     const parsed = JSON.parse(
@@ -105,10 +120,20 @@ describe("ExternalAgentConnectDialog.logic", () => {
     ]);
   });
 
-  it("builds safe host CLI commands and skill install instructions", () => {
-    expect(buildCliTokenCommand({ label: 'Grok "Desk"', access: "read-only", ttlDays: 90 })).toBe(
-      'alstead auth mcp-client issue --label "Grok \\"Desk\\"" --access read-only --ttl 90d --token-only',
+  it("builds safe POSIX-quoted host CLI commands and bundles portable SKILL.md markdown", () => {
+    expect(
+      buildCliTokenCommand({
+        label: `Grok's $(whoami) \`id\` "Desk" \\x`,
+        access: "read-only",
+        ttlDays: 90,
+      }),
+    ).toBe(
+      `alstead auth mcp-client issue --label 'Grok'\\''s $(whoami) \`id\` "Desk" \\x' --access read-only --ttl 90d --token-only`,
     );
-    expect(buildSkillInstallSnippet()).toContain("skills/alstead-workshop/SKILL.md");
+    expect(EXTERNAL_AGENT_SKILL_FILENAME).toBe("alstead-workshop-SKILL.md");
+    const skillMarkdown = getExternalAgentSkillMarkdown();
+    expect(skillMarkdown).toContain("name: alstead-workshop");
+    expect(skillMarkdown).toContain("# Alstead Workshop External Agent Skill");
+    expect(skillMarkdown).toContain("alstead_project_list");
   });
 });

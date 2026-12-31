@@ -5,11 +5,13 @@ import {
   EnvironmentHttpApi,
 } from "@alstead/contracts";
 import * as Effect from "effect/Effect";
+import type * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import * as ServerSettings from "../serverSettings.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as McpOAuth from "./McpOAuth.ts";
 import { renderErrorPage } from "./mcpOAuthHtml.ts";
@@ -34,7 +36,12 @@ const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
 );
 
 /** Issuer and resource for the origin this request reached. */
-const requestUrls = Effect.map(HttpServerRequest.HttpServerRequest, McpOAuth.requestUrls);
+const resolveRequestUrls = (
+  serverSettingsOption: Option.Option<ServerSettings.ServerSettingsService["Service"]>,
+) =>
+  HttpServerRequest.HttpServerRequest.pipe(
+    Effect.flatMap((request) => McpOAuth.resolveRequestUrls(request, serverSettingsOption)),
+  );
 
 /**
  * Validates the request the approval page forwards. An unverified client or
@@ -44,6 +51,7 @@ const requestUrls = Effect.map(HttpServerRequest.HttpServerRequest, McpOAuth.req
 const forwardedAuthorization = (
   oauth: McpOAuth.McpOAuth["Service"],
   request: AuthMcpAuthorizationRequest,
+  requestUrls: Effect.Effect<McpOAuth.McpOAuthUrls, never, HttpServerRequest.HttpServerRequest>,
 ) =>
   Effect.gen(function* () {
     const urls = yield* requestUrls;
@@ -62,6 +70,8 @@ export const layer = HttpApiBuilder.group(
   "mcpOAuth",
   Effect.fnUntraced(function* (handlers) {
     const oauth = yield* McpOAuth.McpOAuth;
+    const serverSettingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const requestUrls = resolveRequestUrls(serverSettingsOption);
     const protectedResource = () =>
       requestUrls.pipe(Effect.map(McpOAuth.protectedResourceMetadata));
 
@@ -113,7 +123,7 @@ export const layer = HttpApiBuilder.group(
         // What the approval page shows, and whether one click may approve.
         .handle("approval", ({ payload, request }) =>
           Effect.gen(function* () {
-            const resolved = yield* forwardedAuthorization(oauth, payload);
+            const resolved = yield* forwardedAuthorization(oauth, payload, requestUrls);
             if ("redirectTo" in resolved) return resolved;
             const urls = yield* requestUrls;
             const session = yield* oauth.approvingBrowserSession(request, resolved);
@@ -137,7 +147,11 @@ export const layer = HttpApiBuilder.group(
         )
         .handle("decision", ({ payload, request }) =>
           Effect.gen(function* () {
-            const resolved = yield* forwardedAuthorization(oauth, payload.authorization);
+            const resolved = yield* forwardedAuthorization(
+              oauth,
+              payload.authorization,
+              requestUrls,
+            );
             if ("redirectTo" in resolved) return resolved;
             yield* noStore;
             const { decision } = payload;

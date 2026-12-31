@@ -18,7 +18,8 @@ import { HaloError, OrchestratorMcpFailure, PreviewAutomationError } from "@alst
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
-import { validatedRequestOrigin } from "../auth/mcpOAuthOrigin.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { resolveValidatedRequestOrigin } from "../auth/mcpOAuthOrigin.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HaloService from "../halo/HaloService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
@@ -79,10 +80,6 @@ import {
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 
-/** Where an MCP client discovers how to sign in (RFC 9728), at this request's validated origin. */
-const mcpResourceMetadataUrl = (request: HttpServerRequest.HttpServerRequest) =>
-  Option.some(`${validatedRequestOrigin(request)}/.well-known/oauth-protected-resource/mcp`);
-
 /**
  * Agents Haven launched carry a registry token and must never be sent into
  * an OAuth flow when it dies: they cannot open a browser, and a sign-in
@@ -90,13 +87,14 @@ const mcpResourceMetadataUrl = (request: HttpServerRequest.HttpServerRequest) =>
  * does not look like a provider token is pointed at the OAuth metadata.
  */
 const unauthorized = (input: {
-  readonly request: HttpServerRequest.HttpServerRequest;
+  readonly requestOrigin?: string;
   readonly presentedToken: boolean;
   readonly offerOAuth: boolean;
 }) => {
-  const metadataUrl = input.offerOAuth
-    ? Option.getOrUndefined(mcpResourceMetadataUrl(input.request))
-    : undefined;
+  const metadataUrl =
+    input.offerOAuth && input.requestOrigin !== undefined
+      ? `${input.requestOrigin}/.well-known/oauth-protected-resource/mcp`
+      : undefined;
   const challenge = [
     "Bearer",
     [
@@ -208,6 +206,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const limitsOption = yield* Effect.serviceOption(McpRequestLimits);
+  const serverSettingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const limits = Option.getOrElse(limitsOption, () => DEFAULT_MCP_REQUEST_LIMITS);
   const requestTimestampsByCaller = new Map<string, number[]>();
   const inFlightByCaller = new Map<string, number>();
@@ -301,10 +300,14 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       yield* Effect.logWarning("rejected MCP request with an unusable credential", {
         reason: token.length === 0 ? "missing_bearer_token" : "unknown_or_expired_token",
       });
+      const offerOAuth = Option.isSome(clients) && !looksLikeProviderToken(token);
+      const requestOrigin = offerOAuth
+        ? yield* resolveValidatedRequestOrigin(request, serverSettingsOption)
+        : undefined;
       return unauthorized({
-        request,
+        ...(requestOrigin === undefined ? {} : { requestOrigin }),
         presentedToken: token.length > 0,
-        offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
+        offerOAuth,
       });
     }
 

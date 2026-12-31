@@ -6,6 +6,7 @@ export {
 } from "./context";
 
 export {
+  checkServerMcpReachability,
   createServerPairingCredential,
   isPrimaryEnvironmentPairingCredentialRejectedError,
   issueServerMcpClientToken,

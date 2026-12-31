@@ -28,10 +28,12 @@ import { HttpServerRequest } from "effect/http";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import type * as ServerSettings from "../serverSettings.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import {
   type McpOAuthRequestUrlOptions,
   type McpOAuthUrls,
+  resolveValidatedRequestOrigin,
   validatedRequestOrigin,
 } from "./mcpOAuthOrigin.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
@@ -111,6 +113,19 @@ export const requestUrls = (
   const origin = validatedRequestOrigin(request, options);
   return { issuer: origin, resource: `${origin}/mcp` };
 };
+
+/**
+ * Dynamic variant of `requestUrls` that merges `ALSTEAD_MCP_OAUTH_ALLOWED_ORIGINS`
+ * with `ServerSettings.externalAgentPublicOrigin` when `ServerSettingsService` is
+ * available.
+ */
+export const resolveRequestUrls = (
+  request: HttpServerRequest.HttpServerRequest,
+  serverSettingsOption?: Option.Option<ServerSettings.ServerSettingsService["Service"]>,
+): Effect.Effect<McpOAuthUrls> =>
+  resolveValidatedRequestOrigin(request, serverSettingsOption).pipe(
+    Effect.map((origin) => ({ issuer: origin, resource: `${origin}/mcp` })),
+  );
 
 export const protectedResourceMetadata = (
   urls: McpOAuthUrls,
