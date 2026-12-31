@@ -56,6 +56,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import { evaluateMemoryFitGuardrail } from "./InferenceAdmission.ts";
+import { rankLocalCapacityCandidates } from "./InferenceRouting.ts";
 import { AUTO_DISCOVERED_OLLAMA_SERVER_ID } from "./loopbackOllama.ts";
 import {
   isRedirectFetchError,
@@ -1247,6 +1248,7 @@ export interface SelectedRouteModel {
 export interface SelectModelRuntimeHints {
   readonly memory?: UnifiedMemoryTelemetry;
   readonly loadedModels?: ReadonlyArray<LoadedLocalModel>;
+  readonly servers?: ReadonlyArray<InferenceServerSnapshot>;
 }
 
 function isModelResidentOnServer(
@@ -1304,7 +1306,35 @@ function applyMemoryFitGuardrail(
       selectionNote: `${primary.selectionNote} [memory warning: ${verdict.reason}]`,
     };
   }
-  // verdict.action === "downgrade": prefer a fitting (or already-resident) local candidate.
+  // verdict.action === "downgrade": prefer capacity-ranked fitting (or already-resident) local candidate.
+  if (hints.servers !== undefined && hints.servers.length > 0) {
+    const rankedWinner = rankLocalCapacityCandidates({
+      snapshots: hints.servers,
+      memory: hints.memory,
+      loadedModels: hints.loadedModels ?? [],
+      requireVision: lane === "vision",
+    }).find(
+      (entry) =>
+        entry.verdict.action !== "downgrade" &&
+        !(entry.serverId === primary.serverId && entry.modelId === primary.modelId),
+    );
+    if (rankedWinner !== undefined) {
+      const matchedCandidate = candidates.find(
+        (c) => c.serverId === rankedWinner.serverId && c.model.id === rankedWinner.modelId,
+      );
+      if (matchedCandidate !== undefined) {
+        return {
+          modelId: matchedCandidate.model.id,
+          endpoint: matchedCandidate.baseUrl,
+          serverId: matchedCandidate.serverId,
+          isLocal: true,
+          memoryGuardrail: "downgrade",
+          selectionNote: `Memory guardrail downgraded from ${primary.modelId} to ${matchedCandidate.model.id} (${verdict.reason})`,
+        };
+      }
+    }
+  }
+
   const rankedAlternatives = [...candidates]
     .filter(
       (candidate) =>
@@ -1355,6 +1385,7 @@ export function selectModelForLane(
   servers: ReadonlyArray<InferenceServerSnapshot>,
   hints?: SelectModelRuntimeHints,
 ): SelectedRouteModel {
+  const effectiveHints: SelectModelRuntimeHints = { ...hints, servers };
   const candidates = collectReadyCandidates(servers);
   const configured = policy.laneModels[lane];
   if (configured !== undefined) {
@@ -1371,7 +1402,7 @@ export function selectModelForLane(
         },
         matched.model,
         candidates,
-        hints,
+        effectiveHints,
       );
     }
   }
@@ -1392,7 +1423,7 @@ export function selectModelForLane(
       },
       winner.model,
       candidates,
-      hints,
+      effectiveHints,
     );
   }
 
@@ -1431,6 +1462,7 @@ function selectHighStakesVisionModel(
   servers: ReadonlyArray<InferenceServerSnapshot>,
   hints?: SelectModelRuntimeHints,
 ): SelectedRouteModel {
+  const effectiveHints: SelectModelRuntimeHints = { ...hints, servers };
   const candidates = collectReadyCandidates(servers);
   // 1. Prefer configured deep-lane model if it supports vision.
   const configuredDeep = policy.laneModels.deep;
@@ -1453,7 +1485,7 @@ function selectHighStakesVisionModel(
           },
           matchedDeep.model,
           candidates,
-          hints,
+          effectiveHints,
         );
       }
     }
@@ -1487,12 +1519,12 @@ function selectHighStakesVisionModel(
       },
       strongest.model,
       candidates,
-      hints,
+      effectiveHints,
     );
   }
 
   // 3. No local vision-capable model: escalate to deep lane / frontier fallback.
-  return selectModelForLane("deep", policy, servers, hints);
+  return selectModelForLane("deep", policy, servers, effectiveHints);
 }
 
 // ---------------------------------------------------------------------------

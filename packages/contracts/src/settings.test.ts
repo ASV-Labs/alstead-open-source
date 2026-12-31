@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
+import { AuthSettingsWriteScope } from "./auth.ts";
 import type { CommandId, ProjectId } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import {
@@ -8,8 +9,10 @@ import {
   ClientSettingsPatch,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
+  normalizeExternalAgentPublicOrigin,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
   ServerSettings,
@@ -1343,5 +1346,112 @@ describe("zero-egress defaults & securityScanWatchlist", () => {
 
     const tooMany = Array.from({ length: 101 }, (_, idx) => `term-${idx}`);
     expect(() => decodeServerSettingsPatch({ securityScanWatchlist: tooMany })).toThrow();
+  });
+});
+
+describe("externalAgentPublicOrigin", () => {
+  it("normalizes clean https:// origins and rejects malformed or unsafe values", () => {
+    expect(normalizeExternalAgentPublicOrigin("https://Workshop.Example.COM")).toBe(
+      "https://workshop.example.com",
+    );
+    expect(normalizeExternalAgentPublicOrigin("  https://Workshop.Example.COM/  ")).toBe(
+      "https://workshop.example.com",
+    );
+    expect(normalizeExternalAgentPublicOrigin("https://workshop.example.com:8443/")).toBe(
+      "https://workshop.example.com:8443",
+    );
+    expect(normalizeExternalAgentPublicOrigin("https://workshop.example.com:443")).toBe(
+      "https://workshop.example.com",
+    );
+
+    const tooLongHost = `${"a".repeat(250)}.example.com`;
+    for (const invalid of [
+      "",
+      "   ",
+      "http://workshop.example.com",
+      "ftp://workshop.example.com",
+      "https://user:pass@workshop.example.com",
+      "https://user@workshop.example.com",
+      "https://@example.com",
+      "https://*.example.com",
+      "https://$(id).example.com",
+      "https://`id`.example.com",
+      "https://example.com.",
+      "https://example.com\\",
+      "https://workshop.example.com/mcp",
+      "https://workshop.example.com//",
+      "https://workshop.example.com?foo=bar",
+      "https://workshop.example.com?",
+      "https://workshop.example.com#frag",
+      "https://workshop.example.com#",
+      `https://${tooLongHost}`,
+      "not-a-url",
+    ]) {
+      expect(normalizeExternalAgentPublicOrigin(invalid)).toBeNull();
+    }
+  });
+
+  it("decodes missing or legacy settings.json cleanly with null and forward-compatibly handles bad values", () => {
+    expect(DEFAULT_SERVER_SETTINGS.externalAgentPublicOrigin).toBeNull();
+    expect(decodeServerSettings({}).externalAgentPublicOrigin).toBeNull();
+    expect(
+      decodeServerSettings({ externalAgentPublicOrigin: null }).externalAgentPublicOrigin,
+    ).toBeNull();
+    expect(
+      decodeServerSettings({ externalAgentPublicOrigin: "https://Workshop.Example.COM/" })
+        .externalAgentPublicOrigin,
+    ).toBe("https://workshop.example.com");
+    // ForwardCompatibleNullable falls back to null on corrupted/legacy entries in settings.json.
+    expect(
+      decodeServerSettings({ externalAgentPublicOrigin: "http://legacy.invalid" })
+        .externalAgentPublicOrigin,
+    ).toBeNull();
+  });
+
+  it("validates and normalizes externalAgentPublicOrigin in patches and requires settings:write", () => {
+    expect(
+      decodeServerSettingsPatch({ externalAgentPublicOrigin: "https://Workshop.Example.COM/" }),
+    ).toEqual({ externalAgentPublicOrigin: "https://workshop.example.com" });
+    expect(decodeServerSettingsPatch({ externalAgentPublicOrigin: null })).toEqual({
+      externalAgentPublicOrigin: null,
+    });
+    for (const invalid of [
+      "",
+      "http://workshop.example.com",
+      "https://user:pass@workshop.example.com",
+      "https://workshop.example.com/mcp",
+      "https://workshop.example.com?x=1",
+      "https://workshop.example.com#hash",
+    ]) {
+      expect(() => decodeServerSettingsPatch({ externalAgentPublicOrigin: invalid })).toThrow();
+    }
+
+    expect(
+      requiredScopesForServerSettingsPatch({
+        externalAgentPublicOrigin: "https://workshop.example.com",
+      }),
+    ).toEqual([AuthSettingsWriteScope]);
+    expect(requiredScopesForServerSettingsPatch({ externalAgentPublicOrigin: null })).toEqual([
+      AuthSettingsWriteScope,
+    ]);
+  });
+});
+
+describe("ServerSettings.localModelsTrendingEnabled", () => {
+  it("defaults to true and round-trips explicit opt-out with settings:write scope", () => {
+    expect(DEFAULT_SERVER_SETTINGS.localModelsTrendingEnabled).toBe(true);
+    expect(decodeServerSettings({}).localModelsTrendingEnabled).toBe(true);
+    expect(
+      encodeServerSettings(decodeServerSettings({ localModelsTrendingEnabled: false }))
+        .localModelsTrendingEnabled,
+    ).toBe(false);
+    expect(decodeServerSettingsPatch({ localModelsTrendingEnabled: false })).toEqual({
+      localModelsTrendingEnabled: false,
+    });
+    expect(() => decodeServerSettings({ localModelsTrendingEnabled: "no" })).toThrow();
+    expect(() => decodeServerSettingsPatch({ localModelsTrendingEnabled: "no" })).toThrow();
+    expect(requiredScopesForServerSettingsPatch({ localModelsTrendingEnabled: false })).toEqual([
+      AuthSettingsWriteScope,
+    ]);
   });
 });

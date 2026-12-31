@@ -11,6 +11,7 @@ import {
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
   isProviderTextGenerationCapable,
+  normalizeExternalAgentPublicOrigin,
   type ModelSelection,
   type ProjectId,
   type ProjectScopedServerSettingKey,
@@ -811,6 +812,15 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.reviewGuideModelSelection !== undefined
       ? { reviewGuideModelSelection: patch.reviewGuideModelSelection }
+      : {}),
+    ...(patch.externalAgentPublicOrigin !== undefined
+      ? {
+          externalAgentPublicOrigin:
+            patch.externalAgentPublicOrigin === null
+              ? null
+              : (normalizeExternalAgentPublicOrigin(patch.externalAgentPublicOrigin) ??
+                patch.externalAgentPublicOrigin),
+        }
       : {}),
     ...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
     ...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),

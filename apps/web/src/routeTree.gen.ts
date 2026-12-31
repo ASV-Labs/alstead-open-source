@@ -37,6 +37,7 @@ import { Route as SettingsAppearanceRouteImport } from './routes/settings.appear
 import { Route as ProjectsProjectKeyRouteImport } from './routes/projects.$projectKey'
 import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-requests'
 import { Route as ChatNewRouteImport } from './routes/_chat.new'
+import { Route as ChatMemoryRouteImport } from './routes/_chat.memory'
 import { Route as ChatLiveRouteImport } from './routes/_chat.live'
 import { Route as ChatHaloRouteImport } from './routes/_chat.halo'
 import { Route as ChatBoardRouteImport } from './routes/_chat.board'
@@ -183,6 +184,11 @@ const ChatNewRoute = ChatNewRouteImport.update({
   path: '/new',
   getParentRoute: () => ChatRoute,
 } as any)
+const ChatMemoryRoute = ChatMemoryRouteImport.update({
+  id: '/memory',
+  path: '/memory',
+  getParentRoute: () => ChatRoute,
+} as any)
 const ChatLiveRoute = ChatLiveRouteImport.update({
   id: '/live',
   path: '/live',
@@ -221,6 +227,7 @@ export interface FileRoutesByFullPath {
   '/board': typeof ChatBoardRoute
   '/halo': typeof ChatHaloRoute
   '/live': typeof ChatLiveRoute
+  '/memory': typeof ChatMemoryRoute
   '/new': typeof ChatNewRoute
   '/pull-requests': typeof ChatPullRequestsRoute
   '/projects/$projectKey': typeof ProjectsProjectKeyRoute
@@ -254,6 +261,7 @@ export interface FileRoutesByTo {
   '/board': typeof ChatBoardRoute
   '/halo': typeof ChatHaloRoute
   '/live': typeof ChatLiveRoute
+  '/memory': typeof ChatMemoryRoute
   '/new': typeof ChatNewRoute
   '/pull-requests': typeof ChatPullRequestsRoute
   '/projects/$projectKey': typeof ProjectsProjectKeyRoute
@@ -290,6 +298,7 @@ export interface FileRoutesById {
   '/_chat/board': typeof ChatBoardRoute
   '/_chat/halo': typeof ChatHaloRoute
   '/_chat/live': typeof ChatLiveRoute
+  '/_chat/memory': typeof ChatMemoryRoute
   '/_chat/new': typeof ChatNewRoute
   '/_chat/pull-requests': typeof ChatPullRequestsRoute
   '/projects/$projectKey': typeof ProjectsProjectKeyRoute
@@ -327,6 +336,7 @@ export interface FileRouteTypes {
     | '/board'
     | '/halo'
     | '/live'
+    | '/memory'
     | '/new'
     | '/pull-requests'
     | '/projects/$projectKey'
@@ -360,6 +370,7 @@ export interface FileRouteTypes {
     | '/board'
     | '/halo'
     | '/live'
+    | '/memory'
     | '/new'
     | '/pull-requests'
     | '/projects/$projectKey'
@@ -395,6 +406,7 @@ export interface FileRouteTypes {
     | '/_chat/board'
     | '/_chat/halo'
     | '/_chat/live'
+    | '/_chat/memory'
     | '/_chat/new'
     | '/_chat/pull-requests'
     | '/projects/$projectKey'
@@ -629,6 +641,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatNewRouteImport
       parentRoute: typeof ChatRoute
     }
+    '/_chat/memory': {
+      id: '/_chat/memory'
+      path: '/memory'
+      fullPath: '/memory'
+      preLoaderRoute: typeof ChatMemoryRouteImport
+      parentRoute: typeof ChatRoute
+    }
     '/_chat/live': {
       id: '/_chat/live'
       path: '/live'
@@ -671,6 +690,7 @@ interface ChatRouteChildren {
   ChatBoardRoute: typeof ChatBoardRoute
   ChatHaloRoute: typeof ChatHaloRoute
   ChatLiveRoute: typeof ChatLiveRoute
+  ChatMemoryRoute: typeof ChatMemoryRoute
   ChatNewRoute: typeof ChatNewRoute
   ChatPullRequestsRoute: typeof ChatPullRequestsRoute
   ChatIndexRoute: typeof ChatIndexRoute
@@ -682,6 +702,7 @@ const ChatRouteChildren: ChatRouteChildren = {
   ChatBoardRoute: ChatBoardRoute,
   ChatHaloRoute: ChatHaloRoute,
   ChatLiveRoute: ChatLiveRoute,
+  ChatMemoryRoute: ChatMemoryRoute,
   ChatNewRoute: ChatNewRoute,
   ChatPullRequestsRoute: ChatPullRequestsRoute,
   ChatIndexRoute: ChatIndexRoute,

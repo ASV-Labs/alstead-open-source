@@ -1,5 +1,6 @@
 import { OrchestrationDispatchCommandError } from "@alstead/contracts";
 import { redactEndpointUrlCredentials } from "@alstead/shared/observability";
+import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 
@@ -31,6 +32,7 @@ import {
   AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
   type AuthEnvironmentScope,
   type ScheduledTaskListResult,
   AuthSessionId,
@@ -106,16 +108,25 @@ import {
   type TerminalMetadataStreamEvent,
   TerminalWriteError,
   type PullRequestRef,
+  APP_STUDIO_WS_METHODS,
+  AppStudioError,
+  COMPARE_WS_METHODS,
+  CompareModelsError,
+  ComputeClusterError,
   COWORK_WS_METHODS,
   CoworkError,
   HALO_WS_METHODS,
   HaloError,
+  MEMORY_HUB_WS_METHODS,
+  MemoryHubError,
   MORNING_BRIEF_WS_METHODS,
   MorningBriefError,
   PERSISTENT_WS_METHODS,
   PersistentModeError,
   SECURITY_SCAN_WS_METHODS,
   SecurityScanError,
+  SWARM_WS_METHODS,
+  SwarmError,
   TASK_ROUTING_WS_METHODS,
   WS_METHODS,
   WsCoreRpcGroup,
@@ -246,11 +257,18 @@ import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as ComputerHardware from "./resourceTelemetry/ComputerHardware.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
+import * as LanModelSync from "./localModels/LanModelSync.ts";
 import * as LocalModels from "./localModels/LocalModels.ts";
 import * as CoworkService from "./cowork/CoworkService.ts";
 import * as HaloService from "./halo/HaloService.ts";
 import * as MorningBriefService from "./morningBrief/MorningBriefService.ts";
+import * as OvernightLauncher from "./persistent/OvernightLauncher.ts";
 import * as PersistentModeService from "./persistent/PersistentModeService.ts";
+import * as AppStudioStore from "./htmlRender/AppStudioStore.ts";
+import * as CompareSessionService from "./swarm/CompareSessionService.ts";
+import * as SwarmService from "./swarm/SwarmService.ts";
+import * as MemoryHubService from "./memory/MemoryHubService.ts";
+import * as OutboundConsentGate from "./memory/OutboundConsentGate.ts";
 import * as SecurityScanService from "./security/SecurityScanService.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
@@ -287,6 +305,7 @@ import * as InferenceImageChecks from "./inference/InferenceImageChecks.ts";
 import * as InferenceServerRegistry from "./inference/InferenceServerRegistry.ts";
 import * as InferenceStops from "./inference/InferenceStops.ts";
 import * as LocalComputeTelemetry from "./inference/LocalComputeTelemetry.ts";
+import * as NodeCapacityService from "./inference/NodeCapacityService.ts";
 import * as TaskModelRouter from "./inference/TaskModelRouter.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as InferenceRequests from "./persistence/InferenceRequests.ts";
@@ -1382,13 +1401,31 @@ export const layerWsRpc = (
       const currentSessionId = currentSession.sessionId;
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-      const intakeContext = yield* Effect.context<
+      const baseIntakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
         | FileSystem.FileSystem
         | ServerConfig.ServerConfig
         | ServerSettings.ServerSettingsService
       >();
+      const intakeMemoryHubOption = yield* Effect.serviceOption(MemoryHubService.MemoryHubService);
+      const intakeConsentGateOption = yield* Effect.serviceOption(
+        OutboundConsentGate.OutboundConsentGate,
+      );
+      const intakeContextWithMemory = Option.isSome(intakeMemoryHubOption)
+        ? Context.add(
+            baseIntakeContext,
+            MemoryHubService.MemoryHubService,
+            intakeMemoryHubOption.value,
+          )
+        : baseIntakeContext;
+      const intakeContext = Option.isSome(intakeConsentGateOption)
+        ? Context.add(
+            intakeContextWithMemory,
+            OutboundConsentGate.OutboundConsentGate,
+            intakeConsentGateOption.value,
+          )
+        : intakeContextWithMemory;
       const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
       const projectStore = yield* ProjectStore.ProjectStoreV2;
       const projectService = yield* ProjectService.ProjectService;
@@ -2305,6 +2342,12 @@ export const layerWsRpc = (
                     runtimeMode: input.runtimeMode,
                     interactionMode: input.interactionMode,
                     workspaceStrategy: input.workspaceStrategy,
+                    ...(input.approvedConsentId === undefined
+                      ? {}
+                      : { approvedConsentId: input.approvedConsentId }),
+                    ...(input.includeMemoryIds === undefined
+                      ? {}
+                      : { includeMemoryIds: input.includeMemoryIds }),
                     ...(input.initialMessage === undefined
                       ? {}
                       : {
@@ -2336,13 +2379,18 @@ export const layerWsRpc = (
                         message: cause.message,
                         cause,
                       }),
-                    ThreadLaunchError: (cause) =>
-                      new OrchestrationV2ThreadLaunchError({
+                    ThreadLaunchError: (cause) => {
+                      const detail =
+                        cause.operation === "dispatch-message"
+                          ? userFacingDispatchErrorMessage(cause.cause)
+                          : undefined;
+                      return new OrchestrationV2ThreadLaunchError({
                         commandId: input.commandId,
                         projectId: input.projectId,
-                        message: "Failed to launch thread",
+                        message: detail ?? "Failed to launch thread",
                         cause,
-                      }),
+                      });
+                    },
                     ServerRuntimeStartupError: (cause) =>
                       new OrchestrationV2ThreadLaunchError({
                         commandId: input.commandId,
@@ -3729,6 +3777,83 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const sessionStoreOption = yield* Effect.serviceOption(SessionStore.SessionStore);
       const localComputeTelemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
+      const nodeCapacityOption = yield* Effect.serviceOption(
+        NodeCapacityService.NodeCapacityService,
+      );
+      const lanSyncOption = yield* Effect.serviceOption(LanModelSync.LanModelSync);
+      const requireLanSync: Effect.Effect<
+        LanModelSync.LanModelSync["Service"],
+        ComputeClusterError
+      > = Option.isSome(lanSyncOption)
+        ? Effect.succeed(lanSyncOption.value)
+        : Effect.fail(
+            new ComputeClusterError({
+              code: "unavailable",
+              message: "LAN model sync is not initialized on this server.",
+            }),
+          );
+      const overnightLauncherOption = yield* Effect.serviceOption(
+        OvernightLauncher.OvernightLauncher,
+      );
+      const requireOvernightLauncher: Effect.Effect<
+        OvernightLauncher.OvernightLauncher["Service"],
+        PersistentModeError
+      > = Option.isSome(overnightLauncherOption)
+        ? Effect.succeed(overnightLauncherOption.value)
+        : Effect.fail(
+            new PersistentModeError({
+              code: "internal_error",
+              message: "OvernightLauncher is not initialized on this server.",
+            }),
+          );
+      const appStudioOption = yield* Effect.serviceOption(AppStudioStore.AppStudioStore);
+      const requireAppStudio: Effect.Effect<
+        AppStudioStore.AppStudioStore["Service"],
+        AppStudioError
+      > = Option.isSome(appStudioOption)
+        ? Effect.succeed(appStudioOption.value)
+        : Effect.fail(
+            new AppStudioError({
+              code: "unavailable",
+              message: "App Studio is not initialized on this server.",
+            }),
+          );
+      const compareOption = yield* Effect.serviceOption(
+        CompareSessionService.CompareSessionService,
+      );
+      const requireCompareSession: Effect.Effect<
+        CompareSessionService.CompareSessionService["Service"],
+        CompareModelsError
+      > = Option.isSome(compareOption)
+        ? Effect.succeed(compareOption.value)
+        : Effect.fail(
+            new CompareModelsError({
+              code: "unavailable",
+              message: "Compare Models is not initialized on this server.",
+            }),
+          );
+      const swarmOption = yield* Effect.serviceOption(SwarmService.SwarmService);
+      const requireSwarmService: Effect.Effect<SwarmService.SwarmService["Service"], SwarmError> =
+        Option.isSome(swarmOption)
+          ? Effect.succeed(swarmOption.value)
+          : Effect.fail(
+              new SwarmError({
+                code: "unavailable",
+                message: "Swarm Mode is not initialized on this server.",
+              }),
+            );
+      const memoryHubOption = yield* Effect.serviceOption(MemoryHubService.MemoryHubService);
+      const requireMemoryHub: Effect.Effect<
+        MemoryHubService.MemoryHubServiceShape,
+        MemoryHubError
+      > = Option.isSome(memoryHubOption)
+        ? Effect.succeed(memoryHubOption.value)
+        : Effect.fail(
+            new MemoryHubError({
+              code: "unavailable",
+              message: "Memory Hub is not initialized on this server.",
+            }),
+          );
 
       const resolveGuestBoundPrincipalId = (input: {
         readonly ownerHandle: string;
@@ -3814,8 +3939,23 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
         [WS_METHODS.alsteadBoardSyncDecide]: (input) => alsteadBoardSync.decide(input),
         [WS_METHODS.localModelsScan]: (_input) => localModels.scan,
         [WS_METHODS.localModelsPull]: (input) => localModels.pull(input.tag),
+        [WS_METHODS.localModelsCancelPull]: (input) =>
+          Effect.gen(function* () {
+            const cancelledLocal = yield* localModels.cancelPull(input.tag);
+            const cancelledPeer = Option.isSome(lanSyncOption)
+              ? yield* lanSyncOption.value.cancelPull(input.tag)
+              : false;
+            return { tag: input.tag, cancelled: cancelledLocal || cancelledPeer };
+          }),
         [WS_METHODS.localModelsPullStatus]: (_input) => localModels.pullStatus,
         [WS_METHODS.localModelsCheck]: (input) => localModels.check(input.tag),
+        [WS_METHODS.localModelsTrending]: (input) => localModels.trending(input),
+        [WS_METHODS.localModelsIssueLanSyncToken]: (input) =>
+          requireLanSync.pipe(Effect.flatMap((svc) => svc.issueLanSyncToken(input.tag))),
+        [WS_METHODS.localModelsPullFromPeer]: (input) =>
+          requireLanSync.pipe(Effect.flatMap((svc) => svc.pullFromPeer(input))),
+        [WS_METHODS.localModelsGetPeerPullStatus]: (input) =>
+          requireLanSync.pipe(Effect.flatMap((svc) => svc.getPeerPullStatus(input))),
         [MORNING_BRIEF_WS_METHODS.morningBriefGetLatest]: (_input) =>
           morningBrief.getLatest().pipe(
             Effect.map((state) =>
@@ -3865,6 +4005,8 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
           requirePersistentService.pipe(Effect.flatMap((svc) => svc.steerSession(input))),
         [PERSISTENT_WS_METHODS.persistentExtendDeadline]: (input) =>
           requirePersistentService.pipe(Effect.flatMap((svc) => svc.extendDeadline(input))),
+        [PERSISTENT_WS_METHODS.persistentLaunchOvernight]: (input) =>
+          requireOvernightLauncher.pipe(Effect.flatMap((svc) => svc.launchOvernight(input))),
         [SECURITY_SCAN_WS_METHODS.securityScanRun]: (input) =>
           assertRegisteredScanCwd(input.cwd).pipe(
             Effect.andThen(readServerWatchlist),
@@ -4094,6 +4236,95 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
               : Stream.empty,
         [TASK_ROUTING_WS_METHODS.localComputeBenchmarkModels]: (input) =>
           localComputeTelemetry.benchmarkLocalModels(input),
+        [TASK_ROUTING_WS_METHODS.localComputeGetCapacitySnapshot]: (_input) =>
+          Option.isSome(nodeCapacityOption)
+            ? nodeCapacityOption.value.getCapacitySnapshot()
+            : localComputeTelemetry.getSnapshot().pipe(
+                Effect.map((telemetry) => ({
+                  telemetry,
+                  activeQueueDepth: 0,
+                  queuedRequests: 0,
+                  activeModelResidency: telemetry.loadedModels,
+                })),
+              ),
+        [TASK_ROUTING_WS_METHODS.localComputeStartBenchmarkRun]: (input) =>
+          localComputeTelemetry.startBenchmarkRun(input),
+        [TASK_ROUTING_WS_METHODS.localComputeStopBenchmarkRun]: (input) =>
+          localComputeTelemetry.stopBenchmarkRun(input),
+        [TASK_ROUTING_WS_METHODS.localComputeResumeBenchmarkRun]: (input) =>
+          localComputeTelemetry.resumeBenchmarkRun(input),
+        [TASK_ROUTING_WS_METHODS.localComputeListBenchmarkHistory]: (input) =>
+          localComputeTelemetry.listBenchmarkHistory(input),
+        [APP_STUDIO_WS_METHODS.appStudioVerifyAndPublish]: (input) =>
+          requireAppStudio.pipe(Effect.flatMap((svc) => svc.verifyAndPublish(input))),
+        [APP_STUDIO_WS_METHODS.appStudioSaveApp]: (input) =>
+          requireAppStudio.pipe(Effect.flatMap((svc) => svc.saveApp(input))),
+        [APP_STUDIO_WS_METHODS.appStudioListApps]: (input) =>
+          requireAppStudio.pipe(Effect.flatMap((svc) => svc.listApps(input))),
+        [APP_STUDIO_WS_METHODS.appStudioGetApp]: (input) =>
+          requireAppStudio.pipe(Effect.flatMap((svc) => svc.getApp(input))),
+        [APP_STUDIO_WS_METHODS.appStudioUpdateAppText]: (input) =>
+          requireAppStudio.pipe(Effect.flatMap((svc) => svc.updateAppText(input))),
+        [APP_STUDIO_WS_METHODS.appStudioUpdateAppTheme]: (input) =>
+          requireAppStudio.pipe(Effect.flatMap((svc) => svc.updateAppTheme(input))),
+        [APP_STUDIO_WS_METHODS.appStudioRestoreVersion]: (input) =>
+          requireAppStudio.pipe(Effect.flatMap((svc) => svc.restoreVersion(input))),
+        [COMPARE_WS_METHODS.compareStart]: (input) =>
+          requireCompareSession.pipe(Effect.flatMap((svc) => svc.start(input))),
+        [COMPARE_WS_METHODS.compareSendFollowUp]: (input) =>
+          requireCompareSession.pipe(Effect.flatMap((svc) => svc.sendFollowUp(input))),
+        [COMPARE_WS_METHODS.compareSelectWinner]: (input) =>
+          requireCompareSession.pipe(Effect.flatMap((svc) => svc.selectWinner(input))),
+        [COMPARE_WS_METHODS.compareGetSession]: (input) =>
+          requireCompareSession.pipe(Effect.flatMap((svc) => svc.getSession(input))),
+        [SWARM_WS_METHODS.swarmRun]: (input) =>
+          requireSwarmService.pipe(Effect.flatMap((svc) => svc.run(input))),
+        [SWARM_WS_METHODS.swarmCancel]: (input) =>
+          requireSwarmService.pipe(Effect.flatMap((svc) => svc.cancel(input))),
+        [SWARM_WS_METHODS.swarmGetRun]: (input) =>
+          requireSwarmService.pipe(Effect.flatMap((svc) => svc.getRun(input))),
+        [SWARM_WS_METHODS.swarmListSaved]: (_input) =>
+          requireSwarmService.pipe(
+            Effect.flatMap((svc) => svc.listSaved()),
+            Effect.map((presets) => ({ presets })),
+          ),
+        [SWARM_WS_METHODS.swarmSavePreset]: (input) =>
+          requireSwarmService.pipe(Effect.flatMap((svc) => svc.savePreset(input))),
+        [SWARM_WS_METHODS.swarmDeletePreset]: (input) =>
+          requireSwarmService.pipe(Effect.flatMap((svc) => svc.deletePreset(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubGetOverview]: (_input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.getOverview())),
+        [MEMORY_HUB_WS_METHODS.memoryHubListItems]: (input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.listItems(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubUpsertItem]: (input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.upsertItem(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubDeleteItem]: (input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.deleteItem(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubConnectFolder]: (input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.connectFolder(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubRemoveFolder]: (input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.removeFolder(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubPreviewImport]: (input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.previewImport(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubCommitImport]: (input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.commitImport(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubGetConsentPolicy]: (_input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.getConsentPolicy())),
+        [MEMORY_HUB_WS_METHODS.memoryHubSetConsentPolicy]: (input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.setConsentPolicy(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubCheckOutboundPrompt]: (input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.checkOutboundPrompt(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubResolveConsent]: (input) =>
+          input.decision === "always_allow_provider" &&
+          !session.scopes.includes(AuthSettingsWriteScope)
+            ? Effect.fail(rpcAuthorizationError(AuthSettingsWriteScope))
+            : requireMemoryHub.pipe(Effect.flatMap((svc) => svc.resolveConsent(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubListEditProposals]: (input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.listEditProposals(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubRecordEditSignal]: (input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.recordEditSignal(input))),
+        [MEMORY_HUB_WS_METHODS.memoryHubResolveEditProposal]: (input) =>
+          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.resolveEditProposal(input))),
       });
     }),
   );
@@ -4155,19 +4386,27 @@ export const layer = Layer.unwrap(
         : undefined;
     // Server-lifetime JEV task-aware local model router & compute telemetry shared across clients
     // and wired into InferenceGateway for live Auto-JEV turn dispatch.
-    const taskModelRouter = yield* TaskModelRouter.make(
-      undefined,
-      taskRoutingPolicyPath !== undefined ? { policyPath: taskRoutingPolicyPath } : undefined,
+    const taskModelRouterOpt = yield* Effect.serviceOption(TaskModelRouter.TaskModelRouter);
+    const localComputeTelemetryOpt = yield* Effect.serviceOption(
+      LocalComputeTelemetry.LocalComputeTelemetry,
     );
-    const localComputeTelemetry = yield* LocalComputeTelemetry.makeWith().pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          Layer.succeed(TaskModelRouter.TaskModelRouter, taskModelRouter),
-          ProcessRunner.layer,
-          FetchHttpClient.layer,
-        ),
-      ),
-    );
+    const taskModelRouter = Option.isSome(taskModelRouterOpt)
+      ? taskModelRouterOpt.value
+      : yield* TaskModelRouter.make(
+          undefined,
+          taskRoutingPolicyPath !== undefined ? { policyPath: taskRoutingPolicyPath } : undefined,
+        );
+    const localComputeTelemetry = Option.isSome(localComputeTelemetryOpt)
+      ? localComputeTelemetryOpt.value
+      : yield* LocalComputeTelemetry.makeWith().pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(TaskModelRouter.TaskModelRouter, taskModelRouter),
+              ProcessRunner.layer,
+              FetchHttpClient.layer,
+            ),
+          ),
+        );
     yield* Effect.acquireRelease(
       Effect.sync(() =>
         InferenceGateway.registerSharedTaskRoutingRuntime({

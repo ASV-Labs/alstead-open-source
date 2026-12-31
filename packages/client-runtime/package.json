@@ -454,6 +454,30 @@
     "./agent-templates": {
       "types": "./src/agentTemplates.ts",
       "default": "./src/agentTemplates.ts"
+    },
+    "./cluster/coordinator": {
+      "types": "./src/cluster/ClusterCoordinator.ts",
+      "default": "./src/cluster/ClusterCoordinator.ts"
+    },
+    "./cluster/swarm-coordinator": {
+      "types": "./src/cluster/ClusterSwarmCoordinator.ts",
+      "default": "./src/cluster/ClusterSwarmCoordinator.ts"
+    },
+    "./state/cluster-telemetry": {
+      "types": "./src/state/clusterTelemetry.ts",
+      "default": "./src/state/clusterTelemetry.ts"
+    },
+    "./state/compare-models": {
+      "types": "./src/state/compareModels.ts",
+      "default": "./src/state/compareModels.ts"
+    },
+    "./state/swarm-mode": {
+      "types": "./src/state/swarmMode.ts",
+      "default": "./src/state/swarmMode.ts"
+    },
+    "./state/memory-hub": {
+      "types": "./src/state/memoryHub.ts",
+      "default": "./src/state/memoryHub.ts"
     }
   },
   "scripts": {

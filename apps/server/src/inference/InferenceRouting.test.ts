@@ -378,3 +378,45 @@ it("bounds circuit breaker entries with LRU eviction and expires stuck probes vi
   expect(breaker.isAllowed("server:d").allowed).toBe(true);
   expect(breaker.claimProbe("server:d").allowed).toBe(true);
 });
+
+it.effect(
+  "ranks local capacity candidates preferring resident fit, low queue depth, and open circuits excluded",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* InferenceRouting.InferenceRouting;
+      // Trip OOM on rtx for model "big-model"
+      yield* service.recordFailure!(rtx, "oom", "big-model");
+      const ranked = yield* service.rankCapacityCandidates!({
+        memory: {
+          totalGb: 64,
+          usedGb: 20,
+          availableGb: 44,
+          unifiedMemory: true,
+          pressure: "normal",
+        },
+        loadedModels: [
+          {
+            serverId: spark,
+            modelId: "big-model",
+            sizeBytes: 12 * 1024 ** 3,
+          },
+        ],
+        preferredModelId: "big-model",
+      });
+      expect(ranked).toHaveLength(1);
+      expect(ranked[0]?.serverId).toBe(spark);
+      expect(ranked[0]?.alreadyResident).toBe(true);
+      expect(ranked[0]?.verdict.fit).toBe(true);
+    }).pipe(
+      Effect.provide(
+        routing([
+          snapshotOf(rtx, {
+            models: [{ id: "big-model", sizeBytes: 12 * 1024 ** 3, servedContextWindow: 8192 }],
+          }),
+          snapshotOf(spark, {
+            models: [{ id: "big-model", sizeBytes: 12 * 1024 ** 3, servedContextWindow: 8192 }],
+          }),
+        ]),
+      ),
+    ),
+);

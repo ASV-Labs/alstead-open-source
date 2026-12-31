@@ -1,9 +1,10 @@
 import type { EnvironmentId } from "@alstead/contracts";
 import type { RelayClientEnvironmentRecord } from "@alstead/contracts/relay";
+import { RegistryProvider } from "@effect/atom-react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { T3ConnectEnvironmentRow } from "./AccountComputersSection";
+import { AccountComputersSection, T3ConnectEnvironmentRow } from "./AccountComputersSection";
 
 const environment: RelayClientEnvironmentRecord = {
   environmentId: "environment-1" as EnvironmentId,
@@ -59,5 +60,17 @@ describe("account computer row", () => {
 
     expect(markup).toContain("Deregistering…");
     expect(markup.match(/ disabled=""/g)).toHaveLength(3);
+  });
+
+  it("mounts ComputeClusterPanel inside AccountComputersSection", () => {
+    const markup = renderToStaticMarkup(
+      <RegistryProvider>
+        <AccountComputersSection />
+      </RegistryProvider>,
+    );
+
+    expect(markup).toContain("Computers");
+    expect(markup).toContain("Compute Cluster");
+    expect(markup).toContain("Memory you can use");
   });
 });

@@ -5,6 +5,7 @@ import {
   InferenceServerId,
   type BenchmarkLocalModelsInput,
   type BenchmarkLocalModelsResult,
+  type BenchmarkRunState,
   type TaskRoutingPolicyPatch,
 } from "@alstead/contracts";
 import { RegistryProvider } from "@effect/atom-react";
@@ -151,6 +152,7 @@ describe("LocalModelBenchmarkPanel UI", () => {
     canOperate?: boolean;
     rpcClient?: LocalModelBenchmarkRpcClient;
     initialResult?: BenchmarkLocalModelsResult | null;
+    initialHistory?: ReadonlyArray<BenchmarkRunState>;
   }) {
     return act(async () => {
       root.render(
@@ -158,8 +160,13 @@ describe("LocalModelBenchmarkPanel UI", () => {
           <LocalModelBenchmarkPanel
             environmentId={envId}
             canOperate={props.canOperate ?? true}
+            computerId="mac-studio-test"
+            computerLabel="Mac Studio Test"
             {...(props.rpcClient !== undefined ? { rpcClient: props.rpcClient } : {})}
             {...(props.initialResult !== undefined ? { initialResult: props.initialResult } : {})}
+            {...(props.initialHistory !== undefined
+              ? { initialHistory: props.initialHistory }
+              : {})}
           />
         </RegistryProvider>,
       );
@@ -358,5 +365,118 @@ describe("LocalModelBenchmarkPanel UI", () => {
     expect(row?.textContent).toContain("Quick");
     expect(row?.textContent).toContain("Code");
     expect(row?.textContent).toContain("Deep");
+  });
+
+  it("renders 6 real-work categories, category score matrix, per-computer history, and Stop & keep completed / Resume controls", async () => {
+    const runningRun: BenchmarkRunState = {
+      runId: "bench-run-1",
+      computerId: "mac-studio-test",
+      computerLabel: "Mac Studio Test",
+      status: "running",
+      startedAt: "2026-12-30T10:00:00.000Z",
+      updatedAt: "2026-12-30T10:00:10.000Z",
+      completedAt: null,
+      categories: ["speed", "coding", "tools", "long_doc", "everyday", "vision"],
+      totalModels: 2,
+      completedModels: 1,
+      entries: [
+        {
+          serverId: ollamaId,
+          serverName: "Local Ollama",
+          modelId: "qwen4:35b-a3b",
+          quantization: "Q4_K_M",
+          sizeBytes: 23 * GIB,
+          status: "ok",
+          ttftMs: 180,
+          tokensPerSecond: 78.4,
+          totalMs: 1_200,
+          outputTokens: 64,
+          recommendedLane: "code",
+          unloadedAfterRun: true,
+          overallScore: 94,
+          categoryResults: [
+            {
+              category: "speed",
+              status: "ok",
+              score: 90,
+              durationMs: 300,
+              tokensPerSecond: 78.4,
+              ttftMs: 180,
+              detail: "fast",
+            },
+            {
+              category: "coding",
+              status: "ok",
+              score: 100,
+              durationMs: 500,
+              tokensPerSecond: 75,
+              ttftMs: null,
+              detail: "4/4 tests passed",
+            },
+            {
+              category: "vision",
+              status: "skipped",
+              score: null,
+              durationMs: 0,
+              tokensPerSecond: null,
+              ttftMs: null,
+              detail: "No vision",
+            },
+          ],
+        },
+      ],
+      recommendedLaneModels: { code: { serverId: ollamaId, modelId: "qwen4:35b-a3b" } },
+    };
+
+    const stoppedRun: BenchmarkRunState = { ...runningRun, status: "stopped" };
+    const resumedRun: BenchmarkRunState = {
+      ...runningRun,
+      status: "completed",
+      completedModels: 2,
+      completedAt: "2026-12-30T10:02:00.000Z",
+    };
+
+    const startBenchmarkRun = vi.fn(async () => runningRun);
+    const stopBenchmarkRun = vi.fn(async () => stoppedRun);
+    const resumeBenchmarkRun = vi.fn(async () => resumedRun);
+    const listBenchmarkHistory = vi.fn(async () => ({ runs: [runningRun] }));
+
+    await renderPanel({
+      rpcClient: {
+        benchmarkModels: vi.fn(async () => sampleBenchmarkResult),
+        updateRoutingPolicy: vi.fn(async () => ({ policy: DEFAULT_TASK_ROUTING_POLICY })),
+        startBenchmarkRun,
+        stopBenchmarkRun,
+        resumeBenchmarkRun,
+        listBenchmarkHistory,
+      },
+      initialHistory: [runningRun],
+    });
+
+    // Category matrix and 6 categories rendered
+    expect(container.textContent).toContain("Using tools");
+    expect(container.textContent).toContain("Long docs");
+    expect(container.textContent).toContain("Q4_K_M");
+    expect(container.textContent).toContain("94/100");
+    expect(container.querySelector('[data-slot="benchmark-category-matrix"]')).not.toBeNull();
+    expect(container.querySelector('[data-slot="benchmark-history-list"]')).not.toBeNull();
+
+    // Click Stop & keep completed
+    const stopBtn = findButton("Stop & keep completed");
+    expect(stopBtn).toBeDefined();
+    await act(async () => {
+      stopBtn!.click();
+    });
+    expect(stopBenchmarkRun).toHaveBeenCalledWith({ runId: "bench-run-1" });
+    expect(container.textContent).toContain("Stopped");
+
+    // Click Resume
+    const resumeBtn = findButton("Resume");
+    expect(resumeBtn).toBeDefined();
+    await act(async () => {
+      resumeBtn!.click();
+    });
+    expect(resumeBenchmarkRun).toHaveBeenCalledWith({ runId: "bench-run-1" });
+    expect(container.textContent).toContain("Completed");
   });
 });

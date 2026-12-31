@@ -15,7 +15,8 @@
 6. [Security, Privacy, Approvals & Zero Telemetry](#6-security-privacy-approvals--zero-telemetry)
 7. [IDE Features: Git, Worktrees, Checkpoints, Ghostty & Preview](#7-ide-features-git-worktrees-checkpoints-ghostty--preview)
 8. [Remote Control, Foldables, Galaxy Watch & Alstead Anywhere](#8-remote-control-foldables-galaxy-watch--alstead-anywhere)
-9. [Licensing, Attribution, Sponsorship & Troubleshooting](#9-licensing-attribution-sponsorship--troubleshooting)
+9. [External Agent Systems (Grokbot, Claude Duet, ChatGPT, Dot & MCP)](#9-external-agent-systems-grokbot-claude-duet-chatgpt-dot--mcp)
+10. [Licensing, Attribution, Sponsorship & Troubleshooting](#10-licensing-attribution-sponsorship--troubleshooting)
 
 ---
 
@@ -127,24 +128,29 @@ You never have to guess. Every routed turn produces an immutable **`RoutingRecei
 - Plain-English routing rationale and any active Stakes Guard categories
 - Live RAM usage and `tok/s`
 
-### Q14. How does the 1-Click `$0` Local Model Benchmark & JEV Lane Auto-Tuner work?
+### Q14. How does the Stoppable, Resumable 6-Category `$0` Real-Work Benchmark & JEV Lane Auto-Tuner work?
 
 Open **Settings → Local models** (or click **`Auto-Tune ($0)`** inside the top compute bar popover) and click **`Run $0 Local Benchmark`**:
 
 - **Strict `$0` Loopback Guarantee:** Only probes `127.0.0.1`, `localhost`, or `[::1]` servers with no embedded credentials and `redirect: "error"` — remote/cloud servers are skipped cleanly with zero network traffic.
-- **Sequential 1-at-a-Time:** Benchmarks one model at a time so two large models never collide in unified RAM or VRAM.
-- **Guaranteed Auto-Unload:** Runs `Effect.ensuring` with `keep_alive: 0` after every single model (even on HTTP errors or timeouts), leaving `{"models":[]}` resident when complete.
-- **Real Streaming Metrics:** Measures true streaming Time-To-First-Token (`TTFT`) and decode speed (`tok/s`) using `reasoning_effort: "none"`.
-- **1-Click Apply + Restart Persistence:** Click **`Apply Optimal JEV Lanes`** to assign `Quick`, `Code`, `Deep`, and `Vision` automatically and persist them atomically to `userdata/task-routing-policy.json` (`0600`).
+- **Sequential 1-at-a-Time & Guaranteed Auto-Unload:** Benchmarks one model at a time so large models never collide in RAM/VRAM, and runs `Effect.ensuring` with `keep_alive: 0` after every model, leaving `{"models":[]}` resident when complete.
+- **6 Real-Work Capability Categories:** Evaluates **Speed** (TTFT + `tok/s`), **Coding** (deterministic code synthesis checked inside an isolated child process with a 64 MB heap cap, empty env, zero filesystem/network access, and 1s timeout), **Using tools** (JSON tool-call accuracy), **Long docs** (~4,000-token structured recall), **Everyday** (instruction-following constraints), and **Vision** (image QA when supported; cleanly `skipped` otherwise).
+- **Stoppable, Resumable & Persisted Per Computer:** Results flush to SQLite **per computer and quantization** (`local_model_benchmark_runs`). You can click **Stop** mid-run while keeping completed scores and click **Resume** later.
+- **1-Click Apply + Restart Persistence:** Click **`Apply Optimal JEV Lanes`** to assign `Quick`, `Code`, `Deep`, and `Vision` using weighted category scores and persist them atomically to `userdata/task-routing-policy.json` (`0600`).
 
 ### Q15. What is the difference between Stage-1 Heuristic and Stage-2 Local Logprob Scorer?
 
 - **Stage-1 Heuristic (default, `<1ms`):** Zero-inference deterministic classifier + 6-domain Stakes Guard + conservative confidence bump (`< 0.55` escalates one lane). Works with every local server instantly.
 - **Stage-2 Local Logprob Scorer ("System One", opt-in):** Sends a 1-token classification request (`max_tokens: 1`, `temperature: 0`, `logprobs: true`, `top_logprobs: 20`, mirrored option orders to prevent position bias, `4000ms` timeout) to your loopback local server. If your server does not return `top_logprobs`, Workshop automatically falls back to Stage-1 and logs an explicit note in the receipt.
 
-### Q16. Can I use uncensored or abliterated local models (like Qwen4-abliterated)?
+### Q16. How do the Unified Local Model Recommender, Abliterated Catalog, and multi-engine weight detection work?
 
-**Yes.** Workshop discovers every model registered on your local Ollama, LM Studio, llama.cpp, or MLX server — including specialized coding, reasoning, uncensored, and abliterated local weights — and lets you pin them to any JEV lane or switch to them manually in one click.
+**Settings → Local models** uses a single consolidated catalog in `@alstead/contracts` with:
+
+- **Multi-Engine Weight Detection:** Detects installed weights across **Ollama**, **LM Studio**, and **local MLX caches** (`~/.cache/huggingface/hub` / `~/.lmstudio/models`) so already-downloaded weights are reused.
+- **3-Tier Hardware Picks + Pre-Download `tok/s` Estimates:** Recommends **`Fast & smaller`**, **`Sweet spot — Recommended`**, and **`Larger & smarter`** for your exact RAM/VRAM, showing projected **`~XX–YY tok/s`** before you download.
+- **`Abliterated / Uncensored` Section:** Lists hardware-graded abliterated/uncensored weights with maker provenance (`abliteratedBy`, `baseModel`, monthly downloads), modality tags, and an upfront disclaimer (_"Changed by others to refuse fewer requests, and can be less accurate than the original."_). Standard models always stay the default recommendation.
+- **Registry & Owner Tag Pulls:** Pull standard, trending, or registry/owner-qualified tags (`hf.co/Org/Model:Quant`, `owner/model:tag`) over loopback Ollama with strict path-traversal and URL-scheme rejection.
 
 ### Q17. Why did my local model stay in RAM after finishing? How do I free RAM fast?
 
@@ -177,9 +183,10 @@ You can use **Claude Code** or **Codex** (`DEEP` effort) to design an architectu
 
 ## 5. Nightly Dreaming & Morning Desk Brief ($0 Local)
 
-### Q22. What does Nightly Dreaming actually send to the model?
+### Q22. What do 1-Click Overnight Work and Nightly Dreaming actually run and send to the model?
 
-**Only lightweight local metadata — never your source code diffs or private file contents.** Workshop collects project names, active Git branch names, 24-hour commit counts, dirty file counts, recent commit subjects, and open Agent Board card counts, wraps untrusted strings in randomized 16-hex prompt-injection delimiters, and synthesizes your Morning Desk Brief strictly on a loopback local model (`127.0.0.1` / `localhost`).
+- **1-Click Overnight Work (`Overnight Work` in the composer):** Launches durable SQLite-backed runs from 4 presets (**`Code Cleanup`**, **`Bug Hunt`**, **`Feature Build`**, **`Research Report`**) with isolated Git worktrees, verification commands, max runtime (`1–12` hours) and optional token budgets (`maxTotalTokens`), safe **`Supervised` (`approval-required`)** ceiling (or explicit `auto`), and optional nightly cron scheduling.
+- **Morning Desk Brief & Overnight Runs Digest:** **Only lightweight local metadata — never your source code diffs or private file contents — is used for brief synthesis.** Workshop collects project names, active Git branch names, 24-hour commit counts, dirty file counts, open Agent Board card counts, and **last-24h Overnight Runs** (branch, commit counts, verification pass/fail verdict, artifact paths like `REPORT.md` / `EXECUTION_SUMMARY.md` / `CHANGES.diff`, and open questions), wraps untrusted strings in randomized 16-hex prompt-injection delimiters, and synthesizes your Morning Desk Brief strictly on a loopback local model (`127.0.0.1` / `localhost`) with 1-click **Open thread**, **Review diff**, and **Resume** actions.
 
 ### Q23. Is Nightly Dreaming enabled by default? Can it ever spend cloud dollars?
 
@@ -236,9 +243,11 @@ After every agent turn, Workshop records a lightweight hidden Git ref inside you
 
 A custom **`libghostty-vt` WASM + Canvas 2D** terminal backed by `node-pty` on desktop/web (and native Ghostty on mobile), delivering low-latency rendering and full ANSI/TUI compatibility.
 
-### Q32. How does the Self-Healing Live Preview Error Bridge work?
+### Q32. How do Auto-Tested Interactive Artifacts (`autoVerify`), App Studio, and the Self-Healing Live Preview Error Bridge work?
 
-When previewing a local web app inside Workshop, runtime console/page errors are forwarded safely across Electron's `contextIsolation: true` preload boundary so you can inject the exact stack trace into your active agent thread in one click and let the agent patch and re-verify automatically.
+- **Auto-Tested Interactive Artifacts (`autoVerify`):** When an agent calls `html_render` (or you publish in App Studio), Workshop automatically runs a headless Chromium verification pass (`autoVerify` defaults to `true`, gracefully degrading if Chromium isn't installed). If console or runtime errors occur, diagnostics are fed back for up to **2 automatic self-heal retries** (or 1-click **`Auto-fix with agent`**), and passing apps display a **`Tested in browser`** badge.
+- **Versioned App Studio (`Preview | Code | Changes`):** Save HTML apps to SQLite with **`Save as App`**, browse or restore revision **`History`**, **`Export (.html)`**, compare diffs in **`Changes`**, tweak **`Theme colors`** via CSS variables, and edit copy inline with **`Edit text`** (`postMessage`) — all while keeping `sandbox="allow-scripts allow-forms"` strict isolation (never `allow-same-origin`).
+- **Live Preview Error Bridge:** When previewing a local dev server inside Workshop, runtime console/page errors are forwarded safely across Electron's `contextIsolation: true` preload boundary so you can inject the exact stack trace into your active agent thread in one click.
 
 ---
 
@@ -280,24 +289,95 @@ When previewing a local web app inside Workshop, runtime console/page errors are
 
 ---
 
-## 9. Licensing, Attribution, Sponsorship & Troubleshooting
+## 9. External Agent Systems (Grokbot, Claude Duet, ChatGPT, Dot & MCP)
 
-### Q36. What license is Alstead Workshop released under?
+### Q36. Can external AI agents (Grokbot, Claude Duet, ChatGPT, Dot, Claude Code, Codex) talk directly to my local Alstead Workshop?
+
+**Yes.** Every Alstead Workshop installation includes a built-in authenticated Streamable HTTP MCP server (`/mcp`) with RFC 9728 / RFC 8414 OAuth 2.1 discovery (PKCE + Dynamic Client Registration) and scoped bearer tokens, managed directly in **Settings → Connections → External agent systems**.
+
+External agents can inspect your projects, read/search threads, check worktrees and pull requests, review pending approvals, and (if you grant write access) launch or steer coding threads inside your local Workshop — always capped at the permission ceiling you choose (`Read only`, `Supervised`, `Auto-accept edits`, `Auto`, or `Full access`).
+
+### Q37. Do new users have to configure Cloudflare DNS or reverse proxies to connect external agents?
+
+**No — only if you choose to self-host your own Cloudflare Tunnel / reverse proxy.**
+
+- **Local agents on the same computer** (`Claude Code`, `Codex`, `Cursor`, stdio bridges) connect straight to `http://127.0.0.1:3773/mcp` with zero tunnel setup.
+- **Cloud-hosted agents** (`Grokbot`, `Claude / Claude Duet`, `ChatGPT Web & Android/iOS`, `Dot`) need a public HTTPS `/mcp` address. Using **Alstead Connect** (managed remote access) or **Tailscale Funnel** provides that HTTPS origin automatically without touching Cloudflare DNS or Access policies.
+- **Self-hosted reverse proxy / Cloudflare Access:** Save your **Public HTTPS origin** in **Settings → Connections → External agent systems** (takes effect immediately with zero env vars and zero restart) and click **Test reachability**. If Cloudflare Access or SSO intercepts discovery, add a Bypass policy for `/mcp`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, and `/oauth/mcp/*` (Cloudflare Access's `/.well-known/*` wildcard matches only one path segment) while keeping `/`, `/api/*`, and `/connect-agent` behind your normal login gate.
+
+### Q38. What is the one-time setup per external app (Grokbot, Claude Duet, ChatGPT, Dot)?
+
+Because each external vendor controls its own app and Workshop stays strictly owner-approved, you add your Workshop `/mcp` URL once per platform:
+
+- **Grokbot (`grok.com/bot`):** **Settings → Connect Apps → Add a custom connector → Add MCP Server** → enter your HTTPS `/mcp` URL and `Authorization: Bearer <token>` (minted in **Connect agent…**). Optional: click **Download `SKILL.md`** in Workshop and upload `alstead-workshop-SKILL.md` under **Settings → Skills → New Skill → Upload skill file**.
+- **Claude & Claude Duet:** In **Claude** (`Claude` desktop app or `claude.ai`), open **Plugins → Add → Add custom connector** → paste your HTTPS `/mcp` URL → click **Continue** (OAuth 2.1 DCR is auto-detected) → **Add** → approve on `/connect-agent`. Once connected, **Alstead Workshop** syncs automatically into **Claude Duet → Settings → Connections → Your plugins → Connectors**.
+- **ChatGPT Web & Phone (Android / iOS):** Open **`chatgpt.com/plugins` → Add → Add custom MCP server** → enter your HTTPS `/mcp` URL with **Authentication: OAuth** → **Create as a plugin** → approve on `/connect-agent`. Syncs automatically across `chatgpt.com` and the ChatGPT mobile app. _(Note: ChatGPT Desktop's **Settings → Manage extensions → MCPs → Add server → Type: Streamable HTTP** is local to that desktop app and does not sync to phones.)_
+- **Dot (`getdot.ai`):** **Settings → Connections → Add MCP Server** with your HTTPS `/mcp` URL and scoped `Authorization: Bearer <token>` header.
+- **Stdio-only hosts & shell bots:** Use `alstead mcp-bridge --url <url> --token-env WORKSHOP_MCP_TOKEN` or one-shot `alstead mcp-call <tool> '<json>'`.
+
+### Q39. What is the portable `SKILL.md` file and where do I get it?
+
+`skills/alstead-workshop/SKILL.md` (downloadable in one click as `alstead-workshop-SKILL.md` or copyable to clipboard from **Settings → Connections → External agent systems → Connect agent…**) teaches any external agent how to orient itself in Workshop (`alstead_project_list` → `orchestrator_capabilities` → `alstead_thread_list`), respect permission ceilings, prefer local `$0` models for triage, avoid tight polling, and report clean summaries with commit SHAs and pending approvals.
+
+### Q40. How does Workshop keep external agents safe, and how do I revoke one?
+
+- **Separate audience (`mcp-client`):** External tokens work **strictly on `/mcp`** and can never access your Workshop UI or host desktop (`halo_*` host GUI tools are intentionally blocked for external clients).
+- **Hard permission ceiling:** Defaults to **Read only**; even when granted **Supervised**, **Auto-accept edits**, **Auto**, or **Full access**, no thread launched or steered by that agent can exceed its granted ceiling.
+- **1-click revocation:** Every connected agent (`Grokbot`, `Claude Duet`, `ChatGPT`, `Dot`, etc.) is listed with its access badge, last active time, and expiry under **Settings → Connections → External agent systems → Connected external agents**. Click **Revoke** (or run `alstead auth session revoke <id>`) to cut off access immediately.
+
+---
+
+## 10. Licensing, Attribution, Sponsorship & Troubleshooting
+
+### Q41. What license is Alstead Workshop released under?
 
 **Apache License 2.0 (`Apache-2.0`).** You can inspect, fork, self-host, modify, and use Alstead Workshop and `infra/relay` commercially under the permissive Apache-2.0 license (including explicit patent grant), preserving the Apache-2.0 notice and upstream MIT License attribution to `T3 Tools Inc.`.
 
-### Q37. How can individuals or companies sponsor Alstead Workshop?
+### Q42. How can individuals or companies sponsor Alstead Workshop?
 
 Visit `https://alstead.asv-labs.com/sponsors` (or reach out directly via the contact link listed there) to support independent, local-first open-source engineering. Sponsors never get backdoors or telemetry — sponsorship keeps the Apache-2.0 core fast, independent, and vendor-neutral.
 
-### Q38. Why did a cloud request or MCP provider hang? Does Workshop prevent zombie runs?
+### Q43. Why did a cloud request or MCP provider hang? Does Workshop prevent zombie runs?
 
 Workshop enforces **ACP fast-fail** (immediately surfacing non-retryable auth/binary/connection errors instead of hanging silently) and a **2-hour `max-duration` inference gateway watchdog** that terminates runaway runs cleanly and frees slots.
 
-### Q39. How do I report a security vulnerability?
+### Q44. How do I report a security vulnerability?
 
 Follow `.github/SECURITY.md` in `ASV-Labs/alstead-open-source` to report vulnerabilities privately via GitHub Security Advisories (available publicly as soon as the repository flips public) or the security contact listed in `SECURITY.md`. Please never open a public GitHub issue for an unpatched security vulnerability.
 
-### Q40. What if I want to verify Alstead's speed on my own machine before trusting any benchmark?
+### Q45. What if I want to verify Alstead's speed on my own machine before trusting any benchmark?
 
-Run either **Settings → Local models → Run `$0` Local Benchmark** in the UI OR run `node scripts/benchmark-local-models.ts` from the terminal. Both measure your exact local hardware live in ~20 seconds at `$0.00` and auto-unload every model immediately afterward.
+Run either **Settings → Local models → Run `$0` Local Benchmark** in the UI OR run `node scripts/benchmark-local-models.ts` from the terminal. Both measure your exact local hardware live at `$0.00` across real-work prompts and auto-unload every model immediately afterward.
+
+### Q46. How do Multi-Machine Compute Cluster telemetry, `"Is there room?"` routing, and SHA-256 LAN Model Sync work?
+
+When you connect multiple Workshop computers (over LAN, SSH, or Tailscale), the top-bar **Cluster badge** (`N nodes · X/Y GB pooled`) and **Task Model Switcher** let you inspect live node memory and trigger **remote `Load` / `Unload`** on any paired computer without switching sessions. In **Settings → Connections → Compute Cluster**, view **`Online | Offline | X GB Memory you can use`**, switch between **`Library | Activity`**, let **`"Is there room?"` capacity routing** pick a node with headroom and loaded residency, and click **`Sync to this node over LAN`** to transfer Ollama weights over your private network/Tailscale using short-lived tag-scoped HMAC tokens, DNS-pinned private-network validation, `redirect: "error"`, and full SHA-256 manifest + blob verification.
+
+### Q47. How does Inline Compare Models work in the composer?
+
+Toggle **`Compare models`** inside the composer model picker to select **2–4 local and/or frontier models** side-by-side inside one thread (while preserving Cmd/Ctrl-click background thread fan-out when Compare mode is off). In Git worktree mode, each target gets its own isolated worktree; responses stream into synchronized columns with live `tok/s`, latency (`ms`), and cost badges; follow-up messages broadcast to all targets; and clicking **`Continue with this model`** collapses the comparison into the winning thread while cleaning up non-winning threads and clean temporary worktrees.
+
+### Q48. What is Lightweight Swarm Mode (`Review` / `Compare`) and how does it differ from the Kanban Agent Board?
+
+The **Agent Board** is for persistent Kanban cards and ongoing roles. **Swarm Mode** is for fast, single-prompt multi-agent collaboration:
+
+- **`Review` (`2–5` agents):** Independent drafts → cross-review and disagreement flagging → single synthesized answer highlighting unresolved disagreements.
+- **`Compare` (`2–10` agents):** Parallel independent replies side-by-side with zero cross-reading.
+- **Per-Computer Scheduling & Context Policy:** Slots on different computers run in parallel while slots on the same computer serialize to protect RAM. Choose **`Isolated`** (prompt-only, excluding history/files/memory/tools) or **`Tool-Enabled Research`** (read-only repo/web research within project confinement), or launch from **4 built-in Saved Swarm presets** (`Review my code`, `Weigh a stack idea`, `Help me decide`, `Research brief`) plus custom saved teams.
+
+### Q49. What is the Workshop-native Personal Intelligence / Memory Hub (`/memory`)?
+
+Available at **`/memory`** in the sidebar, **Memory Hub** is a **100% local SQLite** personal memory store organized into **`Identity`**, **`People`**, **`Work`**, and **`Preferences`** with 4 sub-tabs (**`Overview`**, **`Style & About Me`**, **`Connected Folders`**, **`Learning Sources`**) and an interactive **Memory Brain Map**. It requires zero cloud account and sends zero analytics.
+
+### Q50. How do I import past ChatGPT or Claude conversations without dumping noise into Memory Hub?
+
+Click **`Bring in past conversations`** in **`/memory`** and drop in a **ChatGPT** (`conversations.json` or `.zip`), **Claude** (`conversations.json`), or pasted summary. Workshop extracts candidate memories locally and opens a review modal so you inspect, edit, check/uncheck, and approve each memory before anything is saved.
+
+### Q51. How do the Outbound Consent Gate and Edit-Driven Preference Learning protect my privacy?
+
+- **Authoritative Server-Side Outbound Consent Gate:** Before any turn dispatches to a cloud frontier model or web search, Workshop checks on the server whether local Memory Hub items would be injected. Under **`Ask always`** (default), you must explicitly choose **`Send once with memories`**, **`Send without memories`**, **`Always allow for this provider`**, or **`Cancel`**; under **`Never send memories`**, all Memory Hub items are stripped unconditionally on the server.
+- **Opt-In Edit-Driven Preference Learning:** When you edit generated diffs or prose, Workshop can surface **`Accept to Memory`** / **`Dismiss`** preference proposals so your memory store never mutates silently behind your back.
+
+### Q52. Does the `Popular right now` local model feed send telemetry or my searches?
+
+**No.** The **`Popular right now`** feed in **Settings → Local models** is strictly opt-out (1-click **`Turn off`** toggle), queries only public Hugging Face / Ollama trending lists over HTTPS with no redirects, and sends **zero** user search terms, cookies, prompts, or machine identifiers.

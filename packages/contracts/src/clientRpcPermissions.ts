@@ -13,9 +13,13 @@ import {
   type AuthEnvironmentScope,
 } from "./auth.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
+import { APP_STUDIO_WS_METHODS } from "./appStudio.ts";
+import { COMPARE_WS_METHODS } from "./compareModels.ts";
+import { MEMORY_HUB_WS_METHODS } from "./memoryHub.ts";
 import { MORNING_BRIEF_WS_METHODS } from "./morningBrief.ts";
 import { PERSISTENT_WS_METHODS } from "./persistentMode.ts";
 import { SECURITY_SCAN_WS_METHODS } from "./securityScan.ts";
+import { SWARM_WS_METHODS } from "./swarm.ts";
 import { COWORK_WS_METHODS } from "./cowork.ts";
 import { HALO_WS_METHODS } from "./halo.ts";
 import { WS_METHODS } from "./rpc.ts";
@@ -41,6 +45,55 @@ export const PERSISTENT_RPC_SCOPES = {
   [PERSISTENT_WS_METHODS.persistentCancelSession]: AuthOrchestrationOperateScope,
   [PERSISTENT_WS_METHODS.persistentSteerSession]: AuthOrchestrationOperateScope,
   [PERSISTENT_WS_METHODS.persistentExtendDeadline]: AuthOrchestrationOperateScope,
+  [PERSISTENT_WS_METHODS.persistentLaunchOvernight]: AuthOrchestrationOperateScope,
+} as const;
+
+/** Scopes for `appStudio.*` endpoints in `WsWorkshopRpcGroup`. */
+export const APP_STUDIO_RPC_SCOPES = {
+  [APP_STUDIO_WS_METHODS.appStudioVerifyAndPublish]: AuthOrchestrationOperateScope,
+  [APP_STUDIO_WS_METHODS.appStudioSaveApp]: AuthOrchestrationOperateScope,
+  [APP_STUDIO_WS_METHODS.appStudioListApps]: AuthOrchestrationReadScope,
+  [APP_STUDIO_WS_METHODS.appStudioGetApp]: AuthOrchestrationReadScope,
+  [APP_STUDIO_WS_METHODS.appStudioUpdateAppText]: AuthOrchestrationOperateScope,
+  [APP_STUDIO_WS_METHODS.appStudioUpdateAppTheme]: AuthOrchestrationOperateScope,
+  [APP_STUDIO_WS_METHODS.appStudioRestoreVersion]: AuthOrchestrationOperateScope,
+} as const;
+
+/** Scopes for `compare.*` endpoints in `WsWorkshopRpcGroup`. */
+export const COMPARE_RPC_SCOPES = {
+  [COMPARE_WS_METHODS.compareStart]: AuthOrchestrationOperateScope,
+  [COMPARE_WS_METHODS.compareSendFollowUp]: AuthOrchestrationOperateScope,
+  [COMPARE_WS_METHODS.compareSelectWinner]: AuthOrchestrationOperateScope,
+  [COMPARE_WS_METHODS.compareGetSession]: AuthOrchestrationReadScope,
+} as const;
+
+/** Scopes for `swarm.*` endpoints in `WsWorkshopRpcGroup`. */
+export const SWARM_RPC_SCOPES = {
+  [SWARM_WS_METHODS.swarmRun]: AuthOrchestrationOperateScope,
+  [SWARM_WS_METHODS.swarmCancel]: AuthOrchestrationOperateScope,
+  [SWARM_WS_METHODS.swarmGetRun]: AuthOrchestrationReadScope,
+  [SWARM_WS_METHODS.swarmListSaved]: AuthOrchestrationReadScope,
+  [SWARM_WS_METHODS.swarmSavePreset]: AuthOrchestrationOperateScope,
+  [SWARM_WS_METHODS.swarmDeletePreset]: AuthOrchestrationOperateScope,
+} as const;
+
+/** Scopes for `memoryHub.*` endpoints in `WsWorkshopRpcGroup`. */
+export const MEMORY_HUB_RPC_SCOPES = {
+  [MEMORY_HUB_WS_METHODS.memoryHubGetOverview]: AuthOrchestrationReadScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubListItems]: AuthOrchestrationReadScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubUpsertItem]: AuthOrchestrationOperateScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubDeleteItem]: AuthOrchestrationOperateScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubConnectFolder]: AuthFilesystemReadScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubRemoveFolder]: AuthOrchestrationOperateScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubPreviewImport]: AuthOrchestrationOperateScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubCommitImport]: AuthOrchestrationOperateScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubGetConsentPolicy]: AuthOrchestrationReadScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubSetConsentPolicy]: AuthSettingsWriteScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubCheckOutboundPrompt]: AuthOrchestrationReadScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubResolveConsent]: AuthOrchestrationOperateScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubListEditProposals]: AuthOrchestrationReadScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubRecordEditSignal]: AuthOrchestrationOperateScope,
+  [MEMORY_HUB_WS_METHODS.memoryHubResolveEditProposal]: AuthOrchestrationOperateScope,
 } as const;
 
 /** Scopes for `securityScan.*` endpoints in `WsWorkshopRpcGroup`. */
@@ -145,10 +198,24 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.alsteadBoardSyncClear]: AuthSettingsWriteScope,
   // Downloading a model and running one use this machine's disk and memory.
   [WS_METHODS.localModelsPull]: AuthOrchestrationOperateScope,
+  [WS_METHODS.localModelsCancelPull]: AuthOrchestrationOperateScope,
   [WS_METHODS.localModelsCheck]: AuthOrchestrationOperateScope,
+  [WS_METHODS.localModelsTrending]: AuthOrchestrationReadScope,
+  [WS_METHODS.localModelsIssueLanSyncToken]: AuthOrchestrationOperateScope,
+  [WS_METHODS.localModelsPullFromPeer]: AuthOrchestrationOperateScope,
+  [WS_METHODS.localModelsGetPeerPullStatus]: AuthOrchestrationReadScope,
   [TASK_ROUTING_WS_METHODS.localComputeBenchmarkModels]: AuthOrchestrationOperateScope,
+  [TASK_ROUTING_WS_METHODS.localComputeGetCapacitySnapshot]: AuthOrchestrationReadScope,
+  [TASK_ROUTING_WS_METHODS.localComputeStartBenchmarkRun]: AuthOrchestrationOperateScope,
+  [TASK_ROUTING_WS_METHODS.localComputeStopBenchmarkRun]: AuthOrchestrationOperateScope,
+  [TASK_ROUTING_WS_METHODS.localComputeResumeBenchmarkRun]: AuthOrchestrationOperateScope,
+  [TASK_ROUTING_WS_METHODS.localComputeListBenchmarkHistory]: AuthOrchestrationReadScope,
   ...MORNING_BRIEF_RPC_SCOPES,
   ...PERSISTENT_RPC_SCOPES,
+  ...APP_STUDIO_RPC_SCOPES,
+  ...COMPARE_RPC_SCOPES,
+  ...SWARM_RPC_SCOPES,
+  ...MEMORY_HUB_RPC_SCOPES,
   ...SECURITY_SCAN_RPC_SCOPES,
   ...COWORK_RPC_SCOPES,
   ...HALO_RPC_SCOPES,

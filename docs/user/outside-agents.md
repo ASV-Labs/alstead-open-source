@@ -28,25 +28,29 @@ check which providers and models are available. This covers Claude Code or
 Codex in your own terminal, ChatGPT, and bots that support MCP. Each agent signs
 in once, and you choose what it may do.
 
-## Get the MCP URL
+## External agent systems hub (**Settings → Connections**)
 
-In **Settings → Connections**, open a saved computer's menu and choose
-**Copy MCP URL**. The URL is the computer's address followed by `/mcp`, for
-example:
+In **Settings → Connections**, open the **External agent systems** section right under your computer to set up and manage outside agents in one place:
+
+- **Workshop MCP URL & Public HTTPS origin:** Copy the active `/mcp` URL with one click. For cloud-hosted agents (**Grokbot**, **Duet**, **Dot**, **ChatGPT**), enter your tunnel's **Public HTTPS origin** (for example, `https://workshop.yourdomain.com`) and click **Save**. Workshop immediately advertises that origin for RFC 9728 / RFC 8414 OAuth 2.1 discovery with **no environment variables and no restart** (`ALSTEAD_MCP_OAUTH_ALLOWED_ORIGINS` continues to work for headless or container deployments).
+- **Test reachability:** Click **Test reachability** to probe `/.well-known/oauth-protected-resource/mcp` on your public HTTPS origin from Workshop.
+  - **Ready:** confirms cloud agents can discover OAuth metadata.
+  - **Blocked by proxy (`302` / SSO / Cloudflare Access):** if a reverse proxy or Cloudflare Access intercepts MCP discovery with a login redirect or block page, add a Bypass/exempt rule for `/mcp`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, and `/oauth/mcp/*` (Cloudflare Access's `/.well-known/*` wildcard only matches a single path segment, so list both `.well-known` endpoints explicitly while keeping `/`, `/api/*`, and `/connect-agent` behind your normal login policy).
+- **Connect agent…:** Opens the guided connector pre-filled with your active MCP URL, with presets for **Grokbot**, **Duet**, **Dot**, **Claude Code**, **Codex**, **ChatGPT**, and **Generic / Stdio**, a one-click scoped bearer token generator (defaulting to **Read only**), and **Copy `SKILL.md`** / **Download `SKILL.md`** buttons.
+- **Connected external agents:** Lists active outside agents (`Grokbot`, `Dot`, `Duet`, etc.) with their granted access badge (`Read only`, `Read + Run`, or `Full access`), last active time, expiry, and one-click **Revoke**.
+- On any other saved computer, open its `…` menu and choose **Connect external agent…** or **Copy MCP URL**.
+
+The MCP URL is the computer's address followed by `/mcp`, for example:
 
 ```text
 https://<environment-address>/mcp
 ```
 
-The copied URL uses the route this device is connected over, so an agent on the
-same device can reach it.
-
 - **An agent on your own computers** can use any address that computer reaches
   the computer at: a LAN or Tailscale address, managed remote access, or `localhost` on
   the host. See [remote access](./remote-access.md).
-- **A hosted agent**, such as ChatGPT or a bot running in the cloud, must reach
-  the computer from the internet. Use the managed remote access address. A Tailscale
-  address only works from your own tailnet.
+- **A hosted agent**, such as Grokbot, Duet, Dot, or ChatGPT running in the cloud, must reach
+  the computer from the internet. Use Alstead Connect managed remote access, Tailscale Funnel, or a Cloudflare Tunnel, then save the **Public HTTPS origin** under **External agent systems** and run **Test reachability**. A Tailscale tailnet address only works from your own tailnet.
 
 ## Approve a sign-in
 
@@ -99,15 +103,102 @@ codex mcp login alstead-workshop
 then asks for the final URL the same way. `codex mcp list` shows `alstead-workshop` with
 OAuth once you approve.
 
+## What's automatic vs. one-time per external app
+
+Workshop ships with its Streamable HTTP `/mcp` server, OAuth 2.1 PKCE + Dynamic Client Registration (DCR), scoped token minting, and **External agent systems** settings hub built in:
+
+- **Automatic (no Cloudflare/DNS setup required):**
+  - **Local agents on the same computer** (`Claude Code`, `Codex`, `Cursor`, `alstead mcp-bridge`) talk directly to `http://127.0.0.1:3773/mcp` with no tunnel.
+  - **Alstead Connect** (managed remote access) or **Tailscale Funnel** provides a public HTTPS `/mcp` origin without manually configuring Cloudflare DNS, tunnels, or Cloudflare Access rules.
+  - Self-hosted reverse proxies or **Cloudflare Access** only require bypassing `/mcp`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, and `/oauth/mcp/*` (leaving `/`, `/api/*`, and `/connect-agent` behind your normal login policy).
+- **One-time step per external platform:** Because each third-party AI vendor (OpenAI, Anthropic, xAI, etc.) controls its own app and every Workshop computer stays zero-trust and owner-approved, each user pastes their Workshop `/mcp` URL into the external app once and approves access on `/connect-agent` (or pastes a scoped bearer token).
+
 ## ChatGPT
 
-Add the computer as a custom MCP app in ChatGPT's apps settings:
+- **ChatGPT Web & Phone (Android / iOS — syncs across Web and mobile):**
+  1. Open **`chatgpt.com/plugins` → Add → Add custom MCP server**.
+  2. Set **Name** (`Alstead Workshop`), **MCP Server URL** (`https://<environment-address>/mcp`), and **Authentication** to **OAuth** (ChatGPT discovers endpoints automatically; no client ID or secret needed).
+  3. Confirm the trust notice, click **Create as a plugin**, and approve the `/connect-agent` page that opens in your browser.
+  4. Once connected, **Alstead Workshop** syncs automatically to `chatgpt.com` and the ChatGPT mobile app (Android/iOS).
+- **ChatGPT Desktop (Mac / Windows — local to that computer only):**
+  1. Open **Settings → Manage extensions → MCPs → Add server**.
+  2. Change **Type** from `STDIO` to **Streamable HTTP**.
+  3. Set **Name** (for example, `alstead_workshop`) and **URL** to `https://<environment-address>/mcp`, leaving **OAuth client registration** set to **Automatic**.
+  4. Click **Save**, then click **Authenticate** and approve `/connect-agent` in your browser.
+  5. _Note:_ ChatGPT Desktop's `Manage extensions → MCPs` list stays local to that desktop app and does **not** sync to Android or iOS — use `chatgpt.com/plugins` above if you want mobile access.
 
-1. Create a new app or plugin with a custom MCP server.
-2. Set the server URL to `https://<environment-address>/mcp`, using the managed remote access address.
-3. Choose **OAuth** for authentication. ChatGPT discovers the rest; you do not
-   need a client ID or secret.
-4. Create the app, then approve the sign-in page that opens.
+## Grokbot
+
+Connect from `grok.com/bot`:
+
+1. Open **Settings → Connect Apps → Add a custom connector → Add MCP Server**.
+2. Enter **Name** (for example, `alstead-workshop`) and set **Server URL** to `https://<environment-address>/mcp` (use a public HTTPS route such as Alstead Connect, Tailscale Funnel, or Cloudflare Tunnel for cloud Grokbot).
+3. Add header `Authorization` = `Bearer <token>` using a scoped token minted from **Settings → Connections → Connect agent…** or `alstead auth mcp-client issue`.
+4. Optional: download `alstead-workshop-SKILL.md` from **Connect agent…** and upload it under **Settings → Skills → New Skill → Upload skill file**.
+
+For `config.toml`-based Grokbot setups:
+
+```toml
+[mcp_servers.alstead_workshop]
+url = "https://<environment-address>/mcp"
+enabled = true
+
+[mcp_servers.alstead_workshop.headers]
+Authorization = "Bearer ${env:WORKSHOP_MCP_TOKEN}"
+```
+
+## Claude & Claude Duet
+
+Add Workshop once in **Claude** (`Claude` desktop app or `claude.ai`) and it syncs automatically into **Claude Duet**:
+
+1. Open **Claude → Plugins → Add → Add custom connector**.
+2. Paste your Workshop HTTPS URL (`https://<environment-address>/mcp`) and click **Continue**. Claude automatically detects **Alstead Workshop** and **OAuth Detected** (**Automatic registration (DCR)**).
+3. Click **Add** and approve the `/connect-agent` page in your browser.
+4. Open **Claude Duet → Settings → Connections → Your plugins → Connectors** (close and reopen Connections if it was already open) to confirm **Alstead Workshop** is connected and adjust per-tool approval settings.
+
+## Dot
+
+Connect from **Dot** (`getdot.ai`):
+
+1. Open **Settings → Connections → Add MCP Server**.
+2. Set **Name** to `Alstead Workshop`, **Slug** to `alstead-workshop`, and **URL** to `https://<environment-address>/mcp`.
+3. Add header `Authorization: Bearer <WORKSHOP_MCP_TOKEN>` and save.
+
+## Stdio-only and shell-only agents (`alstead mcp-bridge` & `alstead mcp-call`)
+
+If an external agent only speaks **stdio MCP** (such as Cursor, Claude Desktop, or custom local MCP hosts), use `alstead mcp-bridge`. Pass the token via an environment variable (`--token-env`) so credentials never appear on the command line:
+
+```json
+{
+  "mcpServers": {
+    "alstead-workshop": {
+      "command": "alstead",
+      "args": [
+        "mcp-bridge",
+        "--url",
+        "https://<environment-address>/mcp",
+        "--token-env",
+        "WORKSHOP_MCP_TOKEN"
+      ],
+      "env": {
+        "WORKSHOP_MCP_TOKEN": "<WORKSHOP_MCP_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+For shell-only agents or scripts that invoke a single tool without maintaining a persistent MCP session:
+
+```sh
+export WORKSHOP_MCP_URL="https://<environment-address>/mcp"
+printf "WORKSHOP_MCP_TOKEN: " && IFS= read -rs WORKSHOP_MCP_TOKEN && echo && export WORKSHOP_MCP_TOKEN
+alstead mcp-call alstead_project_list '{}'
+```
+
+## Portable Agent Skill (`SKILL.md`)
+
+Open **Settings → Connections → External agent systems → Connect agent…** to **Copy `SKILL.md`** directly to your clipboard (ready to paste into Grokbot instructions, Dot, or Duet) or **Download `SKILL.md`** (`alstead-workshop-SKILL.md`) to drop into any agent's skill directory (Claude Code, Codex, Cursor, or Antigravity). The source file also lives in this repository at `skills/alstead-workshop/SKILL.md`. It teaches external agents how to orient themselves in Workshop, respect access ceilings, inspect diffs before steering threads, and keep tokens safe.
 
 ## Other agents and bots
 
@@ -143,9 +234,4 @@ for the rest of the computer.
 
 ## Remove an agent
 
-Approved agents appear under **Settings → Connections** like other clients, and
-in `alstead auth session list` with the subject `mcp-client`. Revoke one there, or
-with `alstead auth session revoke <session-id>`, to cut off its access
-immediately. A sign-in lasts 30 days; after that the agent asks you to approve
-it again. An issued token lasts 30 days unless you set `--ttl`; issue a new one
-when it expires.
+Connected agents (`Grokbot`, `Dot`, `Duet`, etc.) appear directly under **Settings → Connections → External agent systems → Connected external agents** (as well as under **Authorized clients** and in `alstead auth session list` with subject `mcp-client`). Click **Revoke** there, or run `alstead auth session revoke <session-id>`, to cut off access immediately. A sign-in lasts 30 days; after that the agent asks you to approve it again. An issued token lasts 30 days unless you set `--ttl` (or choose a lifetime in **Connect agent…**); issue a new one when it expires.

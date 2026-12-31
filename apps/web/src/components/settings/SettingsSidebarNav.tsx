@@ -13,6 +13,7 @@ import {
   ArchiveIcon,
   BlocksIcon,
   BotIcon,
+  BrainIcon,
   createLucideIcon,
   CalendarClockIcon,
   CpuIcon,
@@ -362,6 +363,17 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                     </SidebarMenuItem>
                   );
                 })}
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    onClick={() => {
+                      if (isMobile) setOpenMobile(false);
+                      void navigate({ to: "/memory" });
+                    }}
+                  >
+                    <BrainIcon />
+                    <span className="truncate">Memory Hub</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
               </SidebarMenu>
             )}
           </div>

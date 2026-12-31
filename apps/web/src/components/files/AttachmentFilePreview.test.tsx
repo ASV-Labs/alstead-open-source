@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@alstead/contracts";
+import { EnvironmentId, ThreadId } from "@alstead/contracts";
 import { act, type ReactNode } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -19,6 +19,24 @@ vi.mock("~/components/ui/scroll-area", () => ({
 vi.mock("./ReadOnlySourcePreview", () => ({
   default: ({ text }: { text: string }) => <pre>{text}</pre>,
 }));
+vi.mock("./HtmlAppStudio", () => ({
+  HtmlAppStudio: (props: { title: string; html: string; threadId?: string }) => (
+    <div
+      data-testid="mock-html-app-studio"
+      data-title={props.title}
+      data-thread-id={props.threadId}
+    >
+      {props.html}
+    </div>
+  ),
+}));
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  return {
+    ...actual,
+    Suspense: ({ children }: { children: ReactNode }) => <>{children}</>,
+  };
+});
 vi.mock("./fileSurfaceChrome", () => ({
   FILE_SURFACE_SUBHEADER_CLASS: "",
   FileSurfaceAction: ({ label, onPress }: { label: string; onPress: () => void }) => (
@@ -129,5 +147,25 @@ describe("attachment HTML preview recovery", () => {
     await toggleMode("Show rendered page");
     expect(renderer.root.findAllByProps({ role: "alert" })).toHaveLength(0);
     expect(renderer.root.findByType("iframe").props.title).toBe("document.html");
+  });
+
+  it("opens HtmlAppStudio for htmlRender attachments", async () => {
+    await act(async () => {
+      renderer = create(
+        <AttachmentFilePreview
+          name="Dashboard.html"
+          mimeType="text/html"
+          sizeBytes={120}
+          htmlRender
+          threadId={ThreadId.make("thread-studio-attach")}
+          asset={{ environmentId: EnvironmentId.make("test-environment"), attachmentId: "html-1" }}
+        />,
+      );
+    });
+
+    const studio = renderer.root.findByProps({ "data-testid": "mock-html-app-studio" });
+    expect(studio.props["data-title"]).toBe("Dashboard");
+    expect(studio.props["data-thread-id"]).toBe("thread-studio-attach");
+    expect(studio.children.join("")).toContain("<p>Captured HTML</p>");
   });
 });

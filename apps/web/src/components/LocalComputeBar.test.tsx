@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   INTEL_MAC_COMPUTE_ADVISORY,
   InferenceServerId,
+  type ClusterSummarySnapshot,
   type LocalComputeTelemetrySnapshot,
   type RoutingReceipt,
 } from "@alstead/contracts";
@@ -672,5 +673,128 @@ describe("LocalComputeBar, TaskModelSwitcherPopover & RoutingReceiptPill", () =>
       container.remove();
       vi.unstubAllGlobals();
     }
+  });
+
+  it("renders pooled cluster memory badge in LocalComputeBar and remote Load/Unload in TaskModelSwitcherPopover", async () => {
+    const macEnv = EnvironmentId.make("env-mac");
+    const linuxEnv = EnvironmentId.make("env-linux");
+    const linuxSrv = InferenceServerId.make("ollama-linux");
+    const clusterSummary: ClusterSummarySnapshot = {
+      capturedAt: "2026-12-31T00:00:00.000Z",
+      onlineCount: 2,
+      offlineCount: 0,
+      totalUsableMemoryGb: 152,
+      usedMemoryGb: 50,
+      totalAvailableMemoryGb: 102,
+      nodes: [
+        {
+          environmentId: macEnv,
+          label: "Mac Studio",
+          status: "online",
+          lastSeenAt: "2026-12-31T00:00:00.000Z",
+          memory: sampleSnapshot.memory,
+          loadedModels: sampleSnapshot.loadedModels,
+          availableModels: sampleSnapshot.availableModels,
+          activeModel: sampleSnapshot.activeModel,
+          tokensPerSecond: 64.2,
+          activeQueueDepth: 0,
+          isLocalHost: true,
+        },
+        {
+          environmentId: linuxEnv,
+          label: "Linux RTX",
+          status: "online",
+          lastSeenAt: "2026-12-31T00:00:00.000Z",
+          memory: {
+            totalGb: 64,
+            usedGb: 16,
+            availableGb: 48,
+            unifiedMemory: false,
+            vramTotalGb: 24,
+            vramUsedGb: 8,
+          },
+          loadedModels: [{ serverId: linuxSrv, modelId: "qwen3:8b" }],
+          availableModels: [
+            {
+              serverId: linuxSrv,
+              serverName: "Ollama Linux",
+              baseUrl: "http://100.64.0.5:11434/v1",
+              modelId: "qwen3:8b",
+              sizeBytes: 5_200_000_000,
+            },
+          ],
+          activeModel: null,
+          tokensPerSecond: 92,
+          activeQueueDepth: 1,
+          isLocalHost: false,
+        },
+      ],
+    };
+
+    const controller: LocalComputeBarController = {
+      snapshot: sampleSnapshot,
+      activeEnvironmentId: macEnv,
+      clusterSummary,
+      onRefresh: vi.fn(),
+      onSwitchModel: vi.fn(),
+      onUnloadModel: vi.fn(),
+      onUpdatePolicy: vi.fn(),
+      onPreviewRoute: vi.fn(),
+    };
+
+    await act(async () => {
+      renderer = create(<LocalComputeBar controller={controller} />);
+    });
+
+    const barText = textOf(renderer!);
+    expect(barText).toContain("2 nodes · 50/152 GB pooled");
+
+    const onRemoteSwitchModel = vi.fn();
+    const onRemoteUnloadModel = vi.fn();
+    await act(async () => {
+      renderer!.unmount();
+      renderer = create(
+        <TaskModelSwitcherPopover
+          snapshot={sampleSnapshot}
+          activeEnvironmentId={macEnv}
+          clusterNodes={clusterSummary.nodes}
+          onRefresh={vi.fn()}
+          onSwitchModel={vi.fn()}
+          onUnloadModel={vi.fn()}
+          onRemoteSwitchModel={onRemoteSwitchModel}
+          onRemoteUnloadModel={onRemoteUnloadModel}
+          onUpdatePolicy={vi.fn()}
+          onPreviewRoute={vi.fn()}
+        />,
+      );
+    });
+
+    const linuxTab = renderer!.root
+      .findAll((node) => node.type === "button" && node.props["data-slot"] === "cluster-node-tab")
+      .find((node) =>
+        node
+          .findAll((child) => typeof child.type === "string")
+          .some((child) => child.children?.includes("Linux RTX")),
+      );
+    expect(linuxTab).toBeDefined();
+    await act(async () => {
+      linuxTab!.props.onClick();
+    });
+
+    const remoteLoadBtn = renderer!.root.find(
+      (node) => node.type === "button" && node.props["aria-label"] === "Load qwen3:8b on Linux RTX",
+    );
+    const remoteUnloadBtn = renderer!.root.find(
+      (node) =>
+        node.type === "button" && node.props["aria-label"] === "Unload qwen3:8b on Linux RTX",
+    );
+
+    await act(async () => {
+      remoteLoadBtn.props.onClick();
+      remoteUnloadBtn.props.onClick();
+    });
+
+    expect(onRemoteSwitchModel).toHaveBeenCalledWith(linuxEnv, linuxSrv, "qwen3:8b");
+    expect(onRemoteUnloadModel).toHaveBeenCalledWith(linuxEnv, linuxSrv, "qwen3:8b");
   });
 });

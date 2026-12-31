@@ -7,7 +7,15 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
-import { AcpMcpBridgeError, callAcpMcpTool, runAcpMcpStdioBridge } from "./AcpMcpStdioBridge.ts";
+import {
+  AcpMcpBridgeError,
+  callAcpMcpTool,
+  normalizeBearerAuthorization,
+  parsePublicMcpCliArgs,
+  resolvePublicMcpConfig,
+  runAcpMcpStdioBridge,
+  runPublicMcpCliFastPath,
+} from "./AcpMcpStdioBridge.ts";
 
 function makeHarness(responder: (request: Request) => Promise<Response> | Response) {
   const input = new NodeStream.PassThrough();
@@ -344,4 +352,227 @@ describe("AcpMcpStdioBridge", () => {
       expect(JSON.parse(written[0]!)).toMatchObject({ id: 7, result: {} });
     }),
   );
+
+  it("normalizes raw tokens and existing Bearer headers cleanly", () => {
+    expect(normalizeBearerAuthorization("test-token")).toBe("Bearer test-token");
+    expect(normalizeBearerAuthorization("Bearer test-token")).toBe("Bearer test-token");
+    expect(normalizeBearerAuthorization("  bearer   test-token  ")).toBe("Bearer test-token");
+    expect(normalizeBearerAuthorization("   ")).toBe("");
+    expect(normalizeBearerAuthorization("Bearer   ")).toBe("");
+  });
+
+  it("parses public mcp-bridge and mcp-call CLI arguments", () => {
+    expect(
+      parsePublicMcpCliArgs([
+        "--url",
+        "https://host.example/mcp",
+        "--token-env=MY_TOKEN",
+        "alstead_project_list",
+        "{}",
+      ]),
+    ).toEqual({
+      ok: true,
+      help: false,
+      url: "https://host.example/mcp",
+      tokenEnv: "MY_TOKEN",
+      positionals: ["alstead_project_list", "{}"],
+    });
+    expect(parsePublicMcpCliArgs(["--unknown"])).toMatchObject({ ok: false });
+    expect(parsePublicMcpCliArgs(["--url"])).toMatchObject({ ok: false });
+    expect(parsePublicMcpCliArgs(["--help"])).toMatchObject({ ok: true, help: true });
+  });
+
+  it("resolves URL and token strictly from flags and environment variables", () => {
+    const resolved = resolvePublicMcpConfig({
+      url: "http://127.0.0.1:4123/mcp",
+      tokenEnv: "CUSTOM_TOKEN",
+      env: { CUSTOM_TOKEN: "demo-tok" },
+    });
+    expect(resolved).toEqual({
+      ok: true,
+      endpoint: "http://127.0.0.1:4123/mcp",
+      authorization: "Bearer demo-tok",
+    });
+
+    const fromDefaults = resolvePublicMcpConfig({
+      env: {
+        WORKSHOP_MCP_URL: "https://workshop.example/mcp",
+        WORKSHOP_MCP_TOKEN: "Bearer demo-tok-2",
+      },
+    });
+    expect(fromDefaults).toEqual({
+      ok: true,
+      endpoint: "https://workshop.example/mcp",
+      authorization: "Bearer demo-tok-2",
+    });
+
+    // Loopback http:// hosts are permitted (localhost, 127.0.0.1, ::1).
+    expect(
+      resolvePublicMcpConfig({
+        url: "http://localhost:3773/mcp",
+        env: { WORKSHOP_MCP_TOKEN: "demo" },
+      }),
+    ).toMatchObject({ ok: true, endpoint: "http://localhost:3773/mcp" });
+    expect(
+      resolvePublicMcpConfig({
+        url: "http://[::1]:3773/mcp",
+        env: { WORKSHOP_MCP_TOKEN: "demo" },
+      }),
+    ).toMatchObject({ ok: true, endpoint: "http://[::1]:3773/mcp" });
+
+    // Non-loopback http:// URLs are rejected so bearer tokens never travel in cleartext.
+    const remoteHttp = resolvePublicMcpConfig({
+      url: "http://workshop.example/mcp?secret=do-not-echo",
+      env: { WORKSHOP_MCP_TOKEN: "demo" },
+    });
+    expect(remoteHttp).toMatchObject({ ok: false });
+    if (!remoteHttp.ok) {
+      expect(remoteHttp.error).not.toContain("workshop.example");
+      expect(remoteHttp.error).not.toContain("do-not-echo");
+    }
+
+    expect(
+      resolvePublicMcpConfig({
+        url: "http://192.168.1.50:3773/mcp",
+        env: { WORKSHOP_MCP_TOKEN: "demo" },
+      }),
+    ).toMatchObject({ ok: false });
+
+    // Invalid URLs do not echo the raw input back in error messages.
+    const malformedUrl = resolvePublicMcpConfig({
+      url: "not-a-url://secret-query",
+      env: { WORKSHOP_MCP_TOKEN: "demo" },
+    });
+    expect(malformedUrl).toMatchObject({ ok: false });
+    if (!malformedUrl.ok) {
+      expect(malformedUrl.error).not.toContain("secret-query");
+    }
+
+    expect(
+      resolvePublicMcpConfig({
+        url: "ftp://workshop.example/mcp",
+        env: { WORKSHOP_MCP_TOKEN: "demo" },
+      }),
+    ).toMatchObject({ ok: false });
+
+    expect(
+      resolvePublicMcpConfig({
+        url: "https://workshop.example/mcp",
+        tokenEnv: "MISSING_ENV",
+        env: {},
+      }),
+    ).toMatchObject({ ok: false });
+  });
+
+  it("runs public mcp-call and mcp-bridge via env-backed bearer auth without following redirects", async () => {
+    const stdout: Array<string> = [];
+    const stderr: Array<string> = [];
+    let seenAuth: string | null = null;
+    const seenRedirects: Array<string | undefined> = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      seenAuth = headers.get("authorization");
+      seenRedirects.push(init?.redirect);
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        readonly id?: unknown;
+        readonly method?: string;
+      };
+      if (body.method === "notifications/initialized") {
+        return new Response(null, { status: 202 });
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result:
+            body.method === "initialize"
+              ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: {} }
+              : { structuredContent: { projects: ["demo"] } },
+        }),
+        { headers: { "content-type": "application/json", "mcp-session-id": "pub-1" } },
+      );
+    };
+
+    const callCode = await runPublicMcpCliFastPath(
+      "mcp-call",
+      ["--url", "http://127.0.0.1:4123/mcp", "--token-env", "BOT_TOKEN", "alstead_project_list"],
+      {
+        env: { BOT_TOKEN: "bot-demo-token" },
+        output: { write: (chunk) => stdout.push(chunk) },
+        stderr: { write: (chunk) => stderr.push(chunk) },
+        fetchImplementation: mockFetch,
+      },
+    );
+    expect(callCode).toBe(0);
+    expect(stderr).toEqual([]);
+    expect(seenAuth).toBe("Bearer bot-demo-token");
+    expect(JSON.parse(stdout[0]!)).toEqual({ structuredContent: { projects: ["demo"] } });
+
+    const bridgeInput = new NodeStream.PassThrough();
+    const bridgeStdout: Array<string> = [];
+    bridgeInput.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" })}\n`);
+    bridgeInput.end();
+    const bridgeCode = await runPublicMcpCliFastPath("mcp-bridge", [], {
+      env: {
+        ALSTEAD_WORKSHOP_MCP_URL: "http://127.0.0.1:4123/mcp",
+        ALSTEAD_WORKSHOP_MCP_TOKEN: "bot-bridge-token",
+      },
+      input: bridgeInput,
+      output: { write: (chunk) => bridgeStdout.push(chunk) },
+      stderr: { write: (chunk) => stderr.push(chunk) },
+      fetchImplementation: mockFetch,
+    });
+    expect(bridgeCode).toBe(0);
+    expect(seenRedirects.length).toBeGreaterThan(0);
+    expect(seenRedirects.every((mode) => mode === "error")).toBe(true);
+    expect(JSON.parse(bridgeStdout[0]!)).toMatchObject({
+      id: 1,
+      result: { protocolVersion: "2025-06-18" },
+    });
+  });
+
+  it("strips =value when reporting unknown CLI flags so secrets are never echoed", async () => {
+    const parsed = parsePublicMcpCliArgs(["--token=super-secret-value"]);
+    expect(parsed).toEqual({ ok: false, error: "Unknown option: --token" });
+    if (!parsed.ok) {
+      expect(parsed.error).not.toContain("super-secret-value");
+    }
+
+    const stderr: Array<string> = [];
+    const exitCode = await runPublicMcpCliFastPath("mcp-bridge", ["--token=super-secret-value"], {
+      env: {},
+      output: { write: () => {} },
+      stderr: { write: (chunk) => stderr.push(chunk) },
+    });
+    expect(exitCode).toBe(2);
+    expect(stderr.join("")).toContain("Unknown option: --token");
+    expect(stderr.join("")).not.toContain("super-secret-value");
+  });
+
+  it("rejects invalid --token-env names without echoing the invalid value", async () => {
+    const rawSecret = "eyJhbGciOiJIUzI1NiJ9.super-secret-payload.sig";
+    for (const args of [
+      ["--token-env", rawSecret],
+      [`--token-env=${rawSecret}`],
+      ["--token-env", "123_BAD_NAME"],
+    ]) {
+      const parsed = parsePublicMcpCliArgs(args);
+      expect(parsed.ok).toBe(false);
+      if (!parsed.ok) {
+        expect(parsed.error).toContain("valid environment variable name");
+        expect(parsed.error).not.toContain(rawSecret);
+        expect(parsed.error).not.toContain("123_BAD_NAME");
+      }
+    }
+
+    const stderr: Array<string> = [];
+    const exitCode = await runPublicMcpCliFastPath("mcp-bridge", ["--token-env", rawSecret], {
+      env: {},
+      output: { write: () => {} },
+      stderr: { write: (chunk) => stderr.push(chunk) },
+    });
+    expect(exitCode).toBe(2);
+    expect(stderr.join("")).toContain("valid environment variable name");
+    expect(stderr.join("")).not.toContain(rawSecret);
+  });
 });

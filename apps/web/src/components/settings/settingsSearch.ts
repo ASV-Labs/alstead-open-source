@@ -1159,11 +1159,30 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "external-agent-systems",
+    title: "External agent systems",
+    to: "/settings/connections",
+    targetId: "external-agent-systems",
+    scope: "connections",
+    searchTerms: [
+      "mcp external agents grokbot dot duet chatgpt claude code codex skill.md public https origin oauth tunnel reachability cloudflare",
+    ],
+  },
+  {
     id: "remote-environments",
     title: "Computers",
     to: "/settings/connections",
     searchTerms: [
       "add pair backend host code ssh config agent tunnel saved alstead connect environments",
+    ],
+  },
+  {
+    id: "compute-cluster",
+    title: "Compute Cluster & LAN Model Sync",
+    to: "/settings/connections",
+    targetId: "remote-environments",
+    searchTerms: [
+      "pooled memory cluster load unload remote node lan peer model sync capacity routing",
     ],
   },
   {
@@ -1195,8 +1214,31 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: "Local models",
     to: "/settings/local-models",
     searchTerms: [
-      "ollama lm studio offline private gpu memory hardware recommend install qwen gemma gpt-oss llama",
+      "ollama lm studio mlx offline private gpu memory hardware recommend install qwen gemma gpt-oss llama tok/s",
     ],
+  },
+  {
+    id: "local-model-benchmarks",
+    title: "Benchmarks",
+    to: "/settings/local-models",
+    targetId: "local-models",
+    searchTerms: [
+      "local model benchmarking speed coding tools long doc everyday vision stop resume tok/s",
+    ],
+  },
+  {
+    id: "local-models-abliterated",
+    title: "Abliterated / Uncensored models",
+    to: "/settings/local-models",
+    targetId: "local-models",
+    searchTerms: ["abliterated uncensored provenance hardware graded catalog"],
+  },
+  {
+    id: "local-models-trending",
+    title: "Popular right now feed",
+    to: "/settings/local-models",
+    targetId: "local-models",
+    searchTerms: ["trending hugging face ollama opt-out local models"],
   },
   {
     id: "archive",

@@ -2924,40 +2924,78 @@ const make = Effect.gen(function* () {
         if (verdict.action === "warn") {
           memoryGuardrailAction = "warn";
         } else if (verdict.action === "downgrade" && targetSnapshot !== undefined) {
-          const fittingAlternatives = targetSnapshot.models
-            .filter(
-              (candidate) => candidate.id !== targetModel.id && !isAutoJevModelId(candidate.id),
-            )
-            .map((candidate) => {
-              const candidateResident =
-                liveLoadedModels?.some(
-                  (m) => m.serverId === effectiveServerId && m.modelId === candidate.id,
-                ) === true;
-              const check = InferenceAdmission.evaluateMemoryFitGuardrail({
-                model: candidate,
-                memory: liveMemory!,
-                contextTokens: prepared.contextTokens,
-                alreadyResident: candidateResident,
-              });
-              return { candidate, candidateResident, check };
-            })
-            .filter((entry) => entry.check.action !== "downgrade")
-            .toSorted(
-              (a, b) =>
-                Number(b.candidateResident) - Number(a.candidateResident) ||
-                (b.candidate.sizeBytes ?? 0) - (a.candidate.sizeBytes ?? 0),
-            );
-          const downgradeTarget = fittingAlternatives[0]?.candidate;
-          if (downgradeTarget !== undefined) {
+          const capacityRanked =
+            routing.rankCapacityCandidates !== undefined
+              ? yield* routing.rankCapacityCandidates({
+                  memory: liveMemory,
+                  loadedModels: liveLoadedModels ?? [],
+                  requiredContextTokens: prepared.contextTokens,
+                })
+              : InferenceRouting.rankLocalCapacityCandidates({
+                  snapshots: registrySnapshots,
+                  memory: liveMemory,
+                  loadedModels: liveLoadedModels ?? [],
+                  requiredContextTokens: prepared.contextTokens,
+                });
+
+          // Prefer capacity-ranked fitting candidates on the current server, or any compatible local server.
+          const fittingCrossServer = capacityRanked.filter(
+            (entry) =>
+              entry.verdict.action !== "downgrade" &&
+              !isAutoJevModelId(entry.modelId) &&
+              !(entry.serverId === effectiveServerId && entry.modelId === targetModel.id),
+          );
+          const sameServerCandidate = fittingCrossServer.find(
+            (entry) => entry.serverId === effectiveServerId,
+          );
+          const crossServerCandidate =
+            prepared.previousResponseId === undefined && Option.isSome(settingsOption)
+              ? fittingCrossServer[0]
+              : undefined;
+
+          if (sameServerCandidate !== undefined) {
             prepared = encodePreparedBody(
               protocol!,
-              { ...prepared.parsed, model: downgradeTarget.id },
+              { ...prepared.parsed, model: sameServerCandidate.modelId },
               undefined,
               Math.ceil(estimateJsonBudgetChars(prepared.parsed) / 4),
               undefined,
               prepared.namespaces,
             );
             memoryGuardrailAction = "downgrade";
+          } else if (crossServerCandidate !== undefined && Option.isSome(settingsOption)) {
+            const candidateSnapshot = registrySnapshots.find(
+              (s) => s.id === crossServerCandidate.serverId,
+            );
+            const protocolOk =
+              candidateSnapshot === undefined ||
+              candidateSnapshot.apiProtocols === undefined ||
+              candidateSnapshot.apiProtocols.includes(protocol!);
+            const currentSettings = yield* settingsOption.value.getSettings.pipe(
+              Effect.orElseSucceed(() => undefined),
+            );
+            const candidateConfig =
+              currentSettings?.inferenceServers[crossServerCandidate.serverId];
+            if (
+              protocolOk &&
+              candidateConfig !== undefined &&
+              candidateConfig.enabled &&
+              !("error" in parseBaseUrl(candidateConfig.baseUrl))
+            ) {
+              effectiveServerId = crossServerCandidate.serverId;
+              effectiveConfig = candidateConfig;
+              prepared = encodePreparedBody(
+                protocol!,
+                { ...prepared.parsed, model: crossServerCandidate.modelId },
+                undefined,
+                Math.ceil(estimateJsonBudgetChars(prepared.parsed) / 4),
+                undefined,
+                prepared.namespaces,
+              );
+              memoryGuardrailAction = "downgrade";
+            } else {
+              memoryGuardrailAction = "warn";
+            }
           } else {
             memoryGuardrailAction = "warn";
           }

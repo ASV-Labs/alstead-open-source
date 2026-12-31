@@ -50,6 +50,9 @@ describe("V2 preview upgrade", () => {
         [67, "PersistentMode"],
         [68, "PersistentModeLifecycleAndCache"],
         [69, "PersistentModePhase1B"],
+        [70, "MemoryHubAndConsent"],
+        [71, "BenchmarkHistoryAndSwarms"],
+        [72, "AppStudioAndCompare"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -142,6 +145,9 @@ describe("V2 preview upgrade", () => {
         [67, "PersistentMode"],
         [68, "PersistentModeLifecycleAndCache"],
         [69, "PersistentModePhase1B"],
+        [70, "MemoryHubAndConsent"],
+        [71, "BenchmarkHistoryAndSwarms"],
+        [72, "AppStudioAndCompare"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

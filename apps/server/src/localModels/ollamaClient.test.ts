@@ -10,7 +10,13 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { LOCAL_MODEL_CATALOG } from "./catalog.ts";
 import * as LocalModels from "./LocalModels.ts";
-import { MAX_PULL_LINE_BYTES, ollamaBaseUrl, runModelCheck, runPull } from "./ollamaClient.ts";
+import {
+  MAX_PULL_LINE_BYTES,
+  OLLAMA_TAG,
+  ollamaBaseUrl,
+  runModelCheck,
+  runPull,
+} from "./ollamaClient.ts";
 
 type Handler = (path: string, body: Record<string, unknown>, res: NodeHttp.ServerResponse) => void;
 
@@ -36,6 +42,30 @@ const json = (res: NodeHttp.ServerResponse, value: unknown) => {
 };
 
 describe("ollama client", () => {
+  it("validates registry/owner/quant OLLAMA_TAG values and rejects traversal, schemes, and smuggling", () => {
+    expect(OLLAMA_TAG.test("qwen4:35b-a3b")).toBe(true);
+    expect(OLLAMA_TAG.test("glm-4.7-flash")).toBe(true);
+    expect(OLLAMA_TAG.test("owner/model:tag")).toBe(true);
+    expect(OLLAMA_TAG.test("hf.co/Org/Model:Quant")).toBe(true);
+    expect(OLLAMA_TAG.test("hf.co/huihui-ai/Huihui-Qwen4-35B-A3B-abliterated:Q4_K_M")).toBe(true);
+
+    // Reject path traversal, URL schemes, credentials, query/fragment, whitespace, NUL
+    expect(OLLAMA_TAG.test("../etc/passwd")).toBe(false);
+    expect(OLLAMA_TAG.test("hf.co/../secret:Q4")).toBe(false);
+    expect(OLLAMA_TAG.test("org/foo..bar:latest")).toBe(false);
+    expect(OLLAMA_TAG.test("https://hf.co/Org/Model")).toBe(false);
+    expect(OLLAMA_TAG.test("http://127.0.0.1/model")).toBe(false);
+    expect(OLLAMA_TAG.test("file:///etc/passwd")).toBe(false);
+    expect(OLLAMA_TAG.test("user@hf.co/Org/Model")).toBe(false);
+    expect(OLLAMA_TAG.test("hf.co/Org/Model?x=1")).toBe(false);
+    expect(OLLAMA_TAG.test("hf.co/Org/Model#frag")).toBe(false);
+    expect(OLLAMA_TAG.test("hf.co/Org/Model with space")).toBe(false);
+    expect(OLLAMA_TAG.test("hf.co/Org/Model\0")).toBe(false);
+    expect(OLLAMA_TAG.test("")).toBe(false);
+    expect(OLLAMA_TAG.test("/leading/slash")).toBe(false);
+    expect(OLLAMA_TAG.test("a".repeat(161))).toBe(false);
+  });
+
   it("reads OLLAMA_HOST the way Ollama does and pins localhost to 127.0.0.1", () => {
     expect(ollamaBaseUrl({})).toBe("http://127.0.0.1:11434");
     expect(ollamaBaseUrl({ OLLAMA_HOST: "0.0.0.0" })).toBe("http://127.0.0.1:11434");

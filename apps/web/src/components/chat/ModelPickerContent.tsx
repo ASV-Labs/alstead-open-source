@@ -11,7 +11,7 @@ import { formatProviderUpdateRequiredNotice } from "@alstead/client-runtime/prov
 import { useNavigate } from "@tanstack/react-router";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { memo, useMemo, useState, useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import { ChevronRightIcon } from "lucide-react";
+import { ChevronRightIcon, Columns3Icon } from "lucide-react";
 import { ModelListRow } from "./ModelListRow";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
 import { getProviderStatusMessage, hasProviderSetup } from "./ProviderStatusBanner";
@@ -29,6 +29,8 @@ import {
   ComboboxItem,
   ComboboxListVirtualized,
 } from "../ui/combobox";
+import { Badge } from "../ui/badge";
+import { Switch } from "../ui/switch";
 import { ModelEsque } from "./providerIconUtils";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { primaryServerKeybindingsAtom } from "../../state/server";
@@ -151,6 +153,27 @@ export function adjacentModelPickerProvider(input: {
 
 const EMPTY_MODEL_JUMP_LABELS = new Map<string, string>();
 const MODEL_LIST_ESTIMATED_ITEM_SIZE = 52;
+const DEFAULT_MAX_COMPARE_TARGETS = 4;
+
+export function resolveCompareModelDisabledReason(input: {
+  readonly compareMode: boolean;
+  readonly isSelected: boolean;
+  readonly selectedCount: number;
+  readonly maxCompareTargets?: number;
+  readonly baseDisabledReason?: string | null;
+}): string | null {
+  if (input.baseDisabledReason) {
+    return input.baseDisabledReason;
+  }
+  if (!input.compareMode || input.isSelected) {
+    return null;
+  }
+  const maxTargets = input.maxCompareTargets ?? DEFAULT_MAX_COMPARE_TARGETS;
+  if (input.selectedCount >= maxTargets) {
+    return `Up to ${maxTargets} models can be compared at once.`;
+  }
+  return null;
+}
 
 function ModelListSeparator() {
   return <div className="h-0.5" />;
@@ -163,6 +186,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   model: string;
   selectedModels?: ReadonlyArray<{ instanceId: ProviderInstanceId; model: string }>;
   onToggleModel?: (instanceId: ProviderInstanceId, model: string) => void;
+  compareMode?: boolean;
+  onToggleCompareMode?: (enabled: boolean) => void;
+  maxCompareTargets?: number;
+  compareDisabledReason?: string | null;
   /**
    * When set, the picker is locked to the given driver kind — typically
    * because the user is editing a previously-sent message and can't change
@@ -630,9 +657,32 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     });
   }, []);
 
+  const maxCompareTargets = props.maxCompareTargets ?? DEFAULT_MAX_COMPARE_TARGETS;
+  const compareMode = props.compareMode === true && props.lockedProvider === null;
+  const effectiveGetModelDisabledReason = useCallback(
+    (instanceId: ProviderInstanceId, modelSlug: string): string | null => {
+      const baseReason = getModelDisabledReason?.(instanceId, modelSlug) ?? null;
+      const modelKey = modelPickerModelKey(instanceId, modelSlug);
+      return resolveCompareModelDisabledReason({
+        compareMode,
+        isSelected: selectedModelKeySet.has(modelKey),
+        selectedCount: selectedModelKeys?.length ?? 0,
+        maxCompareTargets,
+        baseDisabledReason: baseReason,
+      });
+    },
+    [
+      compareMode,
+      getModelDisabledReason,
+      maxCompareTargets,
+      selectedModelKeySet,
+      selectedModelKeys,
+    ],
+  );
+
   const handleModelSelect = useCallback(
     (modelSlug: string, instanceId: ProviderInstanceId, additive = false) => {
-      if (getModelDisabledReason?.(instanceId, modelSlug)) {
+      if (effectiveGetModelDisabledReason(instanceId, modelSlug)) {
         return;
       }
       const options = modelOptionsByInstance.get(instanceId);
@@ -648,7 +698,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       // normalization rules, so pass the driver kind here.
       const resolvedModel = resolveSelectableModel(entry.driverKind, modelSlug, options);
       if (resolvedModel) {
-        if (additive && onToggleModel) {
+        if ((additive || compareMode) && onToggleModel) {
           onToggleModel(instanceId, resolvedModel);
         } else {
           onInstanceModelChange(instanceId, resolvedModel);
@@ -656,8 +706,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       }
     },
     [
+      compareMode,
+      effectiveGetModelDisabledReason,
       entryByInstanceId,
-      getModelDisabledReason,
       modelOptionsByInstance,
       onInstanceModelChange,
       onToggleModel,
@@ -671,7 +722,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     >();
     let selectableModelIndex = 0;
     for (const model of visibleModels) {
-      if (getModelDisabledReason?.(model.instanceId, model.slug)) {
+      if (effectiveGetModelDisabledReason(model.instanceId, model.slug)) {
         continue;
       }
       const jumpCommand = modelPickerJumpCommandForIndex(selectableModelIndex);
@@ -682,7 +733,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       selectableModelIndex += 1;
     }
     return mapping;
-  }, [getModelDisabledReason, visibleModels]);
+  }, [effectiveGetModelDisabledReason, visibleModels]);
   const modelJumpModelKeys = useMemo(
     () => [...modelJumpCommandByKey.keys()],
     [modelJumpCommandByKey],
@@ -979,6 +1030,32 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               onTouchStart={(e) => e.stopPropagation()}
             />
 
+            {!isLocked && props.onToggleCompareMode ? (
+              <div
+                className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background/50 px-3 py-1.5"
+                data-compare-models-toggle="true"
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Columns3Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                  <span className="truncate text-xs font-medium">Compare models</span>
+                  {compareMode ? (
+                    <Badge variant="secondary" size="sm">
+                      {selectedModelKeys?.length ?? 0}/{maxCompareTargets}
+                    </Badge>
+                  ) : null}
+                </div>
+                <Switch
+                  size="sm"
+                  checked={compareMode}
+                  disabled={Boolean(props.compareDisabledReason)}
+                  aria-label="Compare models"
+                  onCheckedChange={(checked) => {
+                    props.onToggleCompareMode?.(checked);
+                  }}
+                />
+              </div>
+            ) : null}
+
             {/* Model list */}
             <div
               className="relative min-h-0 overflow-hidden pr-px"
@@ -1019,8 +1096,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     if (!model) {
                       return null;
                     }
-                    const disabledReason =
-                      getModelDisabledReason?.(model.instanceId, model.slug) ?? null;
+                    const disabledReason = effectiveGetModelDisabledReason(
+                      model.instanceId,
+                      model.slug,
+                    );
                     return (
                       <ModelListRow
                         key={modelKey}
@@ -1040,7 +1119,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                             ? selectedModelKeySet.has(modelKey)
                             : modelKey === activeModelKey
                         }
-                        showSelection={selectedModelKeys !== undefined}
+                        showSelection={selectedModelKeys !== undefined || compareMode}
                         showProvider
                         preferShortName={!isLocked}
                         useTriggerLabel={false}

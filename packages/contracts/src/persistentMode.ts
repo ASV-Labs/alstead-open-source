@@ -23,7 +23,19 @@ export const PERSISTENT_WS_METHODS = {
   persistentSteerSession: "persistent.steerSession",
   persistentExtendDeadline: "persistent.extendDeadline",
   persistentGetCapabilities: "persistent.getCapabilities",
+  persistentLaunchOvernight: "persistent.launchOvernight",
 } as const;
+
+export const OvernightRunPreset = Schema.Literals([
+  "code_cleanup",
+  "bug_hunt",
+  "feature_build",
+  "research_report",
+]);
+export type OvernightRunPreset = typeof OvernightRunPreset.Type;
+
+export const PersistentSafeRuntimeMode = Schema.Literals(["approval-required", "auto"]);
+export type PersistentSafeRuntimeMode = typeof PersistentSafeRuntimeMode.Type;
 
 /** General-purpose task categories supported by Persistent Mode. */
 export const PersistentTaskKind = Schema.Literals(["general", "research", "development"]);
@@ -488,6 +500,8 @@ export const PersistentResourceBudget = Schema.Struct({
   maxExternalConsultations: NonNegativeInt,
   maxStoredSourceBytes: PositiveInt,
   maxPassagesPerSource: PositiveInt,
+  maxTotalTokens: Schema.optional(PositiveInt),
+  runtimeMode: Schema.optional(PersistentSafeRuntimeMode),
 });
 export type PersistentResourceBudget = typeof PersistentResourceBudget.Type;
 
@@ -826,8 +840,36 @@ export const PersistentCreateSessionInput = Schema.Struct({
   contextPolicy: Schema.optional(PersistentContextPolicy),
   minDistinctSources: Schema.optional(NonNegativeInt),
   minDistinctDomains: Schema.optional(NonNegativeInt),
+  maxTotalTokens: Schema.optional(PositiveInt),
+  runtimeMode: Schema.optional(PersistentSafeRuntimeMode),
 });
 export type PersistentCreateSessionInput = typeof PersistentCreateSessionInput.Type;
+
+export const OvernightLaunchHours = Schema.Number.check(
+  Schema.isBetween({ minimum: 1, maximum: 12 }),
+);
+
+export const OvernightLaunchInput = Schema.Struct({
+  projectId: Schema.optional(ProjectId),
+  threadId: Schema.optional(ThreadId),
+  preset: OvernightRunPreset,
+  goal: TrimmedNonEmptyString,
+  serverId: Schema.optional(InferenceServerId),
+  model: Schema.optional(TrimmedNonEmptyString),
+  worktreeBranch: Schema.optional(TrimmedNonEmptyString),
+  verificationCommand: Schema.optional(TrimmedNonEmptyString),
+  maxHours: OvernightLaunchHours,
+  tokenBudget: Schema.optional(PositiveInt),
+  scheduleCron: Schema.optional(TrimmedNonEmptyString),
+  runtimeMode: Schema.optional(PersistentSafeRuntimeMode),
+});
+export type OvernightLaunchInput = typeof OvernightLaunchInput.Type;
+
+export const PersistentSessionRecord = Schema.Struct({
+  session: PersistentSessionDetail,
+  scheduledTaskId: Schema.optional(TrimmedNonEmptyString),
+});
+export type PersistentSessionRecord = typeof PersistentSessionRecord.Type;
 
 export const PersistentSessionIdInput = Schema.Struct({
   sessionId: TrimmedNonEmptyString,
@@ -948,6 +990,15 @@ export const WsPersistentGetCapabilitiesRpc = Rpc.make(
   {
     payload: Schema.Struct({}),
     success: PersistentCapabilitiesResponse,
+    error: Schema.Union([PersistentModeError, EnvironmentAuthorizationError]),
+  },
+);
+
+export const WsPersistentLaunchOvernightRpc = Rpc.make(
+  PERSISTENT_WS_METHODS.persistentLaunchOvernight,
+  {
+    payload: OvernightLaunchInput,
+    success: PersistentSessionRecord,
     error: Schema.Union([PersistentModeError, EnvironmentAuthorizationError]),
   },
 );

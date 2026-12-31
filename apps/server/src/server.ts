@@ -8,6 +8,17 @@ import * as SqliteBackupScheduler from "./persistence/SqliteBackupScheduler.ts";
 import * as MorningBriefService from "./morningBrief/MorningBriefService.ts";
 import * as PersistentModeStore from "./persistence/PersistentModeStore.ts";
 import * as PersistentModeService from "./persistent/PersistentModeService.ts";
+import * as OvernightLauncher from "./persistent/OvernightLauncher.ts";
+import * as BenchmarkHistoryStore from "./persistence/BenchmarkHistoryStore.ts";
+import * as AppStudioStore from "./htmlRender/AppStudioStore.ts";
+import * as HtmlRender from "./htmlRender/HtmlRender.ts";
+import * as CompareSessionService from "./swarm/CompareSessionService.ts";
+import * as SavedSwarmStore from "./swarm/SavedSwarmStore.ts";
+import * as SwarmService from "./swarm/SwarmService.ts";
+import * as MemoryHubStore from "./memory/MemoryHubStore.ts";
+import * as OutboundConsentGate from "./memory/OutboundConsentGate.ts";
+import * as EditPreferenceLearner from "./memory/EditPreferenceLearner.ts";
+import * as MemoryHubService from "./memory/MemoryHubService.ts";
 import * as SecurityScanService from "./security/SecurityScanService.ts";
 import * as CoworkService from "./cowork/CoworkService.ts";
 import * as HaloService from "./halo/HaloService.ts";
@@ -19,7 +30,8 @@ import * as NodeHttp from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentHttpApi, type RepositoryIdentity } from "@alstead/contracts";
+import { EnvironmentHttpApi, SwarmError, type RepositoryIdentity } from "@alstead/contracts";
+import * as Path from "effect/Path";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
@@ -110,6 +122,9 @@ import * as InferenceImageVerdicts from "./inference/InferenceImageVerdicts.ts";
 import * as InferenceRouting from "./inference/InferenceRouting.ts";
 import * as InferenceStops from "./inference/InferenceStops.ts";
 import * as InferenceServerRegistry from "./inference/InferenceServerRegistry.ts";
+import * as LocalComputeTelemetry from "./inference/LocalComputeTelemetry.ts";
+import * as NodeCapacityService from "./inference/NodeCapacityService.ts";
+import * as TaskModelRouter from "./inference/TaskModelRouter.ts";
 import * as InferenceRequests from "./persistence/InferenceRequests.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
@@ -174,7 +189,9 @@ import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ComputerHardware from "./resourceTelemetry/ComputerHardware.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
+import * as LanModelSync from "./localModels/LanModelSync.ts";
 import * as LocalModels from "./localModels/LocalModels.ts";
+import * as TrendingCatalog from "./localModels/trendingCatalog.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as DesktopTelemetryReceiver from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
@@ -294,10 +311,18 @@ const layerUsage = UsageService.layer.pipe(
   Layer.provide(layerServerSettings),
 );
 
+const layerComputerHardware = ComputerHardware.layer.pipe(Layer.provide(ProcessRunner.layer));
+
+const layerTrendingCatalog = TrendingCatalog.layer.pipe(Layer.provide(layerServerSettings));
+
 const layerResourceDiagnostics = Layer.mergeAll(
   HostResources.layer,
-  LocalModels.layer,
-  ComputerHardware.layer.pipe(Layer.provide(ProcessRunner.layer)),
+  LocalModels.layer.pipe(
+    Layer.provideMerge(layerTrendingCatalog),
+    Layer.provide(layerServerSettings),
+    Layer.provide(layerComputerHardware),
+  ),
+  layerComputerHardware,
   layerResourceTelemetry,
   ProcessDiagnostics.layer.pipe(Layer.provide(layerResourceTelemetry)),
   ProcessResourceMonitor.layer.pipe(Layer.provide(layerResourceTelemetry)),
@@ -580,8 +605,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadSettlementWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   SqliteBackupScheduler.layer,
-  MorningBriefService.layer.pipe(Layer.provide(ProcessRunner.layer)),
-  PersistentModeService.layer.pipe(Layer.provideMerge(PersistentModeStore.layer)),
   SecurityScanService.layer,
   layerThreadPullRequestWorker,
   Layer.effectDiscard(
@@ -726,7 +749,114 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   ),
 );
 
-const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+const layerTaskModelRouter = Layer.unwrap(
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
+    return Layer.effect(
+      TaskModelRouter.TaskModelRouter,
+      TaskModelRouter.make(undefined, {
+        policyPath: path.join(config.stateDir, TaskModelRouter.TASK_ROUTING_POLICY_FILENAME),
+      }),
+    );
+  }),
+);
+
+const layerLocalComputeTelemetry = LocalComputeTelemetry.layer.pipe(
+  Layer.provideMerge(layerTaskModelRouter),
+  Layer.provideMerge(BenchmarkHistoryStore.layer),
+  Layer.provide(ProcessRunner.layer),
+);
+
+const layerNodeCapacity = NodeCapacityService.layer.pipe(
+  Layer.provideMerge(layerLocalComputeTelemetry),
+);
+
+const layerMemoryHub = MemoryHubService.layer.pipe(
+  Layer.provideMerge(OutboundConsentGate.layer),
+  Layer.provideMerge(EditPreferenceLearner.layer),
+  Layer.provideMerge(MemoryHubStore.layer),
+);
+
+const layerSwarmService = Layer.unwrap(
+  Effect.gen(function* () {
+    const memoryHub = yield* MemoryHubService.MemoryHubService;
+    const consentGate = yield* OutboundConsentGate.OutboundConsentGate;
+    const settingsService = yield* ServerSettings.ServerSettingsService;
+
+    const outboundConsentEvaluator: SwarmService.SwarmOutboundConsentEvaluator = (check) =>
+      Effect.gen(function* () {
+        const selection = yield* memoryHub
+          .selectContextForTurn({
+            prompt: check.prompt,
+            ...(check.includeMemoryIds !== undefined
+              ? { includeMemoryIds: check.includeMemoryIds }
+              : {}),
+          })
+          .pipe(
+            Effect.mapError(
+              (err) => new SwarmError({ code: "memory_hub_error", message: err.message }),
+            ),
+          );
+        if (selection.items.length === 0) {
+          return { status: "allowed" };
+        }
+        const settings = yield* settingsService.getSettings.pipe(
+          Effect.catchCause(() => Effect.succeed(undefined)),
+        );
+        return yield* OutboundConsentGate.evaluateSwarmOutboundConsent(consentGate, {
+          prompt: check.prompt,
+          agents: check.agents,
+          contextPolicy: check.contextPolicy,
+          selectedItems: selection.items,
+          formattedContext: selection.formattedContext,
+          ...(settings !== undefined ? { settings } : {}),
+          ...(check.approvedConsentId !== undefined
+            ? { approvedConsentId: check.approvedConsentId }
+            : {}),
+        }).pipe(
+          Effect.mapError(
+            (err) =>
+              new SwarmError({
+                code: check.approvedConsentId ? "consent_required" : "consent_check_failed",
+                message: err.message,
+              }),
+          ),
+        );
+      });
+
+    return SwarmService.layerWithOptions({ outboundConsentEvaluator }).pipe(
+      Layer.provideMerge(SavedSwarmStore.layer),
+    );
+  }),
+).pipe(Layer.provideMerge(layerMemoryHub));
+
+const layerWorkshopFeatureServices = Layer.mergeAll(
+  layerNodeCapacity,
+  LanModelSync.layer,
+  layerMemoryHub,
+  CompareSessionService.layer,
+  layerSwarmService,
+  AppStudioStore.layer.pipe(
+    Layer.provideMerge(HtmlRender.layer),
+    Layer.provideMerge(PreviewBrowser.layer),
+  ),
+  MorningBriefService.layer.pipe(
+    Layer.provide(ProcessRunner.layer),
+    Layer.provide(PersistentModeStore.layer),
+    Layer.provide(layerLocalComputeTelemetry),
+  ),
+  OvernightLauncher.layer.pipe(
+    Layer.provideMerge(
+      PersistentModeService.layer.pipe(
+        Layer.provideMerge(PersistentModeStore.layer),
+        Layer.provide(layerLocalComputeTelemetry),
+      ),
+    ),
+  ),
+);
+
+const layerRuntimeDependenciesBase = layerRuntimeCoreDependencies.pipe(
   // Misc.
   // Usage reads provider history through the ProviderHost, which needs the
   // background policy below it.
@@ -739,6 +869,10 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provideMerge(DirectEndpoints.layer),
   Layer.provideMerge(ServerLifecycleEvents.layer),
   Layer.provide(NetService.layer),
+);
+
+const layerRuntimeDependencies = layerWorkshopFeatureServices.pipe(
+  Layer.provideMerge(layerRuntimeDependenciesBase),
 );
 
 const layerCommandReadiness = HttpRouter.middleware(
@@ -766,6 +900,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerOtlpTracesProxyRoute,
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
+    ServerHttp.layerLanSyncRoutes,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     ServerHttp.layerAgentCardRoute,

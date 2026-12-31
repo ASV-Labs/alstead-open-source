@@ -693,7 +693,8 @@ export const checkEndpointHealth = (
 
 /**
  * Unloads a loaded model from Ollama via `POST /api/generate` with `{ model, keep_alive: 0 }`
- * so Unified RAM / VRAM is freed immediately.
+ * (falling back to `POST /api/chat` on HTTP 400 for models that reject `/api/generate`) so
+ * Unified RAM / VRAM is freed immediately.
  */
 export const unloadOllamaModel = (
   client: HttpClient.HttpClient,
@@ -703,50 +704,72 @@ export const unloadOllamaModel = (
   modelId: string,
   timeout: Duration.Input = PREFLIGHT_HEALTH_TIMEOUT,
 ): Effect.Effect<UnloadLocalModelResult> =>
-  probeRequest(
-    client,
-    HttpClientRequest.post(`${origin}/api/generate`).pipe(
-      HttpClientRequest.bodyJsonUnsafe({ model: modelId, keep_alive: 0 }),
-    ),
-    apiKey,
-    timeout,
-    ENRICHMENT_MAX_BYTES,
-  ).pipe(
-    Effect.map((fetched): UnloadLocalModelResult => {
-      if (fetched._tag === "Unreachable") {
-        return {
-          unloaded: false,
-          serverId,
-          modelId,
-          message: fetched.timedOut
-            ? `Timed out unloading ${modelId} from ${serverId}.`
-            : `Could not reach ${serverId} to unload ${modelId}.`,
-        };
-      }
-      if (fetched.status >= 200 && fetched.status < 300) {
+  Effect.gen(function* () {
+    const fetched = yield* probeRequest(
+      client,
+      HttpClientRequest.post(`${origin}/api/generate`).pipe(
+        HttpClientRequest.bodyJsonUnsafe({ model: modelId, keep_alive: 0 }),
+      ),
+      apiKey,
+      timeout,
+      ENRICHMENT_MAX_BYTES,
+    );
+    if (fetched._tag === "Unreachable") {
+      return {
+        unloaded: false,
+        serverId,
+        modelId,
+        message: fetched.timedOut
+          ? `Timed out unloading ${modelId} from ${serverId}.`
+          : `Could not reach ${serverId} to unload ${modelId}.`,
+      } satisfies UnloadLocalModelResult;
+    }
+    if (fetched.status >= 200 && fetched.status < 300) {
+      return {
+        unloaded: true,
+        serverId,
+        modelId,
+        message: `Unloaded ${modelId} from memory.`,
+      } satisfies UnloadLocalModelResult;
+    }
+    if (fetched.status === 400) {
+      const chatFallback = yield* probeRequest(
+        client,
+        HttpClientRequest.post(`${origin}/api/chat`).pipe(
+          HttpClientRequest.bodyJsonUnsafe({ model: modelId, messages: [], keep_alive: 0 }),
+        ),
+        apiKey,
+        timeout,
+        ENRICHMENT_MAX_BYTES,
+      );
+      if (
+        chatFallback._tag === "Response" &&
+        chatFallback.status >= 200 &&
+        chatFallback.status < 300
+      ) {
         return {
           unloaded: true,
           serverId,
           modelId,
           message: `Unloaded ${modelId} from memory.`,
-        };
+        } satisfies UnloadLocalModelResult;
       }
-      if (fetched.status === 404 || fetched.status === 405) {
-        return {
-          unloaded: false,
-          serverId,
-          modelId,
-          message: `Server ${serverId} does not support Ollama /api/generate unload (HTTP ${fetched.status}).`,
-        };
-      }
+    }
+    if (fetched.status === 404 || fetched.status === 405) {
       return {
         unloaded: false,
         serverId,
         modelId,
-        message: `Server ${serverId} returned HTTP ${fetched.status} when unloading ${modelId}.`,
-      };
-    }),
-  );
+        message: `Server ${serverId} does not support Ollama /api/generate unload (HTTP ${fetched.status}).`,
+      } satisfies UnloadLocalModelResult;
+    }
+    return {
+      unloaded: false,
+      serverId,
+      modelId,
+      message: `Server ${serverId} returned HTTP ${fetched.status} when unloading ${modelId}.`,
+    } satisfies UnloadLocalModelResult;
+  });
 
 /**
  * Unloads a loaded model from LM Studio (`llmster`) via `POST /api/v1/models/unload`, falling back
@@ -1337,6 +1360,15 @@ export const make = Effect.gen(function* () {
 
   const unloadModel = (serverId: InferenceServerId, modelId: string) =>
     Effect.gen(function* () {
+      const normalizedModelId = modelId.trim();
+      if (normalizedModelId === "") {
+        return {
+          unloaded: false,
+          serverId,
+          modelId,
+          message: "Model ID must not be empty.",
+        } satisfies UnloadLocalModelResult;
+      }
       const settings = yield* settingsService.getSettings.pipe(
         Effect.orElseSucceed((): ServerSettings | null => null),
       );
@@ -1345,8 +1377,16 @@ export const make = Effect.gen(function* () {
         return {
           unloaded: false,
           serverId,
-          modelId,
+          modelId: normalizedModelId,
           message: `Inference server "${serverId}" is not registered.`,
+        } satisfies UnloadLocalModelResult;
+      }
+      if (!config.enabled) {
+        return {
+          unloaded: false,
+          serverId,
+          modelId: normalizedModelId,
+          message: `Inference server "${serverId}" is disabled.`,
         } satisfies UnloadLocalModelResult;
       }
       const endpoint = parseBaseUrl(config.baseUrl);
@@ -1354,7 +1394,7 @@ export const make = Effect.gen(function* () {
         return {
           unloaded: false,
           serverId,
-          modelId,
+          modelId: normalizedModelId,
           message: endpoint.error,
         } satisfies UnloadLocalModelResult;
       }
@@ -1365,15 +1405,27 @@ export const make = Effect.gen(function* () {
           endpoint.origin,
           config.apiKey.trim(),
           serverId,
-          modelId,
+          normalizedModelId,
         );
+      }
+      if (
+        snapshot?.engine === "llama.cpp" ||
+        snapshot?.engine === "vLLM" ||
+        snapshot?.engine === "MLX"
+      ) {
+        return {
+          unloaded: false,
+          serverId,
+          modelId: normalizedModelId,
+          message: `${snapshot.engine} (${serverId}) does not expose a dynamic model unload endpoint.`,
+        } satisfies UnloadLocalModelResult;
       }
       const ollamaResult = yield* unloadOllamaModel(
         client,
         endpoint.origin,
         config.apiKey.trim(),
         serverId,
-        modelId,
+        normalizedModelId,
       );
       if (
         !ollamaResult.unloaded &&
@@ -1385,7 +1437,7 @@ export const make = Effect.gen(function* () {
           endpoint.origin,
           config.apiKey.trim(),
           serverId,
-          modelId,
+          normalizedModelId,
         );
       }
       return ollamaResult;

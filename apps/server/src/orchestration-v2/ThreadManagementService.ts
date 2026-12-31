@@ -123,6 +123,8 @@ export interface ThreadManagementSendInput {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
+  readonly approvedConsentId?: string;
+  readonly includeMemoryIds?: ReadonlyArray<string>;
   readonly mode: ThreadManagementSendMode;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
@@ -772,6 +774,12 @@ const make = Effect.gen(function* () {
         text: input.text,
         attachments: input.attachments,
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+        ...(input.approvedConsentId === undefined
+          ? {}
+          : { approvedConsentId: input.approvedConsentId }),
+        ...(input.includeMemoryIds === undefined
+          ? {}
+          : { includeMemoryIds: input.includeMemoryIds }),
         dispatchMode,
         createdBy: input.createdBy,
         creationSource: input.creationSource,

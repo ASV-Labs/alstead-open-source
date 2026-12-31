@@ -175,4 +175,35 @@ describe("ProviderModelPicker", () => {
 
     expect(markup).toContain(">CP</span>");
   });
+
+  it("renders Compare badge and multi-model summary when compareMode is active", () => {
+    const claude = providerEntry("claudeAgent", "claudeAgent");
+    const ollama = providerEntry("ollama", "opencode");
+    const markup = renderToStaticMarkup(
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={claude.instanceId}
+        model="claude-sonnet-4-6"
+        compareMode
+        selectedModels={[
+          { instanceId: claude.instanceId, model: "claude-sonnet-4-6" },
+          { instanceId: ollama.instanceId, model: "qwen3-coder:30b" },
+        ]}
+        onToggleModel={() => {}}
+        onToggleCompareMode={() => {}}
+        lockedProvider={null}
+        instanceEntries={[claude, ollama]}
+        modelOptionsByInstance={
+          new Map([
+            [claude.instanceId, [{ slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }]],
+            [ollama.instanceId, [{ slug: "qwen3-coder:30b", name: "Qwen3 Coder 30B" }]],
+          ])
+        }
+        onInstanceModelChange={() => {}}
+      />,
+    );
+
+    expect(markup).toContain("Compare (2)");
+    expect(markup).toContain("Claude Sonnet 4.6, Qwen3 Coder 30B");
+  });
 });

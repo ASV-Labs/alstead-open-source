@@ -5,8 +5,11 @@ import { ThreadRecoveryActions, threadRecoveryBannerItem } from "./chat/ThreadRe
 import { subscribeThreadRecovery } from "./chat/threadRecoveryActionBus";
 import {
   DRAFT_THREAD_CHANGES_DISABLED_REASON,
+  type ClusterCapacityNotice,
   resolveBackgroundDraftWorkspaceOptions,
+  resolveClusterCapacityDispatch,
   resolveDraftHeroState,
+  resolveSwarmOutboundCheckTarget,
   shouldDockDraftHeroForSubmission,
   resolveVisibleWorktreeSetup,
   resolveWorktreeSetupProgress,
@@ -65,21 +68,35 @@ import {
   type AssistantCitation,
   type ChatFileAttachment,
   CommandId,
+  type CompareSessionState,
+  type CompareTarget,
   DEFAULT_MODEL,
   isProviderNativeSubagentThread,
   type ChatAttachment as ContractChatAttachment,
+  type ClusterCapacityRouteInput,
   EnvironmentAuthorizationError,
   type EnvironmentId,
+  isLocalProviderInstance,
+  MEMORY_HUB_WS_METHODS,
+  type MemoryHubConsentDecision,
+  type MemoryOutboundConsentRequest,
   type MessageId,
   type ModelSelection,
+  type MorningBriefOvernightRunItem,
+  PERSISTENT_WS_METHODS,
+  type PersistentSessionRecord,
   type ProjectScript,
   type ProjectId,
   type ProviderApprovalDecision,
   type PreviewAnnotationPayload,
   ProviderInstanceId,
+  type SavedSwarmPreset,
   type ServerProvider,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
+  type SwarmRunInput,
+  type SwarmRunRecord,
+  type SwarmSavePresetInput,
   type ThreadId,
   type ThreadLinkedPullRequest,
   type RunId,
@@ -178,13 +195,34 @@ import { isMacPlatform } from "../lib/utils";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { useShallow } from "zustand/react/shallow";
 import {
+  createEnvironmentRpcCommand,
+  createRuntimeCommand,
   isAtomCommandInterrupted,
   mapAtomCommandResult,
   settlePromise,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@alstead/client-runtime/state/runtime";
+import {
+  compareDraftStateAtom,
+  createCompareModelsEnvironment,
+  hasCompareStreamingResponses,
+  toggleCompareTarget,
+} from "@alstead/client-runtime/state/compare-models";
+import {
+  createSwarmModeEnvironment,
+  swarmModeUiStateAtom,
+} from "@alstead/client-runtime/state/swarm-mode";
+import { createMemoryHubAtoms } from "@alstead/client-runtime/state/memory-hub";
+import {
+  collectAndRoutePromptCapacity,
+  type ClusterNodeDescriptor,
+} from "@alstead/client-runtime/cluster/coordinator";
+import * as ClusterSwarmCoordinator from "@alstead/client-runtime/cluster/swarm-coordinator";
 import * as Cause from "effect/Cause";
+import * as Crypto from "effect/Crypto";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { AsyncResult } from "effect/reactivity";
 import { isElectron } from "../env";
 import { readLocalApi } from "../localApi";
@@ -310,6 +348,7 @@ import ThreadTerminalDrawer from "./ThreadTerminalDrawer";
 import {
   AlarmClockIcon,
   CheckCircle2Icon,
+  CpuIcon,
   MessageCircleIcon,
   PaperclipIcon,
   ChevronDownIcon,
@@ -448,6 +487,17 @@ import {
 } from "../state/entities";
 import { environmentShell } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
+import { InlineComparePanel } from "./chat/InlineComparePanel";
+import { SwarmExecutionView } from "./swarm/SwarmExecutionView";
+import {
+  OPEN_SWARM_MODE_EVENT,
+  SwarmModeDialog,
+  type SwarmEnvironmentOption,
+  type SwarmProviderOption,
+} from "./swarm/SwarmModeDialog";
+import { SavedSwarmsDrawer } from "./swarm/SavedSwarmsDrawer";
+import { connectionAtomRuntime } from "../connection/runtime";
+import { getAppModelOptionsForInstance } from "../modelSelection";
 import { createPageScrollController, type PageScrollKey } from "./chat/pageScrollController";
 import { isTimelineScrollTarget } from "./chat/timelineScrollTarget";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
@@ -630,6 +680,68 @@ import { observeResize } from "~/lib/observeResize";
 const EMPTY_PROVIDERS: ServerProvider[] = [];
 const EMPTY_PROVIDER_MODELS: ServerProvider["models"] = [];
 const EMPTY_USAGE_LIMIT_SOURCES: UsageLimitSourceSnapshots = [];
+const compareModelsEnv = createCompareModelsEnvironment(connectionAtomRuntime);
+const swarmModeEnv = createSwarmModeEnvironment(connectionAtomRuntime);
+const memoryHubEnv = createMemoryHubAtoms(connectionAtomRuntime);
+const getPersistentSessionCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "chat:persistent:get-session",
+  tag: PERSISTENT_WS_METHODS.persistentGetSession,
+});
+const resumePersistentSessionCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "chat:persistent:resume-session",
+  tag: PERSISTENT_WS_METHODS.persistentResumeSession,
+});
+const recordEditSignalCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "chat:memory-hub:record-edit-signal",
+  tag: MEMORY_HUB_WS_METHODS.memoryHubRecordEditSignal,
+});
+const collectAndRoutePromptCapacityCommand = createRuntimeCommand(connectionAtomRuntime, {
+  label: "chat:cluster:route-prompt-capacity",
+  execute: (input: {
+    readonly descriptors: ReadonlyArray<ClusterNodeDescriptor>;
+    readonly routeInput: ClusterCapacityRouteInput;
+  }) => collectAndRoutePromptCapacity(input.descriptors, input.routeInput),
+});
+const layerBrowserCrypto = Layer.succeed(
+  Crypto.Crypto,
+  Crypto.make({
+    randomBytes: (size) => globalThis.crypto.getRandomValues(new Uint8Array(size)),
+    digest: (algorithm, data) =>
+      Effect.promise(
+        async () =>
+          new Uint8Array(await globalThis.crypto.subtle.digest(algorithm, new Uint8Array(data))),
+      ),
+  }),
+);
+let sharedClusterSwarmCoordinator:
+  | ClusterSwarmCoordinator.ClusterSwarmCoordinator["Service"]
+  | null = null;
+const getSharedClusterSwarmCoordinator = Effect.gen(function* () {
+  if (sharedClusterSwarmCoordinator !== null) {
+    return sharedClusterSwarmCoordinator;
+  }
+  const coordinator = yield* ClusterSwarmCoordinator.makeWithOptions().pipe(
+    Effect.provide(layerBrowserCrypto),
+  );
+  sharedClusterSwarmCoordinator = coordinator;
+  return coordinator;
+});
+const runClusterSwarmCommand = createRuntimeCommand(connectionAtomRuntime, {
+  label: "chat:cluster-swarm:run",
+  execute: (input: ClusterSwarmCoordinator.ClusterSwarmRunInput) =>
+    Effect.gen(function* () {
+      const coordinator = yield* getSharedClusterSwarmCoordinator;
+      return yield* coordinator.run(input);
+    }),
+});
+const cancelClusterSwarmCommand = createRuntimeCommand(connectionAtomRuntime, {
+  label: "chat:cluster-swarm:cancel",
+  execute: (runId: string) =>
+    Effect.gen(function* () {
+      const coordinator = yield* getSharedClusterSwarmCoordinator;
+      return yield* coordinator.cancel(runId);
+    }),
+});
 import type { CodexArtifactTemplate } from "@alstead/shared/codexArtifactTemplates";
 
 const TIMELINE_SCROLL_CANCEL_SENTINEL = Object.freeze({});
@@ -1770,6 +1882,64 @@ export default function ChatView(props: ChatViewProps) {
     () => new Map(environments.map((environment) => [environment.environmentId, environment])),
     [environments],
   );
+
+  // ------------------------------------------------------------------
+  // Compare Models, Swarm Mode & Overnight Brief Integrations
+  // ------------------------------------------------------------------
+  const runCompareStart = useAtomCommand(compareModelsEnv.start, { reportFailure: false });
+  const runCompareFollowUp = useAtomCommand(compareModelsEnv.sendFollowUp, {
+    reportFailure: false,
+  });
+  const runCompareSelectWinner = useAtomCommand(compareModelsEnv.selectWinner, {
+    reportFailure: false,
+  });
+  const runCompareGetSession = useAtomCommand(compareModelsEnv.getSession, {
+    reportFailure: false,
+  });
+  const runSwarmDispatch = useAtomCommand(swarmModeEnv.run, { reportFailure: false });
+  const runClusterSwarm = useAtomCommand(runClusterSwarmCommand, { reportFailure: false });
+  const cancelClusterSwarm = useAtomCommand(cancelClusterSwarmCommand, { reportFailure: false });
+  const runSwarmCancel = useAtomCommand(swarmModeEnv.cancel, { reportFailure: false });
+  const runSwarmGetRun = useAtomCommand(swarmModeEnv.getRun, { reportFailure: false });
+  const runSwarmListSaved = useAtomCommand(swarmModeEnv.listSaved, { reportFailure: false });
+  const runSwarmSavePreset = useAtomCommand(swarmModeEnv.savePreset, { reportFailure: false });
+  const runSwarmDeletePreset = useAtomCommand(swarmModeEnv.deletePreset, { reportFailure: false });
+  const runCollectAndRoutePromptCapacity = useAtomCommand(collectAndRoutePromptCapacityCommand, {
+    reportFailure: false,
+  });
+  const runSwarmCheckOutboundPrompt = useAtomCommand(memoryHubEnv.checkOutboundPrompt, {
+    reportFailure: false,
+  });
+  const runSwarmResolveConsent = useAtomCommand(memoryHubEnv.resolveConsent, {
+    reportFailure: false,
+  });
+  const runGetPersistentSession = useAtomCommand(getPersistentSessionCommand, {
+    reportFailure: false,
+  });
+  const runResumePersistentSession = useAtomCommand(resumePersistentSessionCommand, {
+    reportFailure: false,
+  });
+
+  const [compareSession, setCompareSession] = useState<CompareSessionState | null>(null);
+  const [selectingCompareWinnerKey, setSelectingCompareWinnerKey] = useState<string | null>(null);
+  const [clusterCapacityNotice, setClusterCapacityNotice] = useState<ClusterCapacityNotice | null>(
+    null,
+  );
+  const [swarmDialogOpen, setSwarmDialogOpen] = useState(false);
+  const [savedSwarmsOpen, setSavedSwarmsOpen] = useState(false);
+  const [selectedSwarmPreset, setSelectedSwarmPreset] = useState<SavedSwarmPreset | null>(null);
+  const [savedSwarmPresets, setSavedSwarmPresets] = useState<ReadonlyArray<SavedSwarmPreset>>([]);
+  const [swarmError, setSwarmError] = useState<string | null>(null);
+  const [swarmCancelling, setSwarmCancelling] = useState(false);
+  const [activeSwarmEnvironmentId, setActiveSwarmEnvironmentId] = useState<EnvironmentId | null>(
+    null,
+  );
+  const [pendingSwarmConsent, setPendingSwarmConsent] = useState<{
+    readonly request: MemoryOutboundConsentRequest;
+    readonly pendingInput: SwarmRunInput;
+  } | null>(null);
+  const [resolvingSwarmConsent, setResolvingSwarmConsent] = useState(false);
+  const [swarmConsentError, setSwarmConsentError] = useState<string | null>(null);
   // Queued-message edit mode. While active, the composer is retargeted to a
   // per-run edit draft so the user's in-progress draft on the thread survives
   // untouched; `existingAttachments` tracks which stored attachments the edit
@@ -9290,6 +9460,17 @@ export default function ChatView(props: ChatViewProps) {
           return;
         }
         setThreadError(editingQueuedRun.threadId, null);
+        if (editingQueuedRun.originalText !== editText) {
+          void recordEditSignalCommand
+            .run(appAtomRegistry, {
+              environmentId: activeThread.environmentId,
+              input: {
+                originalText: editingQueuedRun.originalText,
+                editedText: editText,
+              },
+            })
+            .catch(() => undefined);
+        }
         releaseDraftAttachments(newEditAttachments);
         promptRef.current = "";
         clearComposerDraftContent(queuedEditDraftTargetFor(editingQueuedRun.runId));
@@ -9568,8 +9749,8 @@ export default function ChatView(props: ChatViewProps) {
       return;
     }
 
-    const readLiveAttachmentCapabilities = () => {
-      const config = appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId) ?? null;
+    const readLiveAttachmentCapabilities = (targetEnvId: EnvironmentId = environmentId) => {
+      const config = appAtomRegistry.get(environmentServerConfigsAtom).get(targetEnvId) ?? null;
       const liveSupportsAttachmentUploads =
         config?.environment.capabilities.attachmentUploads === true;
       return {
@@ -9631,7 +9812,111 @@ export default function ChatView(props: ChatViewProps) {
 
     sendInFlightRef.current = true;
     const sendGeneration = ++composerSendGenerationRef.current;
-    const attachmentCapabilitiesBeforeUpload = readLiveAttachmentCapabilities();
+
+    let dispatchEnvironmentId = environmentId;
+    let dispatchProjectId = activeProject.id;
+    let dispatchProjectWorkspaceRoot = activeProject.workspaceRoot;
+    let dispatchModelSelection = ctxSelectedModelSelection;
+
+    const selectedProviderSnapshot = providerInstanceEntries.find(
+      (entry) => entry.instanceId === ctxSelectedModelSelection.instanceId,
+    )?.snapshot;
+    const targetsLocalInference =
+      selectedProviderSnapshot !== undefined &&
+      isLocalProviderInstance(selectedProviderSnapshot, serverConfig?.settings.inferenceServers);
+    const connectedEnvironments = environments.filter(
+      (env) => env.connection.phase === "connected",
+    );
+    if (
+      multipleModelSelections === null &&
+      !sendQueuesBehindSetup &&
+      targetsLocalInference &&
+      connectedEnvironments.length > 1
+    ) {
+      const descriptors: ReadonlyArray<ClusterNodeDescriptor> = connectedEnvironments.map(
+        (env) => ({
+          environmentId: env.environmentId,
+          label: env.label,
+          machineKind: resolveEnvironmentMachineKind(env.serverConfig ?? null),
+          isLocalHost: env.environmentId === primaryEnvironmentId,
+          connected: true,
+          lastSeenAt: null,
+        }),
+      );
+      const capacityResult = await runCollectAndRoutePromptCapacity({
+        descriptors,
+        routeInput: {
+          prompt: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+          hasImageAttachments: composerImagesSnapshot.length > 0,
+          ...(ctxSelectedModel ? { preferredModelId: ctxSelectedModel } : {}),
+          preferLocal: true,
+        },
+      }).catch(() => null);
+      if (capacityResult && capacityResult._tag === "Success") {
+        const environmentLabels = new Map(
+          environments.map((env) => [env.environmentId, env.label]),
+        );
+        const routing = resolveClusterCapacityDispatch({
+          decision: capacityResult.value.decision,
+          currentEnvironmentId: environmentId,
+          currentProjectId: activeProject.id,
+          currentModel: ctxSelectedModel || DEFAULT_MODEL,
+          isLocalDraftThread,
+          envLocked,
+          logicalProjectEnvironments,
+          environmentLabels,
+        });
+        setClusterCapacityNotice(routing.notice);
+        if (
+          routing.routedToRemoteNode &&
+          routing.dispatchEnvironmentId !== environmentId &&
+          draftId
+        ) {
+          const targetEnv = environmentById.get(routing.dispatchEnvironmentId);
+          const targetProject = allProjects.find(
+            (p) =>
+              p.environmentId === routing.dispatchEnvironmentId &&
+              p.id === routing.dispatchProjectId,
+          );
+          if (targetProject) {
+            dispatchEnvironmentId = routing.dispatchEnvironmentId;
+            dispatchProjectId = targetProject.id;
+            dispatchProjectWorkspaceRoot = targetProject.workspaceRoot;
+            const targetProvider =
+              targetEnv?.serverConfig?.providers.find(
+                (p) =>
+                  p.enabled &&
+                  p.status === "ready" &&
+                  (capacityResult.value.decision.selectedServerId !== undefined
+                    ? p.inferenceServerId === capacityResult.value.decision.selectedServerId
+                    : p.driver === ctxSelectedProvider),
+              ) ?? null;
+            if (targetProvider) {
+              dispatchModelSelection = createModelSelection(
+                targetProvider.instanceId,
+                capacityResult.value.decision.selectedModelId ?? ctxSelectedModel,
+                ctxSelectedModelSelection.options,
+              );
+            }
+            setDraftThreadContext(draftId, {
+              projectRef: scopeProjectRef(dispatchEnvironmentId, dispatchProjectId),
+              environmentSelection: "auto",
+              loadBalancedEnvironmentId: dispatchEnvironmentId,
+            });
+            toastManager.add(
+              stackedThreadToast({
+                type: "info",
+                title: `Routed to ${routing.routedNodeLabel ?? dispatchEnvironmentId}`,
+                description: capacityResult.value.decision.reason,
+              }),
+            );
+          }
+        }
+      }
+    }
+
+    const attachmentCapabilitiesBeforeUpload =
+      readLiveAttachmentCapabilities(dispatchEnvironmentId);
     if (attachmentCapabilitiesBeforeUpload.fileBlockReason !== null) {
       sendInFlightRef.current = false;
       setThreadError(threadIdForSend, attachmentCapabilitiesBeforeUpload.fileBlockReason);
@@ -9640,23 +9925,30 @@ export default function ChatView(props: ChatViewProps) {
     const turnUsesAttachmentUploads =
       composerFilesSnapshot.length > 0
         ? attachmentCapabilitiesBeforeUpload.supportsAttachmentUploads
-        : supportsAttachmentUploads;
+        : environmentById.get(dispatchEnvironmentId)?.serverConfig?.environment.capabilities
+            .attachmentUploads === true;
     if (turnUsesAttachmentUploads && composerAttachmentsSnapshot.length > 0) {
       for (const attachment of composerAttachmentsSnapshot) {
         startAttachmentUpload({
-          environmentId,
+          environmentId: dispatchEnvironmentId,
           image: attachment,
           draftTarget: composerDraftTarget,
         });
       }
       await awaitAttachmentUploads(composerAttachmentsSnapshot.map((attachment) => attachment.id));
-      const attachmentCapabilitiesAfterUpload = readLiveAttachmentCapabilities();
+      const attachmentCapabilitiesAfterUpload =
+        readLiveAttachmentCapabilities(dispatchEnvironmentId);
       if (attachmentCapabilitiesAfterUpload.fileBlockReason !== null) {
         sendInFlightRef.current = false;
         setThreadError(threadIdForSend, attachmentCapabilitiesAfterUpload.fileBlockReason);
         return;
       }
-      if (getUploadedAttachments({ environmentId, images: composerAttachmentsSnapshot }) === null) {
+      if (
+        getUploadedAttachments({
+          environmentId: dispatchEnvironmentId,
+          images: composerAttachmentsSnapshot,
+        }) === null
+      ) {
         sendInFlightRef.current = false;
         setThreadError(threadIdForSend, "Retry or remove failed uploads before sending.");
         return;
@@ -9689,9 +9981,10 @@ export default function ChatView(props: ChatViewProps) {
       await dockStarted;
     }
 
-    const attachmentCapabilitiesBeforeDispatch = readLiveAttachmentCapabilities();
+    const attachmentCapabilitiesBeforeDispatch =
+      readLiveAttachmentCapabilities(dispatchEnvironmentId);
     if (
-      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      !readEnvironmentScope(dispatchEnvironmentId, AuthOrchestrationOperateScope) ||
       attachmentCapabilitiesBeforeDispatch.fileBlockReason !== null
     ) {
       sendInFlightRef.current = false;
@@ -9720,7 +10013,7 @@ export default function ChatView(props: ChatViewProps) {
       setWorktreeSetupRef(
         multipleModelSelections === null && baseBranchForWorktree
           ? {
-              environmentId: activeThread.environmentId,
+              environmentId: dispatchEnvironmentId,
               threadId: threadIdForSend,
               ownerKey: worktreeSetupOwnerKey,
             }
@@ -9731,7 +10024,10 @@ export default function ChatView(props: ChatViewProps) {
     const turnAttachmentsPromise = Promise.all(
       composerAttachmentsSnapshot.map(async (attachment) => {
         if (turnUsesAttachmentUploads) {
-          const uploaded = getUploadedAttachments({ environmentId, images: [attachment] })?.[0];
+          const uploaded = getUploadedAttachments({
+            environmentId: dispatchEnvironmentId,
+            images: [attachment],
+          })?.[0];
           if (!uploaded) {
             throw new Error(`Attachment '${attachment.name}' did not finish uploading.`);
           }
@@ -10046,7 +10342,7 @@ export default function ChatView(props: ChatViewProps) {
       showScrollDebouncer.current.cancel();
       setShowScrollToBottom(false);
       setTimelineAnchor({
-        threadKey: scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
+        threadKey: scopedThreadKey(scopeThreadRef(dispatchEnvironmentId, threadIdForSend)),
         messageId: messageIdForSend,
       });
     }
@@ -10112,9 +10408,9 @@ export default function ChatView(props: ChatViewProps) {
     }
     const title = truncate(titleSeed);
     const threadCreateModelSelection = createModelSelection(
-      ctxSelectedModelSelection.instanceId,
-      ctxSelectedModel || activeProjectDefaultModelSelection?.model || DEFAULT_MODEL,
-      ctxSelectedModelSelection.options,
+      dispatchModelSelection.instanceId,
+      dispatchModelSelection.model || activeProjectDefaultModelSelection?.model || DEFAULT_MODEL,
+      dispatchModelSelection.options,
     );
 
     let failure: AtomCommandResult<unknown, unknown> | null = null;
@@ -10136,7 +10432,8 @@ export default function ChatView(props: ChatViewProps) {
 
     const turnAttachmentsResult = await settlePromise(async () => {
       const turnAttachments = await turnAttachmentsPromise;
-      const liveFileBlockReason = readLiveAttachmentCapabilities().fileBlockReason;
+      const liveFileBlockReason =
+        readLiveAttachmentCapabilities(dispatchEnvironmentId).fileBlockReason;
       if (liveFileBlockReason !== null) {
         throw new Error(liveFileBlockReason);
       }
@@ -10148,11 +10445,11 @@ export default function ChatView(props: ChatViewProps) {
 
     if (failure === null && compactBeforeSend) {
       const compactResult = await startThreadTurn({
-        environmentId,
+        environmentId: dispatchEnvironmentId,
         input: {
           threadId: threadIdForSend,
           message: { messageId: newMessageId(), role: "user", text: "/compact", attachments: [] },
-          modelSelection: ctxSelectedModelSelection,
+          modelSelection: dispatchModelSelection,
           runtimeMode,
           interactionMode: sendInteractionMode,
         },
@@ -10171,7 +10468,7 @@ export default function ChatView(props: ChatViewProps) {
               ...(isLocalDraftThread
                 ? {
                     createThread: {
-                      projectId: activeProject.id,
+                      projectId: dispatchProjectId,
                       title,
                       modelSelection: threadCreateModelSelection,
                       runtimeMode,
@@ -10185,7 +10482,7 @@ export default function ChatView(props: ChatViewProps) {
               ...(baseBranchForWorktree
                 ? {
                     prepareWorktree: {
-                      projectCwd: activeProject.workspaceRoot,
+                      projectCwd: dispatchProjectWorkspaceRoot,
                       baseBranch: baseBranchForWorktree,
                       ...(startFromOrigin ? { startFromOrigin: true } : {}),
                     },
@@ -10196,11 +10493,11 @@ export default function ChatView(props: ChatViewProps) {
           : undefined;
       const backgroundThreadRef =
         submissionIntent === "background" && isLocalDraftThread
-          ? scopeThreadRef(environmentId, threadIdForSend)
+          ? scopeThreadRef(dispatchEnvironmentId, threadIdForSend)
           : null;
       if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
       const startPromise = startThreadTurn({
-        environmentId,
+        environmentId: dispatchEnvironmentId,
         input: {
           threadId: threadIdForSend,
           message: {
@@ -10222,8 +10519,8 @@ export default function ChatView(props: ChatViewProps) {
               // from before inline context drop the records and forward the links
               // as literal text, so their turns carry the payload the legacy way.
               const supportsInlineMessageContext =
-                appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment
-                  .capabilities.inlineMessageContext === true;
+                appAtomRegistry.get(environmentServerConfigsAtom).get(dispatchEnvironmentId)
+                  ?.environment.capabilities.inlineMessageContext === true;
               if (!supportsInlineMessageContext) {
                 return {
                   text: serializeLegacyContextMessage({
@@ -10235,11 +10532,17 @@ export default function ChatView(props: ChatViewProps) {
               return { context };
             })(),
           },
-          modelSelection: ctxSelectedModelSelection,
+          modelSelection: dispatchModelSelection,
           titleSeed: title,
           runtimeMode,
           interactionMode: sendInteractionMode,
           dispatchMode: turnDispatchMode,
+          ...(sendCtx.outboundConsent?.approvedConsentId !== undefined
+            ? { approvedConsentId: sendCtx.outboundConsent.approvedConsentId }
+            : {}),
+          ...(sendCtx.outboundConsent?.includeMemoryIds !== undefined
+            ? { includeMemoryIds: sendCtx.outboundConsent.includeMemoryIds }
+            : {}),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
         },
@@ -10325,7 +10628,7 @@ export default function ChatView(props: ChatViewProps) {
             ? newThreadId()
             : threadIdForSend,
         );
-        clearBackgroundDraftSubmissionByRef(scopeThreadRef(environmentId, threadIdForSend));
+        clearBackgroundDraftSubmissionByRef(scopeThreadRef(dispatchEnvironmentId, threadIdForSend));
       }
       if (
         backgroundDraftOpened
@@ -11142,6 +11445,725 @@ export default function ChatView(props: ChatViewProps) {
     (...args: Parameters<typeof onSend>) => onSendRef.current(...args),
     [],
   );
+
+  // ------------------------------------------------------------------
+  // Compare Models, Swarm Mode & Overnight handlers
+  // ------------------------------------------------------------------
+  const compareDraftState = useAtomValue(compareDraftStateAtom(routeThreadKey));
+  const swarmUiState = useAtomValue(swarmModeUiStateAtom(routeThreadKey));
+  const compareStreaming = hasCompareStreamingResponses(compareSession);
+
+  useEffect(() => {
+    setCompareSession(null);
+    setClusterCapacityNotice(null);
+  }, [routeThreadKey]);
+
+  useEffect(() => {
+    if (!compareSession || !compareStreaming) return;
+    let cancelled = false;
+    const intervalId = window.setInterval(() => {
+      void runCompareGetSession({
+        environmentId,
+        input: { compareId: compareSession.compareId },
+      }).then((res) => {
+        if (!cancelled && res._tag === "Success") {
+          setCompareSession(res.value);
+        }
+      });
+    }, 800);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [compareSession?.compareId, compareStreaming, environmentId, runCompareGetSession]);
+
+  const activeSwarmRunId = swarmUiState.activeRun?.runId ?? null;
+  const activeSwarmStatus = swarmUiState.activeRun?.status ?? null;
+  const isSwarmActive =
+    activeSwarmStatus === "running" ||
+    activeSwarmStatus === "reviewing" ||
+    activeSwarmStatus === "synthesizing";
+
+  useEffect(() => {
+    if (!activeSwarmRunId || !isSwarmActive) return;
+    if (activeSwarmRunId.startsWith("cluster-swarm-")) return;
+    let cancelled = false;
+    const pollEnvId = activeSwarmEnvironmentId ?? environmentId;
+    const intervalId = window.setInterval(() => {
+      void runSwarmGetRun({
+        environmentId: pollEnvId,
+        input: { runId: activeSwarmRunId },
+      }).then((res) => {
+        if (!cancelled && res._tag === "Success") {
+          appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+            ...prev,
+            activeRun: res.value,
+          }));
+        }
+      });
+    }, 900);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [
+    activeSwarmEnvironmentId,
+    activeSwarmRunId,
+    environmentId,
+    isSwarmActive,
+    routeThreadKey,
+    runSwarmGetRun,
+  ]);
+
+  const refreshSavedSwarms = useCallback(async () => {
+    const res = await runSwarmListSaved({ environmentId, input: {} });
+    if (res._tag === "Success") {
+      setSavedSwarmPresets(res.value.presets);
+    }
+  }, [environmentId, runSwarmListSaved]);
+
+  const openSwarmDialog = useCallback(() => {
+    setSwarmError(null);
+    setSwarmDialogOpen(true);
+    void refreshSavedSwarms();
+  }, [refreshSavedSwarms]);
+
+  useEffect(() => {
+    const handler = () => {
+      openSwarmDialog();
+    };
+    window.addEventListener(OPEN_SWARM_MODE_EVENT, handler);
+    return () => window.removeEventListener(OPEN_SWARM_MODE_EVENT, handler);
+  }, [openSwarmDialog]);
+
+  const handleToggleCompareMode = useCallback(
+    (enabled: boolean) => {
+      if (enabled) {
+        setMultipleModelSelections(null);
+        const seedTarget: CompareTarget = {
+          instanceId:
+            selectedProviderEntry?.instanceId ??
+            activeThread?.modelSelection.instanceId ??
+            ProviderInstanceId.make("codex"),
+          model: activeThread?.modelSelection.model ?? DEFAULT_MODEL,
+          ...(selectedProviderEntry ? { driverKind: selectedProviderEntry.driverKind } : {}),
+        };
+        appAtomRegistry.update(compareDraftStateAtom(routeThreadKey), (prev) => ({
+          ...prev,
+          compareMode: true,
+          targets: prev.targets.length > 0 ? prev.targets : [seedTarget],
+        }));
+      } else {
+        appAtomRegistry.update(compareDraftStateAtom(routeThreadKey), (prev) => ({
+          ...prev,
+          compareMode: false,
+          targets: [],
+        }));
+      }
+    },
+    [
+      activeThread?.modelSelection.instanceId,
+      activeThread?.modelSelection.model,
+      routeThreadKey,
+      selectedProviderEntry,
+      setMultipleModelSelections,
+    ],
+  );
+
+  const handleToggleCompareTarget = useCallback(
+    (target: CompareTarget) => {
+      appAtomRegistry.update(compareDraftStateAtom(routeThreadKey), (prev) => ({
+        ...prev,
+        targets: toggleCompareTarget(prev.targets, target),
+      }));
+    },
+    [routeThreadKey],
+  );
+
+  const handleStartCompare = useCallback(
+    async (promptText: string) => {
+      if (!activeProject) {
+        toastManager.add({
+          type: "warning",
+          title: "Select a project first",
+          description: "Compare models requires an active project workspace.",
+        });
+        return;
+      }
+      const res = await runCompareStart({
+        environmentId,
+        input: {
+          projectId: activeProject.id,
+          prompt: promptText,
+          targets: compareDraftState.targets,
+          envMode: isGitRepo && sendEnvMode === "worktree" ? "worktree" : "local",
+        },
+      });
+      if (res._tag === "Failure") {
+        const err = squashAtomCommandFailure(res);
+        toastManager.add({
+          type: "error",
+          title: "Failed to start comparison",
+          description: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      setCompareSession(res.value);
+      appAtomRegistry.update(compareDraftStateAtom(routeThreadKey), (prev) => ({
+        ...prev,
+        activeCompareId: res.value.compareId,
+      }));
+      promptRef.current = "";
+      setComposerDraftPrompt(composerDraftTarget, "");
+      composerRef.current?.resetCursorState();
+    },
+    [
+      activeProject,
+      compareDraftState.targets,
+      composerDraftTarget,
+      composerRef,
+      environmentId,
+      isGitRepo,
+      promptRef,
+      routeThreadKey,
+      runCompareStart,
+      sendEnvMode,
+      setComposerDraftPrompt,
+    ],
+  );
+
+  const handleCompareFollowUp = useCallback(
+    async (followUpPrompt: string) => {
+      if (!compareSession) return;
+      appAtomRegistry.update(compareDraftStateAtom(routeThreadKey), (prev) => ({
+        ...prev,
+        followUpInFlight: true,
+      }));
+      try {
+        const res = await runCompareFollowUp({
+          environmentId,
+          input: { compareId: compareSession.compareId, prompt: followUpPrompt },
+        });
+        if (res._tag === "Failure") {
+          const err = squashAtomCommandFailure(res);
+          toastManager.add({
+            type: "error",
+            title: "Follow-up failed",
+            description: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+        setCompareSession(res.value);
+      } finally {
+        appAtomRegistry.update(compareDraftStateAtom(routeThreadKey), (prev) => ({
+          ...prev,
+          followUpInFlight: false,
+        }));
+      }
+    },
+    [compareSession, environmentId, routeThreadKey, runCompareFollowUp],
+  );
+
+  const handleSelectCompareWinner = useCallback(
+    async (targetKey: string) => {
+      if (!compareSession) return;
+      setSelectingCompareWinnerKey(targetKey);
+      try {
+        const res = await runCompareSelectWinner({
+          environmentId,
+          input: { compareId: compareSession.compareId, targetKey },
+        });
+        if (res._tag === "Failure") {
+          const err = squashAtomCommandFailure(res);
+          toastManager.add({
+            type: "error",
+            title: "Could not select winner",
+            description: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+        const winnerThreadId = res.value.collapsedThreadId;
+        setCompareSession(null);
+        appAtomRegistry.set(compareDraftStateAtom(routeThreadKey), {
+          compareMode: false,
+          targets: [],
+          activeCompareId: null,
+          followUpInFlight: false,
+        });
+        if (winnerThreadId) {
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(scopeThreadRef(environmentId, winnerThreadId)),
+          });
+        }
+      } finally {
+        setSelectingCompareWinnerKey(null);
+      }
+    },
+    [compareSession, environmentId, navigate, routeThreadKey, runCompareSelectWinner],
+  );
+
+  const executeSwarmLaunch = useCallback(
+    async (input: SwarmRunInput) => {
+      setSwarmError(null);
+      setPendingSwarmConsent(null);
+      setSwarmConsentError(null);
+      appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+        ...prev,
+        isLaunching: true,
+        lastError: null,
+      }));
+      const distinctEnvs = new Set(input.agents.map((a) => a.environmentId));
+      if (distinctEnvs.size > 1) {
+        const projectIdByEnvironment = new Map<EnvironmentId, ProjectId>();
+        for (const envOpt of logicalProjectEnvironments) {
+          if (envOpt.projectId !== null) {
+            projectIdByEnvironment.set(envOpt.environmentId, envOpt.projectId);
+          }
+        }
+        setActiveSwarmEnvironmentId(environmentId);
+        let settledInitial = false;
+        await new Promise<void>((resolve) => {
+          void runClusterSwarm({
+            prompt: input.prompt,
+            pattern: input.pattern,
+            contextPolicy: input.contextPolicy,
+            agents: input.agents,
+            primaryEnvironmentId: environmentId,
+            ...(activeProject ? { projectId: activeProject.id } : {}),
+            ...(projectIdByEnvironment.size > 0 ? { projectIdByEnvironment } : {}),
+            ...(input.approvedConsentId !== undefined
+              ? { approvedConsentId: input.approvedConsentId }
+              : {}),
+            ...(input.includeMemoryIds !== undefined
+              ? { includeMemoryIds: input.includeMemoryIds }
+              : {}),
+            onProgress: (record: SwarmRunRecord) => {
+              appAtomRegistry.set(swarmModeUiStateAtom(routeThreadKey), {
+                activeRun: record,
+                isLaunching: false,
+                lastError: null,
+              });
+              if (!settledInitial) {
+                settledInitial = true;
+                setSwarmDialogOpen(false);
+                resolve();
+              }
+            },
+          }).then((res) => {
+            if (res._tag === "Failure") {
+              const err = squashAtomCommandFailure(res);
+              const message = err instanceof Error ? err.message : String(err);
+              setSwarmError(message);
+              appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+                ...prev,
+                isLaunching: false,
+                lastError: message,
+              }));
+            } else {
+              appAtomRegistry.set(swarmModeUiStateAtom(routeThreadKey), {
+                activeRun: res.value,
+                isLaunching: false,
+                lastError: null,
+              });
+            }
+            if (!settledInitial) {
+              settledInitial = true;
+              resolve();
+            }
+          });
+        });
+        return;
+      }
+
+      const targetEnvironmentId = input.agents[0]?.environmentId ?? environmentId;
+      const targetProjectId =
+        logicalProjectEnvironments.find((env) => env.environmentId === targetEnvironmentId)
+          ?.projectId ?? activeProject?.id;
+      setActiveSwarmEnvironmentId(targetEnvironmentId);
+      const res = await runSwarmDispatch({
+        environmentId: targetEnvironmentId,
+        input: {
+          ...input,
+          ...(targetProjectId && !input.projectId ? { projectId: targetProjectId } : {}),
+        },
+      });
+
+      if (res._tag === "Failure") {
+        const err = squashAtomCommandFailure(res);
+        const message = err instanceof Error ? err.message : String(err);
+        setSwarmError(message);
+        appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+          ...prev,
+          isLaunching: false,
+          lastError: message,
+        }));
+        return;
+      }
+      setSwarmDialogOpen(false);
+      appAtomRegistry.set(swarmModeUiStateAtom(routeThreadKey), {
+        activeRun: res.value,
+        isLaunching: false,
+        lastError: null,
+      });
+    },
+    [
+      activeProject,
+      environmentId,
+      logicalProjectEnvironments,
+      routeThreadKey,
+      runClusterSwarm,
+      runSwarmDispatch,
+    ],
+  );
+
+  const handleLaunchSwarm = useCallback(
+    async (input: SwarmRunInput) => {
+      setSwarmError(null);
+      setSwarmConsentError(null);
+      if (
+        input.contextPolicy === "tools_research" &&
+        input.approvedConsentId === undefined &&
+        input.includeMemoryIds === undefined
+      ) {
+        const consentTargetEnvId =
+          new Set(input.agents.map((a) => a.environmentId)).size > 1
+            ? environmentId
+            : (input.agents[0]?.environmentId ?? environmentId);
+        if (readPreparedConnection(consentTargetEnvId) !== null) {
+          const targetServerConfig =
+            environmentById.get(consentTargetEnvId)?.serverConfig ?? serverConfig;
+          const checkTarget = resolveSwarmOutboundCheckTarget({
+            agents: input.agents,
+            providers: targetServerConfig?.providers ?? providerStatuses,
+            inferenceServers: targetServerConfig?.settings.inferenceServers,
+          });
+          appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+            ...prev,
+            isLaunching: true,
+            lastError: null,
+          }));
+          const checkRes = await runSwarmCheckOutboundPrompt({
+            environmentId: consentTargetEnvId,
+            input: {
+              prompt: input.prompt,
+              destination: checkTarget.destination,
+              providerLabel: checkTarget.providerLabel,
+            },
+          }).catch(() => null);
+          if (checkRes && checkRes._tag === "Success") {
+            if (checkRes.value.status === "needs_consent" && checkRes.value.consentRequest) {
+              appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+                ...prev,
+                isLaunching: false,
+              }));
+              setPendingSwarmConsent({
+                request: checkRes.value.consentRequest,
+                pendingInput: input,
+              });
+              return;
+            }
+            if (checkRes.value.status === "stripped") {
+              await executeSwarmLaunch({ ...input, includeMemoryIds: [] });
+              return;
+            }
+            if (checkRes.value.selectedMemoryIds.length > 0) {
+              await executeSwarmLaunch({
+                ...input,
+                includeMemoryIds: checkRes.value.selectedMemoryIds,
+              });
+              return;
+            }
+          }
+        }
+      }
+      await executeSwarmLaunch(input);
+    },
+    [
+      environmentById,
+      environmentId,
+      executeSwarmLaunch,
+      providerStatuses,
+      routeThreadKey,
+      runSwarmCheckOutboundPrompt,
+      serverConfig,
+    ],
+  );
+
+  const handleResolveSwarmConsent = useCallback(
+    async (decision: MemoryHubConsentDecision) => {
+      const pending = pendingSwarmConsent;
+      if (!pending || resolvingSwarmConsent) return;
+      if (decision === "cancel") {
+        setPendingSwarmConsent(null);
+        setSwarmConsentError(null);
+        return;
+      }
+      setResolvingSwarmConsent(true);
+      setSwarmConsentError(null);
+      const consentTargetEnvId =
+        new Set(pending.pendingInput.agents.map((a) => a.environmentId)).size > 1
+          ? environmentId
+          : (pending.pendingInput.agents[0]?.environmentId ?? environmentId);
+      try {
+        const resolved = await runSwarmResolveConsent({
+          environmentId: consentTargetEnvId,
+          input: {
+            consentId: pending.request.consentId,
+            decision,
+            destination: pending.request.destination,
+            providerLabel: pending.request.providerLabel,
+            memoryIds: pending.request.memoryIds,
+          },
+        });
+        if (resolved._tag === "Failure") {
+          const err = squashAtomCommandFailure(resolved);
+          setSwarmConsentError(
+            err instanceof Error ? err.message : "Failed to record memory consent decision.",
+          );
+          return;
+        }
+        setPendingSwarmConsent(null);
+        if (decision === "send_without_memories" || !resolved.value.includeMemories) {
+          await executeSwarmLaunch({
+            ...pending.pendingInput,
+            includeMemoryIds: [],
+          });
+        } else {
+          await executeSwarmLaunch({
+            ...pending.pendingInput,
+            ...(resolved.value.approvedConsentId !== undefined
+              ? { approvedConsentId: resolved.value.approvedConsentId }
+              : {}),
+            includeMemoryIds: pending.request.memoryIds,
+          });
+        }
+      } finally {
+        setResolvingSwarmConsent(false);
+      }
+    },
+    [
+      environmentId,
+      executeSwarmLaunch,
+      pendingSwarmConsent,
+      resolvingSwarmConsent,
+      runSwarmResolveConsent,
+    ],
+  );
+
+  const handleCancelSwarm = useCallback(
+    async (runId: string) => {
+      setSwarmCancelling(true);
+      try {
+        if (runId.startsWith("cluster-swarm-")) {
+          const res = await cancelClusterSwarm(runId);
+          if (res._tag === "Success" && res.value !== null) {
+            appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+              ...prev,
+              activeRun: res.value,
+            }));
+          }
+          return;
+        }
+        const res = await runSwarmCancel({
+          environmentId: activeSwarmEnvironmentId ?? environmentId,
+          input: { runId },
+        });
+        if (res._tag === "Success") {
+          appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+            ...prev,
+            activeRun: res.value,
+          }));
+        }
+      } finally {
+        setSwarmCancelling(false);
+      }
+    },
+    [activeSwarmEnvironmentId, cancelClusterSwarm, environmentId, routeThreadKey, runSwarmCancel],
+  );
+
+  const handleSaveSwarmPreset = useCallback(
+    async (input: SwarmSavePresetInput) => {
+      const res = await runSwarmSavePreset({ environmentId, input });
+      if (res._tag === "Success") {
+        await refreshSavedSwarms();
+        toastManager.add({ type: "success", title: `Saved swarm "${res.value.name}"` });
+      } else {
+        const err = squashAtomCommandFailure(res);
+        setSwarmError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [environmentId, refreshSavedSwarms, runSwarmSavePreset],
+  );
+
+  const handleDeleteSwarmPreset = useCallback(
+    async (id: string) => {
+      const res = await runSwarmDeletePreset({ environmentId, input: { id } });
+      if (res._tag === "Success") {
+        await refreshSavedSwarms();
+      }
+    },
+    [environmentId, refreshSavedSwarms, runSwarmDeletePreset],
+  );
+
+  const handleOpenOvernightThread = useCallback(
+    async (run: MorningBriefOvernightRunItem, openDiff = false) => {
+      const res = await runGetPersistentSession({
+        environmentId,
+        input: { sessionId: run.sessionId },
+      });
+      if (res._tag === "Failure") {
+        const err = squashAtomCommandFailure(res);
+        toastManager.add({
+          type: "error",
+          title: "Could not open overnight run",
+          description: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      const targetThreadId = res.value.session.threadId;
+      if (!targetThreadId) {
+        toastManager.add({
+          type: "info",
+          title: run.title,
+          description: run.verificationSummary || "Overnight session has no bound chat thread.",
+        });
+        return;
+      }
+      const targetRef = scopeThreadRef(environmentId, targetThreadId);
+      if (openDiff) {
+        useRightPanelStore.getState().open(targetRef, "diff");
+      }
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(targetRef),
+      });
+    },
+    [environmentId, navigate, runGetPersistentSession],
+  );
+
+  const handleResumeOvernightRun = useCallback(
+    async (run: MorningBriefOvernightRunItem) => {
+      const res = await runResumePersistentSession({
+        environmentId,
+        input: { sessionId: run.sessionId },
+      });
+      if (res._tag === "Failure") {
+        const err = squashAtomCommandFailure(res);
+        toastManager.add({
+          type: "error",
+          title: "Could not resume overnight run",
+          description: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      toastManager.add({
+        type: "success",
+        title: "Overnight run resumed",
+        description: run.title,
+      });
+    },
+    [environmentId, runResumePersistentSession],
+  );
+
+  const handleOvernightLaunched = useCallback(
+    (record: PersistentSessionRecord) => {
+      toastManager.add({
+        type: "success",
+        title: "Overnight Work launched",
+        description: record.session.session.title,
+      });
+      if (record.session.session.threadId && record.session.session.threadId !== activeThreadId) {
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(
+            scopeThreadRef(environmentId, record.session.session.threadId),
+          ),
+        });
+      }
+    },
+    [activeThreadId, environmentId, navigate],
+  );
+
+  const swarmEnvironmentOptions = useMemo<ReadonlyArray<SwarmEnvironmentOption>>(
+    () =>
+      environments.map((env) => ({
+        environmentId: env.environmentId,
+        label: env.label,
+      })),
+    [environments],
+  );
+
+  const swarmProviderOptions = useMemo<ReadonlyArray<SwarmProviderOption>>(
+    () =>
+      providerInstanceEntries
+        .filter((entry) => entry.enabled && entry.isAvailable)
+        .map((entry) => ({
+          instanceId: entry.instanceId,
+          label: entry.displayName,
+          models: getAppModelOptionsForInstance(settings, entry).map((m) => ({
+            slug: m.slug,
+            name: m.name,
+          })),
+        })),
+    [providerInstanceEntries, settings],
+  );
+  const clusterCapacityBannerItem = useMemo<ComposerBannerStackItem | null>(() => {
+    if (clusterCapacityNotice === null) return null;
+    const alt = clusterCapacityNotice.alternative;
+    return {
+      id: `cluster-capacity:${clusterCapacityNotice.kind}:${alt?.modelId ?? "none"}`,
+      variant: clusterCapacityNotice.kind === "better_node" ? "info" : "warning",
+      icon: <CpuIcon />,
+      title: clusterCapacityNotice.title,
+      description: clusterCapacityNotice.description,
+      actions: alt ? (
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() => {
+            const altEnv = environmentById.get(alt.environmentId);
+            const altProvider =
+              altEnv?.serverConfig?.providers.find(
+                (p) => p.enabled && p.status === "ready" && p.inferenceServerId === alt.serverId,
+              ) ??
+              providerInstanceEntries.find(
+                (p) => p.enabled && p.isAvailable && p.snapshot.inferenceServerId === alt.serverId,
+              ) ??
+              selectedProviderEntry;
+            if (altProvider) {
+              onProviderModelSelect(altProvider.instanceId, alt.modelId, {
+                focusComposer: true,
+              });
+            }
+            if (
+              isLocalDraftThread &&
+              !envLocked &&
+              alt.environmentId !== environmentId &&
+              alt.projectId !== null
+            ) {
+              onEnvironmentChange(alt.environmentId);
+            }
+            setClusterCapacityNotice(null);
+          }}
+        >
+          {`Use ${alt.modelId}`}
+        </Button>
+      ) : undefined,
+      dismissLabel: "Dismiss cluster capacity notice",
+      onDismiss: () => setClusterCapacityNotice(null),
+    };
+  }, [
+    clusterCapacityNotice,
+    envLocked,
+    environmentById,
+    environmentId,
+    isLocalDraftThread,
+    onEnvironmentChange,
+    onProviderModelSelect,
+    providerInstanceEntries,
+    selectedProviderEntry,
+  ]);
   const onComposerResume = useCallback(() => onResumeRef.current(), []);
   useEffect(
     () =>
@@ -11205,6 +12227,13 @@ export default function ChatView(props: ChatViewProps) {
           },
         })
       : null;
+  const allComposerBannerItems = useMemo<ComposerBannerStackItem[]>(() => {
+    const base =
+      threadRecoveryBanner === null
+        ? composerBannerItems
+        : [threadRecoveryBanner, ...composerBannerItems];
+    return clusterCapacityBannerItem === null ? base : [...base, clusterCapacityBannerItem];
+  }, [clusterCapacityBannerItem, composerBannerItems, threadRecoveryBanner]);
   const onComposerCompactContext = useCallback(() => onCompactContextRef.current(), []);
   const queuedRunsControl = useMemo(
     () =>
@@ -11792,6 +12821,35 @@ export default function ChatView(props: ChatViewProps) {
             </div>
             {/* Messages Wrapper */}
             <div className="scene-see-through relative flex min-h-0 flex-1 flex-col bg-background">
+              {compareSession !== null || swarmUiState.activeRun !== null ? (
+                <div className="z-10 max-h-[55%] shrink-0 overflow-y-auto scrollbar-gutter-both border-b border-border/70 px-4 py-3 sm:px-6">
+                  <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-3">
+                    {compareSession !== null ? (
+                      <InlineComparePanel
+                        session={compareSession}
+                        followUpInFlight={compareDraftState.followUpInFlight}
+                        selectingWinnerKey={selectingCompareWinnerKey}
+                        onSendFollowUp={handleCompareFollowUp}
+                        onSelectWinner={handleSelectCompareWinner}
+                        onDismiss={() => setCompareSession(null)}
+                      />
+                    ) : null}
+                    {swarmUiState.activeRun !== null ? (
+                      <SwarmExecutionView
+                        run={swarmUiState.activeRun}
+                        cancelling={swarmCancelling}
+                        onCancel={handleCancelSwarm}
+                        onDismiss={() => {
+                          appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+                            ...prev,
+                            activeRun: null,
+                          }));
+                        }}
+                      />
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
               {/* Messages — LegendList handles virtualization and scrolling internally */}
               <MessagesTimeline
                 citationRequest={paintOnlyDisplayedTimeline ? null : citationRequest}
@@ -12066,11 +13124,7 @@ export default function ChatView(props: ChatViewProps) {
                               }
                               isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                               queuedRunsControl={queuedRunsControl}
-                              bannerItems={
-                                threadRecoveryBanner === null
-                                  ? composerBannerItems
-                                  : [threadRecoveryBanner, ...composerBannerItems]
-                              }
+                              bannerItems={allComposerBannerItems}
                               resumeCompactionTokens={resumeCompactionTokens}
                               keepFullHistory={keepFullHistory}
                               onToggleKeepFullHistory={toggleKeepFullHistory}
@@ -12174,6 +13228,25 @@ export default function ChatView(props: ChatViewProps) {
                               onFileOpen={openFileAttachment}
                               editingQueuedAttachments={composerEditingQueuedAttachments}
                               onRemoveEditingQueuedAttachment={removeEditingQueuedAttachment}
+                              compareMode={compareDraftState.compareMode}
+                              compareTargets={compareDraftState.targets}
+                              compareDisabledReason={
+                                activeProject === null
+                                  ? "Select a project first to compare models."
+                                  : null
+                              }
+                              onToggleCompareMode={handleToggleCompareMode}
+                              onToggleCompareTarget={handleToggleCompareTarget}
+                              onStartCompare={handleStartCompare}
+                              onOpenSwarmMode={openSwarmDialog}
+                              onOpenOvernightThread={(run) =>
+                                void handleOpenOvernightThread(run, false)
+                              }
+                              onReviewOvernightDiff={(run) =>
+                                void handleOpenOvernightThread(run, true)
+                              }
+                              onResumeOvernightRun={handleResumeOvernightRun}
+                              onOvernightLaunched={handleOvernightLaunched}
                             />
                           )}
                         </div>
@@ -12493,6 +13566,51 @@ export default function ChatView(props: ChatViewProps) {
         </AlertDialogPopup>
       </AlertDialog>
       <LinkPullRequestDialogHost />
+      <SwarmModeDialog
+        open={swarmDialogOpen}
+        onOpenChange={(open) => {
+          setSwarmDialogOpen(open);
+          if (!open) {
+            setPendingSwarmConsent(null);
+            setSwarmConsentError(null);
+          }
+        }}
+        projectId={activeProject?.id ?? null}
+        initialPreset={selectedSwarmPreset}
+        environments={swarmEnvironmentOptions}
+        providers={swarmProviderOptions}
+        savedPresets={savedSwarmPresets}
+        launching={swarmUiState.isLaunching}
+        error={swarmError}
+        pendingConsent={pendingSwarmConsent?.request ?? null}
+        resolvingConsent={resolvingSwarmConsent}
+        consentError={swarmConsentError}
+        onResolveConsent={handleResolveSwarmConsent}
+        onOpenSavedDrawer={() => {
+          void refreshSavedSwarms();
+          setSavedSwarmsOpen(true);
+        }}
+        onSavePreset={handleSaveSwarmPreset}
+        onLaunch={handleLaunchSwarm}
+      />
+      <SavedSwarmsDrawer
+        open={savedSwarmsOpen}
+        onOpenChange={setSavedSwarmsOpen}
+        presets={savedSwarmPresets}
+        defaultEnvironmentId={environmentId}
+        {...(selectedProviderEntry ? { defaultInstanceId: selectedProviderEntry.instanceId } : {})}
+        {...(activeThread?.modelSelection.model
+          ? { defaultModel: activeThread.modelSelection.model }
+          : {})}
+        error={swarmError}
+        onSelectPreset={(preset) => {
+          setSelectedSwarmPreset(preset);
+          setSavedSwarmsOpen(false);
+          setSwarmDialogOpen(true);
+        }}
+        onSavePreset={handleSaveSwarmPreset}
+        onDeletePreset={handleDeleteSwarmPreset}
+      />
       {expandedImage && (
         <ExpandedImageDialog
           key={expandedImageKey(expandedImage)}

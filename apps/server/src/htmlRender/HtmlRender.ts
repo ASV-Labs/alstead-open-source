@@ -1,4 +1,4 @@
-import type { ThreadId } from "@alstead/contracts";
+import type { AppVerificationReport, ThreadId } from "@alstead/contracts";
 import * as HostProcess from "@alstead/shared/HostProcess";
 import {
   clampHtmlRenderHeight,
@@ -17,6 +17,7 @@ import {
   type ThemeAppearance,
 } from "@alstead/shared/themePalettes";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -80,6 +81,29 @@ export class HtmlRenderStoreError extends Schema.TaggedError<HtmlRenderStoreErro
   }
 }
 
+export class HtmlRenderVerificationFailedError extends Schema.TaggedError<HtmlRenderVerificationFailedError>()(
+  "HtmlRenderVerificationFailedError",
+  {
+    title: Schema.String,
+    attempt: Schema.Int,
+    maxRetries: Schema.Int,
+    consoleErrorCount: Schema.Int,
+    runtimeErrorCount: Schema.Int,
+    diagnostics: Schema.Array(Schema.String),
+  },
+) {
+  override get message(): string {
+    const lines =
+      this.diagnostics.length > 0
+        ? this.diagnostics.map((entry) => `- ${entry}`).join("\n")
+        : "- Document rendered with browser errors.";
+    return (
+      `Browser verification failed for "${this.title}" (attempt ${this.attempt} of ${this.maxRetries}; ` +
+      `fix these console/runtime errors and retry html_render, or pass autoVerify: false if intentional):\n${lines}`
+    );
+  }
+}
+
 export type HtmlRenderPrepareError =
   | HtmlRenderImagesNotFoundError
   | HtmlRenderImageTooLargeError
@@ -103,16 +127,34 @@ export class HtmlRender extends Context.Service<
     /** The self-contained page that gets stored: local images inlined, theme bootstrap injected. */
     readonly prepare: (html: string) => Effect.Effect<string, HtmlRenderPrepareError>;
     /**
+     * Runs automated headless browser verification against an HTML document.
+     * Gracefully returns `unverified_browser_not_installed` when Chromium is not installed.
+     */
+    readonly verifyHtmlDocument: (input: {
+      readonly html: string;
+      readonly width?: number | undefined;
+      readonly appearance?: ThemeAppearance | undefined;
+      readonly fallbackHeight?: number | undefined;
+    }) => Effect.Effect<
+      AppVerificationReport,
+      Exclude<HtmlRenderPrepareError, HtmlRenderImagesNotFoundError>
+    >;
+    /**
      * Stores a prepared page as a thread attachment for clients to show inline,
      * measuring its height at each client width when the preview browser is
-     * already installed.
+     * already installed. When `autoVerify !== false`, runs headless browser
+     * verification and rejects up to 2 attempts per `(threadId, title)` if errors are found.
      */
     readonly publish: (input: {
       readonly threadId: ThreadId;
       readonly html: string;
       readonly title: string;
       readonly height: number;
-    }) => Effect.Effect<HtmlRenderReference, HtmlRenderPrepareError | HtmlRenderStoreError>;
+      readonly autoVerify?: boolean | undefined;
+    }) => Effect.Effect<
+      HtmlRenderReference,
+      HtmlRenderPrepareError | HtmlRenderStoreError | HtmlRenderVerificationFailedError
+    >;
     /** Screenshots a page in headless Chrome, tolerating unreadable local images. */
     readonly preview: (input: {
       readonly html: string;
@@ -380,6 +422,49 @@ const MAX_PREVIEW_WIDTH = 1_600;
 const MAX_CONCURRENT_BROWSERS = 2;
 // Publishing waits this long at most for heights before returning without them.
 const MEASURE_TIMEOUT = "6 seconds";
+const VERIFY_TIMEOUT = "8 seconds";
+const MAX_VERIFY_SELF_HEAL_RETRIES = 2;
+const MAX_VERIFICATION_FAILURE_ENTRIES = 512;
+
+const RUNTIME_EXCEPTION_PATTERN = /^(?:Uncaught\b|(?:[A-Z][A-Za-z]*Error):)|\n\s+at\s/;
+
+function buildVerificationReport(input: {
+  readonly verifiedAt: string;
+  readonly contentHeight: number;
+  readonly consoleMessages: ReadonlyArray<HeadlessChrome.ConsoleMessage>;
+}): AppVerificationReport {
+  const messages: Array<AppVerificationReport["messages"][number]> = input.consoleMessages.map(
+    (entry) => ({ level: entry.level, text: entry.text }),
+  );
+  let consoleErrorCount = 0;
+  let runtimeErrorCount = 0;
+  for (const entry of messages) {
+    if (entry.level !== "error") continue;
+    if (RUNTIME_EXCEPTION_PATTERN.test(entry.text)) {
+      runtimeErrorCount += 1;
+    } else {
+      consoleErrorCount += 1;
+    }
+  }
+  const normalizedHeight = Math.max(0, Math.round(input.contentHeight));
+  if (normalizedHeight <= 0) {
+    runtimeErrorCount += 1;
+    messages.push({
+      level: "error",
+      text: "Document body rendered empty (contentHeight = 0).",
+    });
+  }
+  const passed = consoleErrorCount === 0 && runtimeErrorCount === 0;
+  return {
+    verifiedAt: input.verifiedAt,
+    status: passed ? "passed" : "failed",
+    passed,
+    consoleErrorCount,
+    runtimeErrorCount,
+    messages,
+    contentHeight: normalizedHeight,
+  };
+}
 
 // Measured in the dark theme with Arial-metric fonts, so text wraps close to how clients show it.
 const MEASURE_FRAGMENT = htmlRenderThemeFragment(
@@ -463,6 +548,107 @@ const make = Effect.gen(function* () {
   const inline = (html: string) =>
     inlineLocalImages(injectHtmlRenderBootstrap(html)).pipe(Effect.provideContext(services));
 
+  const verificationFailures = new Map<string, number>();
+  const recordVerificationFailure = (key: string, attempt: number) => {
+    if (
+      !verificationFailures.has(key) &&
+      verificationFailures.size >= MAX_VERIFICATION_FAILURE_ENTRIES
+    ) {
+      const oldest = verificationFailures.keys().next().value;
+      if (oldest !== undefined) verificationFailures.delete(oldest);
+    }
+    verificationFailures.set(key, attempt);
+  };
+
+  const verifyPreparedHtml = (input: {
+    readonly preparedHtml: string;
+    readonly width?: number | undefined;
+    readonly appearance?: ThemeAppearance | undefined;
+    readonly fallbackHeight?: number | undefined;
+  }): Effect.Effect<AppVerificationReport> =>
+    Effect.gen(function* () {
+      const verifiedAt = yield* Effect.map(DateTime.now, DateTime.formatIso);
+      const executable = yield* previewBrowser.installed;
+      if (Option.isNone(executable)) {
+        return {
+          verifiedAt,
+          status: "unverified_browser_not_installed",
+          passed: true,
+          consoleErrorCount: 0,
+          runtimeErrorCount: 0,
+          messages: [],
+          contentHeight: Math.max(0, Math.round(input.fallbackHeight ?? 0)),
+        } satisfies AppVerificationReport;
+      }
+      const width = Math.min(
+        MAX_PREVIEW_WIDTH,
+        Math.max(MIN_PREVIEW_WIDTH, Math.round(input.width ?? HTML_RENDER_COLUMN_WIDTH)),
+      );
+      const appearance = input.appearance ?? "dark";
+      const theme = htmlRenderTheme(
+        appearance === "light" ? T3_CODE_LIGHT_THEME_COLORS : T3_CODE_DARK_THEME_COLORS,
+        appearance,
+        HTML_RENDER_MEASURE_FONTS,
+      );
+      return yield* launching(executable.value, (noSandbox) =>
+        HeadlessChrome.captureHtmlScreenshot({
+          executable: executable.value,
+          noSandbox,
+          html: input.preparedHtml,
+          width,
+          urlFragment: htmlRenderThemeFragment(theme),
+        }).pipe(Effect.provideContext(services)),
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: VERIFY_TIMEOUT,
+          orElse: () =>
+            Effect.fail(
+              new HeadlessChrome.HtmlRenderBrowserError({
+                reason: `verification took longer than ${VERIFY_TIMEOUT}`,
+              }),
+            ),
+        }),
+        Effect.map((screenshot) =>
+          buildVerificationReport({
+            verifiedAt,
+            contentHeight: screenshot.contentHeight,
+            consoleMessages: screenshot.consoleMessages,
+          }),
+        ),
+        Effect.catch((cause) =>
+          Effect.succeed({
+            verifiedAt,
+            status: "failed",
+            passed: false,
+            consoleErrorCount: 0,
+            runtimeErrorCount: 1,
+            messages: [
+              {
+                level: "error",
+                text: cause instanceof Error ? cause.message : String(cause),
+              },
+            ],
+            contentHeight: 0,
+          } satisfies AppVerificationReport),
+        ),
+      );
+    }).pipe(Effect.withSpan("HtmlRender.verifyHtmlDocument"));
+
+  const verifyHtmlDocument = Effect.fn("HtmlRender.verifyHtmlDocument")(function* (input: {
+    readonly html: string;
+    readonly width?: number | undefined;
+    readonly appearance?: ThemeAppearance | undefined;
+    readonly fallbackHeight?: number | undefined;
+  }) {
+    const inlined = yield* inline(input.html);
+    return yield* verifyPreparedHtml({
+      preparedHtml: inlined.html,
+      width: input.width,
+      appearance: input.appearance,
+      fallbackHeight: input.fallbackHeight,
+    });
+  });
+
   const prepare = Effect.fn("HtmlRender.prepare")(function* (html: string) {
     const inlined = yield* inline(html);
     if (inlined.missing.length > 0) {
@@ -476,8 +662,12 @@ const make = Effect.gen(function* () {
     readonly html: string;
     readonly title: string;
     readonly height: number;
+    readonly autoVerify?: boolean | undefined;
   }) {
     const html = yield* prepare(input.html);
+    const normalizedTitle = input.title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML";
+    const retryKey = `${input.threadId}\0${normalizedTitle}`;
+
     // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
     const attachmentId = createAttachmentId(input.threadId, "html");
     const filePath =
@@ -490,18 +680,55 @@ const make = Effect.gen(function* () {
     if (attachmentId === null || filePath === null) {
       return yield* new HtmlRenderStoreError({ cause: new Error("Invalid thread id.") });
     }
-    const heights = yield* fileSystem.writeFileString(filePath, html).pipe(
+
+    const { heights, verification } = yield* fileSystem.writeFileString(filePath, html).pipe(
       Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
-      Effect.andThen(measure(html)),
+      Effect.andThen(
+        Effect.gen(function* () {
+          let report: AppVerificationReport | undefined;
+          if (input.autoVerify !== false) {
+            report = yield* verifyPreparedHtml({
+              preparedHtml: html,
+              fallbackHeight: clampHtmlRenderHeight(input.height),
+            });
+            if (!report.passed) {
+              const attempt = (verificationFailures.get(retryKey) ?? 0) + 1;
+              if (attempt <= MAX_VERIFY_SELF_HEAL_RETRIES) {
+                recordVerificationFailure(retryKey, attempt);
+                const diagnostics = report.messages
+                  .filter((entry) => entry.level === "error")
+                  .map((entry) => entry.text)
+                  .slice(0, 10);
+                return yield* new HtmlRenderVerificationFailedError({
+                  title: normalizedTitle,
+                  attempt,
+                  maxRetries: MAX_VERIFY_SELF_HEAL_RETRIES,
+                  consoleErrorCount: report.consoleErrorCount,
+                  runtimeErrorCount: report.runtimeErrorCount,
+                  diagnostics,
+                });
+              }
+              verificationFailures.delete(retryKey);
+            } else {
+              verificationFailures.delete(retryKey);
+            }
+          } else {
+            verificationFailures.delete(retryKey);
+          }
+          const measuredHeights = yield* measure(html);
+          return { heights: measuredHeights, verification: report };
+        }),
+      ),
       // Only the returned reference lets thread deletion find the page, so a
-      // publish that fails or is interrupted before returning removes it.
+      // publish that fails (including verification rejection) or is interrupted removes it.
       Effect.onError(() => fileSystem.remove(filePath, { force: true }).pipe(Effect.ignore)),
     );
     return {
       attachmentId,
-      title: input.title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
+      title: normalizedTitle,
       height: clampHtmlRenderHeight(input.height),
       ...(heights === undefined ? {} : { heights }),
+      ...(verification === undefined ? {} : { verification }),
     } satisfies HtmlRenderReference;
   });
 
@@ -538,7 +765,7 @@ const make = Effect.gen(function* () {
     } satisfies HtmlPreview;
   });
 
-  return HtmlRender.of({ prepare, publish, preview });
+  return HtmlRender.of({ prepare, verifyHtmlDocument, publish, preview });
 });
 
 export const layer = Layer.effect(HtmlRender, make);

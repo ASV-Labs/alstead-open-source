@@ -55,6 +55,7 @@ import {
   failEnvironmentInternal,
 } from "./auth/http.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as LanModelSync from "./localModels/LanModelSync.ts";
 import { WEBHOOK_ROUTE_PREFIX } from "./scheduledTasks/ScheduledTaskService.ts";
 import {
   browserApiCorsAllowedHeaders,
@@ -856,6 +857,64 @@ export const layerAgentCardRoute = HttpRouter.add(
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+    }),
+  ),
+);
+
+const isPrivateLanSyncRequest = (request: HttpServerRequest.HttpServerRequest): boolean => {
+  const remote = Option.getOrUndefined(request.remoteAddress)?.trim();
+  if (remote && !LanModelSync.isAllowedPrivatePeerIp(remote)) {
+    return false;
+  }
+  const forwardedFor = request.headers["x-forwarded-for"]?.split(",")[0]?.trim();
+  if (forwardedFor && !LanModelSync.isAllowedPrivatePeerIp(forwardedFor)) {
+    return false;
+  }
+  return true;
+};
+
+export const layerLanSyncRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    LanModelSync.LAN_SYNC_MANIFEST_PATH,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (!isPrivateLanSyncRequest(request)) {
+        return HttpServerResponse.jsonUnsafe({ error: "forbidden_network" }, { status: 403 });
+      }
+      const lanSyncOption = yield* Effect.serviceOption(LanModelSync.LanModelSync);
+      if (Option.isNone(lanSyncOption)) {
+        return HttpServerResponse.jsonUnsafe({ error: "lan_sync_unavailable" }, { status: 503 });
+      }
+      return yield* lanSyncOption.value.handleManifestRequest(request);
+    }),
+  ),
+  HttpRouter.add(
+    "GET",
+    `${LanModelSync.LAN_SYNC_BLOB_PATH_PREFIX}/:digest`,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (!isPrivateLanSyncRequest(request)) {
+        return HttpServerResponse.jsonUnsafe({ error: "forbidden_network" }, { status: 403 });
+      }
+      const lanSyncOption = yield* Effect.serviceOption(LanModelSync.LanModelSync);
+      if (Option.isNone(lanSyncOption)) {
+        return HttpServerResponse.jsonUnsafe({ error: "lan_sync_unavailable" }, { status: 503 });
+      }
+      const url = HttpServerRequest.toURL(request);
+      if (Option.isNone(url)) {
+        return HttpServerResponse.jsonUnsafe({ error: "bad_request" }, { status: 400 });
+      }
+      const rawDigest = url.value.pathname.slice(
+        `${LanModelSync.LAN_SYNC_BLOB_PATH_PREFIX}/`.length,
+      );
+      let digestParam: string;
+      try {
+        digestParam = decodeURIComponent(rawDigest);
+      } catch {
+        return HttpServerResponse.jsonUnsafe({ error: "invalid_digest" }, { status: 400 });
+      }
+      return yield* lanSyncOption.value.handleBlobRequest(request, digestParam);
     }),
   ),
 );

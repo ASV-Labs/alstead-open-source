@@ -11,7 +11,9 @@ import {
 } from "./ChatView.logic";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  InferenceServerId,
   ProviderDriverKind,
+  type ClusterCapacityRouteDecision,
   type ServerProvider,
 } from "@alstead/contracts";
 import {
@@ -95,6 +97,8 @@ import {
   shouldWriteThreadErrorToCurrentServerThread,
   waitForRevertedMessage,
   prepareRevertedMessageAttachments,
+  resolveClusterCapacityDispatch,
+  resolveSwarmOutboundCheckTarget,
 } from "./ChatView.logic";
 
 const environmentId = EnvironmentId.make("environment-local");
@@ -2316,5 +2320,225 @@ describe("resolveThreadDetailsChangesAction", () => {
         onOpenChanges,
       }),
     ).toEqual({});
+  });
+});
+
+describe("resolveClusterCapacityDispatch", () => {
+  const macEnv = EnvironmentId.make("env-mac");
+  const linuxEnv = EnvironmentId.make("env-linux");
+  const macProj = ProjectId.make("proj-mac");
+  const linuxProj = ProjectId.make("proj-linux");
+  const ollamaMac = InferenceServerId.make("ollama-mac");
+  const ollamaLinux = InferenceServerId.make("ollama-linux");
+
+  const logicalProjectEnvironments = [
+    { environmentId: macEnv, projectId: macProj, label: "MacBook Pro" },
+    { environmentId: linuxEnv, projectId: linuxProj, label: "Linux GPU" },
+  ];
+  const environmentLabels = new Map<EnvironmentId, string>([
+    [macEnv, "MacBook Pro"],
+    [linuxEnv, "Linux GPU"],
+  ]);
+
+  it("routes a draft turn to the selected remote node when decision.fits is true and project matches", () => {
+    const decision: ClusterCapacityRouteDecision = {
+      fits: true,
+      selectedEnvironmentId: linuxEnv,
+      selectedServerId: ollamaLinux,
+      selectedModelId: "qwen4:35b-a3b",
+      reason: "Linux GPU (qwen4:35b-a3b): already resident in memory, 42 GB headroom.",
+      availableHeadroomGb: 42,
+      estimatedRequiredGb: 0.4,
+      alternatives: [
+        {
+          environmentId: linuxEnv,
+          serverId: ollamaLinux,
+          modelId: "qwen4:35b-a3b",
+          headroomGb: 42,
+          verdict: "allow",
+        },
+      ],
+    };
+
+    const result = resolveClusterCapacityDispatch({
+      decision,
+      currentEnvironmentId: macEnv,
+      currentProjectId: macProj,
+      currentModel: "qwen4:35b-a3b",
+      isLocalDraftThread: true,
+      envLocked: false,
+      logicalProjectEnvironments,
+      environmentLabels,
+    });
+
+    expect(result).toEqual({
+      dispatchEnvironmentId: linuxEnv,
+      dispatchProjectId: linuxProj,
+      routedToRemoteNode: true,
+      routedNodeLabel: "Linux GPU",
+      notice: null,
+    });
+  });
+
+  it("surfaces a fitting alternative notice when decision.fits is false", () => {
+    const decision: ClusterCapacityRouteDecision = {
+      fits: false,
+      selectedEnvironmentId: null,
+      reason: "Insufficient headroom for qwen3.5:122b",
+      availableHeadroomGb: 12,
+      estimatedRequiredGb: 78,
+      alternatives: [
+        {
+          environmentId: linuxEnv,
+          serverId: ollamaLinux,
+          modelId: "qwen3.5:9b",
+          headroomGb: 24,
+          verdict: "allow",
+        },
+      ],
+    };
+
+    const result = resolveClusterCapacityDispatch({
+      decision,
+      currentEnvironmentId: macEnv,
+      currentProjectId: macProj,
+      currentModel: "qwen3.5:122b",
+      isLocalDraftThread: true,
+      envLocked: false,
+      logicalProjectEnvironments,
+      environmentLabels,
+    });
+
+    expect(result.dispatchEnvironmentId).toBe(macEnv);
+    expect(result.routedToRemoteNode).toBe(false);
+    expect(result.notice?.kind).toBe("alternative");
+    expect(result.notice?.alternative).toMatchObject({
+      environmentId: linuxEnv,
+      modelId: "qwen3.5:9b",
+      nodeLabel: "Linux GPU",
+      projectId: linuxProj,
+    });
+  });
+
+  it("surfaces a no_room notice when only downgrade or empty alternatives exist", () => {
+    const decision: ClusterCapacityRouteDecision = {
+      fits: false,
+      selectedEnvironmentId: null,
+      reason: "No cluster node has enough RAM.",
+      availableHeadroomGb: 4,
+      estimatedRequiredGb: 40,
+      alternatives: [
+        {
+          environmentId: macEnv,
+          serverId: ollamaMac,
+          modelId: "qwen4:35b-a3b",
+          headroomGb: 4,
+          verdict: "downgrade",
+        },
+      ],
+    };
+
+    const result = resolveClusterCapacityDispatch({
+      decision,
+      currentEnvironmentId: macEnv,
+      currentProjectId: macProj,
+      currentModel: "qwen4:35b-a3b",
+      isLocalDraftThread: true,
+      envLocked: false,
+      logicalProjectEnvironments,
+      environmentLabels,
+    });
+
+    expect(result.dispatchEnvironmentId).toBe(macEnv);
+    expect(result.notice?.kind).toBe("no_room");
+    expect(result.notice?.alternative).toBeUndefined();
+  });
+
+  it("keeps locked server threads on their environment and surfaces better_node if current lacks room", () => {
+    const decision: ClusterCapacityRouteDecision = {
+      fits: true,
+      selectedEnvironmentId: linuxEnv,
+      selectedServerId: ollamaLinux,
+      selectedModelId: "qwen4:35b-a3b",
+      reason: "Linux GPU has 40 GB free.",
+      availableHeadroomGb: 40,
+      estimatedRequiredGb: 20,
+      alternatives: [
+        {
+          environmentId: linuxEnv,
+          serverId: ollamaLinux,
+          modelId: "qwen4:35b-a3b",
+          headroomGb: 40,
+          verdict: "allow",
+        },
+      ],
+    };
+
+    const result = resolveClusterCapacityDispatch({
+      decision,
+      currentEnvironmentId: macEnv,
+      currentProjectId: macProj,
+      currentModel: "qwen4:35b-a3b",
+      isLocalDraftThread: false,
+      envLocked: true,
+      logicalProjectEnvironments,
+      environmentLabels,
+    });
+
+    expect(result.dispatchEnvironmentId).toBe(macEnv);
+    expect(result.routedToRemoteNode).toBe(false);
+    expect(result.notice?.kind).toBe("better_node");
+    expect(result.notice?.alternative?.environmentId).toBe(linuxEnv);
+  });
+});
+
+describe("resolveSwarmOutboundCheckTarget", () => {
+  it("picks the cloud provider label when any slot uses a cloud provider, else web_search for all-local", () => {
+    const inferenceServers = {
+      "ollama-1": {
+        displayName: "Ollama Local",
+        baseUrl: "http://127.0.0.1:11434/v1",
+        apiKey: "",
+        enabled: true,
+      },
+    };
+    const providers = [
+      {
+        instanceId: ProviderInstanceId.make("ollama"),
+        displayName: "Ollama Local",
+        driver: ProviderDriverKind.make("ollama"),
+        inferenceServerId: InferenceServerId.make("ollama-1"),
+      },
+      {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        displayName: "Claude Code",
+        driver: ProviderDriverKind.make("claudeAgent"),
+      },
+    ];
+
+    expect(
+      resolveSwarmOutboundCheckTarget({
+        agents: [
+          { instanceId: ProviderInstanceId.make("ollama"), model: "qwen4:35b-a3b" },
+          { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-sonnet-4-6" },
+        ],
+        providers,
+        inferenceServers,
+      }),
+    ).toEqual({
+      destination: "web_search",
+      providerLabel: "Claude Code",
+    });
+
+    expect(
+      resolveSwarmOutboundCheckTarget({
+        agents: [{ instanceId: ProviderInstanceId.make("ollama"), model: "qwen4:35b-a3b" }],
+        providers,
+        inferenceServers,
+      }),
+    ).toEqual({
+      destination: "web_search",
+      providerLabel: "web_search",
+    });
   });
 });

@@ -10,6 +10,7 @@ const INVALID_PAGE_ERRORS = new Set([
   "HtmlRenderImagesNotFoundError",
   "HtmlRenderImageTooLargeError",
   "HtmlRenderPageTooLargeError",
+  "HtmlRenderVerificationFailedError",
 ]);
 
 // Every HTML render error message is built on the server and tells the agent what to do next.
@@ -44,7 +45,11 @@ const handlers = {
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_render");
       const htmlRender = yield* HtmlRender.HtmlRender;
       const reference = yield* htmlRender
-        .publish({ threadId: thread.threadId, ...input })
+        .publish({
+          threadId: thread.threadId,
+          ...input,
+          autoVerify: input.autoVerify ?? true,
+        })
         .pipe(Effect.mapError(toFailure));
       return {
         htmlRender: reference,

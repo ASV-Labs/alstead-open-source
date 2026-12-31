@@ -481,6 +481,50 @@ export const AuthMcpClientAccess = Schema.Literals([
 ]);
 export type AuthMcpClientAccess = typeof AuthMcpClientAccess.Type;
 
+export const AuthIssueMcpClientInput = Schema.Struct({
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
+  access: Schema.optionalKey(AuthMcpClientAccess),
+  ttlDays: Schema.optionalKey(
+    Schema.Number.check(
+      Schema.isInt(),
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(365),
+    ),
+  ),
+});
+export type AuthIssueMcpClientInput = typeof AuthIssueMcpClientInput.Type;
+
+export const AuthIssueMcpClientResult = Schema.Struct({
+  sessionId: AuthSessionId,
+  label: TrimmedNonEmptyString,
+  access: AuthMcpClientAccess,
+  token: TrimmedNonEmptyString,
+  expiresAt: Schema.DateTimeUtc,
+});
+export type AuthIssueMcpClientResult = typeof AuthIssueMcpClientResult.Type;
+
+export const AuthCheckMcpReachabilityInput = Schema.Struct({
+  origin: TrimmedNonEmptyString.check(Schema.isMaxLength(270)),
+});
+export type AuthCheckMcpReachabilityInput = typeof AuthCheckMcpReachabilityInput.Type;
+
+export const AuthCheckMcpReachabilityStatus = Schema.Literals([
+  "ready",
+  "blocked-by-proxy",
+  "wrong-target",
+  "unreachable",
+]);
+export type AuthCheckMcpReachabilityStatus = typeof AuthCheckMcpReachabilityStatus.Type;
+
+export const AuthCheckMcpReachabilityResult = Schema.Struct({
+  status: AuthCheckMcpReachabilityStatus,
+  checkedUrl: Schema.String,
+  httpStatus: Schema.NullOr(Schema.Number),
+  detail: Schema.String,
+  exemptPaths: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type AuthCheckMcpReachabilityResult = typeof AuthCheckMcpReachabilityResult.Type;
+
 /** RFC 9728 metadata for an environment's `/mcp` resource. */
 export const AuthMcpProtectedResourceMetadata = Schema.Struct({
   resource: Schema.String,

@@ -15,6 +15,7 @@ import {
   PERSISTENT_WS_METHODS,
   type EnvironmentId,
   type InferenceServerSnapshot,
+  type OvernightLaunchInput,
   type PersistentCreateSessionInput,
   type PersistentExecutionPolicy,
   type PersistentExtendDeadlineInput,
@@ -23,6 +24,7 @@ import {
   type PersistentReadArtifactInput,
   type PersistentReadArtifactResult,
   type PersistentSessionDetail,
+  type PersistentSessionRecord,
   type PersistentSessionSummary,
   type PersistentSteerSessionInput,
   type PersistentTaskKind,
@@ -35,6 +37,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   FileTextIcon,
+  MoonStarIcon,
   PauseIcon,
   PlayIcon,
   RefreshCwIcon,
@@ -48,6 +51,7 @@ import { connectionAtomRuntime } from "~/connection/runtime";
 import { cn } from "~/lib/utils";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { OvernightWorkDialog } from "./OvernightWorkDialog";
 
 const listSessionsCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "persistent:list-sessions",
@@ -681,12 +685,23 @@ export interface PersistentModeToggleProps {
   readonly maxIterations?: number | undefined;
   readonly disabled?: boolean | undefined;
   readonly onToggle: () => void;
+  readonly onOpenOvernight?: (() => void) | undefined;
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly projectId?: ProjectId | null | undefined;
+  readonly threadId?: ThreadId | null | undefined;
+  readonly gitCwd?: string | null | undefined;
+  readonly inferenceServers?: ReadonlyArray<InferenceServerSnapshot> | undefined;
+  readonly launchOvernight?:
+    | ((input: OvernightLaunchInput) => Promise<PersistentSessionRecord>)
+    | undefined;
+  readonly onOvernightLaunched?: ((record: PersistentSessionRecord) => void) | undefined;
   readonly className?: string | undefined;
 }
 
 /**
  * Compact toolbar toggle placed directly inside `ChatComposer` (replacing the duplicate
- * QUICK/THINK/DEEP switch while preserving the reasoning dropdown).
+ * QUICK/THINK/DEEP switch while preserving the reasoning dropdown), paired with a clean
+ * "Overnight Work" preset launcher button.
  */
 export const PersistentModeToggle = memo(function PersistentModeToggle({
   enabled,
@@ -695,43 +710,92 @@ export const PersistentModeToggle = memo(function PersistentModeToggle({
   maxIterations,
   disabled,
   onToggle,
+  onOpenOvernight,
+  environmentId,
+  projectId,
+  threadId,
+  gitCwd,
+  inferenceServers,
+  launchOvernight,
+  onOvernightLaunched,
   className,
 }: PersistentModeToggleProps) {
+  const [overnightOpen, setOvernightOpen] = useState(false);
   const highlighted = enabled || isRunning;
+
+  const handleOvernightClick = () => {
+    if (onOpenOvernight) {
+      onOpenOvernight();
+      return;
+    }
+    if (environmentId) {
+      setOvernightOpen(true);
+    }
+  };
+
   return (
-    <button
-      type="button"
-      aria-pressed={enabled}
-      aria-label={enabled ? "Disable Persistent Mode" : "Enable Persistent Mode"}
-      disabled={disabled}
-      onClick={onToggle}
-      data-persistent-mode-toggle="true"
-      className={cn(
-        "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors disabled:opacity-50",
-        highlighted
-          ? "border-primary/40 bg-primary/10 text-primary"
-          : "border-border/70 bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground",
-        className,
-      )}
-    >
-      <RepeatIcon className={cn("size-3.5", isRunning && "animate-spin")} />
-      <span>
-        {isRunning && currentIteration !== undefined && maxIterations !== undefined
-          ? `Persistent · ${currentIteration}/${maxIterations}`
-          : "Persistent"}
-      </span>
-      <span
-        data-persistent-alpha-badge="true"
-        className="rounded border border-primary/30 bg-primary/10 px-1 py-px text-5xs font-semibold tracking-wide text-primary uppercase"
+    <div className={cn("inline-flex shrink-0 items-center gap-1", className)}>
+      <button
+        type="button"
+        aria-pressed={enabled}
+        aria-label={enabled ? "Disable Persistent Mode" : "Enable Persistent Mode"}
+        disabled={disabled}
+        onClick={onToggle}
+        data-persistent-mode-toggle="true"
+        className={cn(
+          "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors disabled:opacity-50",
+          highlighted
+            ? "border-primary/40 bg-primary/10 text-primary"
+            : "border-border/70 bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+        )}
       >
-        ALPHA
-      </span>
-    </button>
+        <RepeatIcon className={cn("size-3.5 shrink-0", isRunning && "animate-spin")} />
+        <span data-composer-control-label="">
+          {isRunning && currentIteration !== undefined && maxIterations !== undefined
+            ? `Persistent · ${currentIteration}/${maxIterations}`
+            : "Persistent"}
+        </span>
+        <span
+          data-persistent-alpha-badge="true"
+          data-composer-control-label=""
+          className="rounded border border-primary/30 bg-primary/10 px-1 py-px text-5xs font-semibold tracking-wide text-primary uppercase"
+        >
+          ALPHA
+        </span>
+      </button>
+
+      <button
+        type="button"
+        disabled={disabled || (!onOpenOvernight && !environmentId)}
+        onClick={handleOvernightClick}
+        data-overnight-work-launcher="true"
+        aria-label="Open Overnight Work launcher"
+        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+      >
+        <MoonStarIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+        <span data-composer-control-label="">Overnight Work</span>
+      </button>
+
+      {environmentId && !onOpenOvernight ? (
+        <OvernightWorkDialog
+          open={overnightOpen}
+          onOpenChange={setOvernightOpen}
+          environmentId={environmentId}
+          projectId={projectId}
+          threadId={threadId}
+          gitCwd={gitCwd}
+          inferenceServers={inferenceServers}
+          launchOvernight={launchOvernight}
+          onLaunched={onOvernightLaunched}
+        />
+      ) : null}
+    </div>
   );
 });
 
 export interface PersistentComposerPanelProps {
   readonly controller: PersistentComposerController;
+  readonly onOpenOvernight?: (() => void) | undefined;
   readonly className?: string | undefined;
 }
 
@@ -983,7 +1047,7 @@ export const PersistentComposerPanel = memo(function PersistentComposerPanel({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
               <div className="flex items-center gap-1">
                 <select
                   aria-label="Registered local inference server"
@@ -1024,21 +1088,6 @@ export const PersistentComposerPanel = memo(function PersistentComposerPanel({
                   ))
                 )}
               </select>
-
-              <select
-                aria-label="Local evaluator model (optional)"
-                value={controller.evaluatorModel}
-                disabled={controller.availableModels.length === 0}
-                onChange={(e) => controller.setEvaluatorModel(e.target.value)}
-                className="h-7 rounded border border-border bg-background px-1.5 text-2xs disabled:opacity-60"
-              >
-                <option value="">Evaluator: Solo / None</option>
-                {controller.availableModels.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    Eval: {m.id}
-                  </option>
-                ))}
-              </select>
             </div>
           )}
 
@@ -1052,45 +1101,6 @@ export const PersistentComposerPanel = memo(function PersistentComposerPanel({
               <option value="research">Research</option>
               <option value="general">General</option>
               <option value="development">Development</option>
-            </select>
-
-            <select
-              aria-label="Execution policy"
-              value={controller.executionPolicy}
-              onChange={(e) =>
-                controller.setExecutionPolicy(e.target.value as PersistentExecutionPolicy)
-              }
-              className="h-7 rounded border border-border bg-background px-1.5 text-2xs"
-            >
-              <option value="local_with_web">Local + Web</option>
-              <option value="offline">Offline Only</option>
-            </select>
-
-            <select
-              aria-label="Time mode"
-              value={controller.timeMode}
-              onChange={(e) =>
-                controller.setTimeMode(e.target.value as "until_complete" | "time_boxed")
-              }
-              className="h-7 rounded border border-border bg-background px-1.5 text-2xs"
-            >
-              <option value="until_complete">Until complete</option>
-              <option value="time_boxed">Time-boxed</option>
-            </select>
-
-            <select
-              aria-label="Resource profile"
-              value={controller.operatingProfile}
-              onChange={(e) =>
-                controller.setOperatingProfile(e.target.value as PersistentOperatingProfile)
-              }
-              className="h-7 rounded border border-border bg-background px-1.5 text-2xs"
-            >
-              <option value="background">Background</option>
-              <option value="balanced">Balanced</option>
-              <option value="performance">Performance</option>
-              <option value="overnight">Overnight</option>
-              <option value="experimental">Experimental</option>
             </select>
 
             <label className="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2 text-2xs">
@@ -1107,21 +1117,10 @@ export const PersistentComposerPanel = memo(function PersistentComposerPanel({
               />
             </label>
 
-            <label className="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2 text-2xs">
-              <span className="text-muted-foreground">Iters</span>
-              <input
-                type="number"
-                aria-label="Max iterations"
-                min={1}
-                max={200}
-                value={controller.maxIterations}
-                onChange={(e) => controller.setMaxIterations(Number(e.target.value) || 50)}
-                className="w-10 bg-transparent text-right outline-none"
-              />
-            </label>
-
             <button
               type="button"
+              data-persistent-advanced-toggle="true"
+              aria-expanded={showAdvanced}
               onClick={() => setShowAdvanced((prev) => !prev)}
               className="ml-auto inline-flex h-7 items-center gap-1 rounded px-1.5 text-2xs text-muted-foreground hover:bg-accent hover:text-foreground"
             >
@@ -1130,12 +1129,84 @@ export const PersistentComposerPanel = memo(function PersistentComposerPanel({
               ) : (
                 <ChevronRightIcon className="size-3" />
               )}
-              <span>Criteria &amp; Dev</span>
+              <span>Advanced settings</span>
             </button>
           </div>
 
           {showAdvanced ? (
-            <div className="space-y-1.5 border-t border-border/60 pt-2">
+            <div
+              data-persistent-advanced-panel="true"
+              className="space-y-2 border-t border-border/60 pt-2"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  aria-label="Local evaluator model (optional)"
+                  value={controller.evaluatorModel}
+                  disabled={controller.availableModels.length === 0}
+                  onChange={(e) => controller.setEvaluatorModel(e.target.value)}
+                  className="h-7 rounded border border-border bg-background px-1.5 text-2xs disabled:opacity-60"
+                >
+                  <option value="">Evaluator: Solo / None</option>
+                  {controller.availableModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      Eval: {m.id}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Execution policy"
+                  value={controller.executionPolicy}
+                  onChange={(e) =>
+                    controller.setExecutionPolicy(e.target.value as PersistentExecutionPolicy)
+                  }
+                  className="h-7 rounded border border-border bg-background px-1.5 text-2xs"
+                >
+                  <option value="local_with_web">Local + Web</option>
+                  <option value="offline">Offline Only</option>
+                </select>
+
+                <select
+                  aria-label="Time mode"
+                  value={controller.timeMode}
+                  onChange={(e) =>
+                    controller.setTimeMode(e.target.value as "until_complete" | "time_boxed")
+                  }
+                  className="h-7 rounded border border-border bg-background px-1.5 text-2xs"
+                >
+                  <option value="until_complete">Until complete</option>
+                  <option value="time_boxed">Time-boxed</option>
+                </select>
+
+                <select
+                  aria-label="Resource profile"
+                  value={controller.operatingProfile}
+                  onChange={(e) =>
+                    controller.setOperatingProfile(e.target.value as PersistentOperatingProfile)
+                  }
+                  className="h-7 rounded border border-border bg-background px-1.5 text-2xs"
+                >
+                  <option value="background">Background</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="performance">Performance</option>
+                  <option value="overnight">Overnight</option>
+                  <option value="experimental">Experimental</option>
+                </select>
+
+                <label className="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2 text-2xs">
+                  <span className="text-muted-foreground">Iters</span>
+                  <input
+                    type="number"
+                    aria-label="Max iterations"
+                    min={1}
+                    max={200}
+                    value={controller.maxIterations}
+                    onChange={(e) => controller.setMaxIterations(Number(e.target.value) || 50)}
+                    className="w-10 bg-transparent text-right outline-none"
+                  />
+                </label>
+              </div>
+
               <textarea
                 rows={2}
                 value={controller.criteriaText}

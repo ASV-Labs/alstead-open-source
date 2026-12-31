@@ -18,6 +18,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { toastManager } from "../ui/toast";
 import { AccountSection, AccountSectionRefreshButton, AccountSectionRow } from "./AccountSection";
+import { ComputeClusterPanel } from "./ComputeClusterPanel";
 
 const linkedAtFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
@@ -188,60 +189,67 @@ export function AccountComputersSection() {
     !environmentsState.accountId || (environmentsState.data === null && !environmentsState.error);
 
   return (
-    <AccountSection
-      title="Computers"
-      description="Computers registered to your account. Connections on this device are managed in Settings."
-      action={
-        <AccountSectionRefreshButton
-          disabled={deregisteringEnvironmentId !== null}
-          isPending={environmentsState.isPending}
-          onClick={environmentsState.refresh}
-        />
-      }
-    >
-      <div>
-        {environmentsState.error ? (
-          <div className="mb-4 border-t border-destructive/35 py-3 text-xs" role="alert">
-            <p className="font-medium text-destructive-foreground">Could not load your computers</p>
-            <p className="mt-1 text-xs text-muted-foreground">{environmentsState.error}</p>
-          </div>
-        ) : null}
+    <div className="flex flex-col gap-6">
+      <AccountSection
+        title="Computers"
+        description="Computers registered to your account. Connections on this device are managed in Settings."
+        action={
+          <AccountSectionRefreshButton
+            disabled={deregisteringEnvironmentId !== null}
+            isPending={environmentsState.isPending}
+            onClick={environmentsState.refresh}
+          />
+        }
+      >
+        <div>
+          {environmentsState.error ? (
+            <div className="mb-4 border-t border-destructive/35 py-3 text-xs" role="alert">
+              <p className="font-medium text-destructive-foreground">
+                Could not load your computers
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">{environmentsState.error}</p>
+            </div>
+          ) : null}
 
-        {isInitialLoad ? (
-          <p className="border-t py-4 text-xs text-muted-foreground" role="status">
-            Loading computers…
-          </p>
-        ) : environments.length > 0 ? (
-          <ul className="border-t">
-            {environments.map((environment) => (
-              <T3ConnectEnvironmentRow
-                key={environment.environmentId}
-                environment={environment}
-                confirmationOpen={confirmingEnvironmentId === environment.environmentId}
-                mutationPending={deregisteringEnvironmentId !== null}
-                onConfirmationChange={(open) =>
-                  setConfirmingEnvironmentId(open ? environment.environmentId : null)
-                }
-                onDeregister={(selected) => void handleDeregister(selected)}
-              />
-            ))}
-          </ul>
-        ) : environmentsState.error ? null : (
-          <div className="border-t">
-            <Empty size="compact">
-              <EmptyMedia variant="icon">
-                <ServerIcon />
-              </EmptyMedia>
-              <EmptyHeader>
-                <EmptyTitle>No computers with managed remote access</EmptyTitle>
-                <EmptyDescription>
-                  Turn on managed remote access in a computer’s Settings to reach it from anywhere.
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          </div>
-        )}
-      </div>
-    </AccountSection>
+          {isInitialLoad ? (
+            <p className="border-t py-4 text-xs text-muted-foreground" role="status">
+              Loading computers…
+            </p>
+          ) : environments.length > 0 ? (
+            <ul className="border-t">
+              {environments.map((environment) => (
+                <T3ConnectEnvironmentRow
+                  key={environment.environmentId}
+                  environment={environment}
+                  confirmationOpen={confirmingEnvironmentId === environment.environmentId}
+                  mutationPending={deregisteringEnvironmentId !== null}
+                  onConfirmationChange={(open) =>
+                    setConfirmingEnvironmentId(open ? environment.environmentId : null)
+                  }
+                  onDeregister={(selected) => void handleDeregister(selected)}
+                />
+              ))}
+            </ul>
+          ) : environmentsState.error ? null : (
+            <div className="border-t">
+              <Empty size="compact">
+                <EmptyMedia variant="icon">
+                  <ServerIcon />
+                </EmptyMedia>
+                <EmptyHeader>
+                  <EmptyTitle>No computers with managed remote access</EmptyTitle>
+                  <EmptyDescription>
+                    Turn on managed remote access in a computer’s Settings to reach it from
+                    anywhere.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            </div>
+          )}
+        </div>
+      </AccountSection>
+
+      <ComputeClusterPanel />
+    </div>
   );
 }

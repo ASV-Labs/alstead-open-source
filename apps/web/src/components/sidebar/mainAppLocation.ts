@@ -13,7 +13,8 @@ export function isSidebarUtilityPage(pathname: string) {
     pathname === "/pull-requests" ||
     pathname === "/board" ||
     pathname === "/live" ||
-    pathname === "/halo"
+    pathname === "/halo" ||
+    pathname === "/memory"
   );
 }
 

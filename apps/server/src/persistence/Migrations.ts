@@ -83,6 +83,9 @@ import Migration0066 from "./Migrations/066_CoworkSessionBinding.ts";
 import Migration0067 from "./Migrations/067_PersistentMode.ts";
 import Migration0068 from "./Migrations/068_PersistentModeLifecycleAndCache.ts";
 import Migration0069 from "./Migrations/069_PersistentModePhase1B.ts";
+import Migration0070 from "./Migrations/070_MemoryHubAndConsent.ts";
+import Migration0071 from "./Migrations/071_BenchmarkHistoryAndSwarms.ts";
+import Migration0072 from "./Migrations/072_AppStudioAndCompare.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -166,6 +169,9 @@ export const migrationEntries = [
   [67, "PersistentMode", Migration0067],
   [68, "PersistentModeLifecycleAndCache", Migration0068],
   [69, "PersistentModePhase1B", Migration0069],
+  [70, "MemoryHubAndConsent", Migration0070],
+  [71, "BenchmarkHistoryAndSwarms", Migration0071],
+  [72, "AppStudioAndCompare", Migration0072],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

@@ -71,6 +71,7 @@ import {
   AlarmClockIcon,
   AlarmClockOffIcon,
   ArrowRightLeftIcon,
+  BrainIcon,
   CheckIcon,
   CircleAlertIcon,
   CircleCheckIcon,
@@ -79,6 +80,7 @@ import {
   EyeIcon,
   FolderIcon,
   GitBranchIcon,
+  GitCompareArrowsIcon,
   HourglassIcon,
   ListFilterIcon,
   MessageCircleQuestionIcon,
@@ -106,7 +108,8 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { useParams, useRouter } from "@tanstack/react-router";
+import { Link, useParams, useRouter } from "@tanstack/react-router";
+import { OPEN_SWARM_MODE_EVENT } from "./swarm/SwarmModeDialog";
 
 import { useRightPanelStore } from "../rightPanelStore";
 import {
@@ -5455,6 +5458,29 @@ export default function Sidebar() {
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            <div className="mt-1.5 flex items-center gap-1 px-0.5">
+              <Link
+                to="/memory"
+                onClick={() => {
+                  if (isMobile) setOpenMobile(false);
+                }}
+                className="inline-flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+              >
+                <BrainIcon className="size-3.5 shrink-0" aria-hidden />
+                <span className="truncate">Memory</span>
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isMobile) setOpenMobile(false);
+                  window.dispatchEvent(new CustomEvent(OPEN_SWARM_MODE_EVENT));
+                }}
+                className="inline-flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+              >
+                <GitCompareArrowsIcon className="size-3.5 shrink-0" aria-hidden />
+                <span className="truncate">Swarm Mode</span>
+              </button>
+            </div>
           </SidebarGroup>
         }
       >

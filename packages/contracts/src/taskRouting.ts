@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import { EnvironmentAuthorizationError } from "./auth.ts";
-import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { IsoDateTime, NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { InferenceServerId } from "./inference.ts";
 
 /** JEV's four complexity tiers, ordered cheapest to strongest. */
@@ -284,12 +284,37 @@ export type BenchmarkLocalModelsInput = typeof BenchmarkLocalModelsInput.Type;
 export const LocalModelBenchmarkStatus = Schema.Literals(["ok", "error", "skipped"]);
 export type LocalModelBenchmarkStatus = typeof LocalModelBenchmarkStatus.Type;
 
+export const BENCHMARK_CATEGORIES = [
+  "speed",
+  "coding",
+  "tools",
+  "long_doc",
+  "everyday",
+  "vision",
+] as const;
+export const BenchmarkCategory = Schema.Literals(BENCHMARK_CATEGORIES);
+export type BenchmarkCategory = typeof BenchmarkCategory.Type;
+
+export const BenchmarkScore = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
+
+export const BenchmarkCategoryResult = Schema.Struct({
+  category: BenchmarkCategory,
+  status: LocalModelBenchmarkStatus,
+  score: Schema.NullOr(BenchmarkScore),
+  durationMs: NonNegativeNumber,
+  tokensPerSecond: Schema.NullOr(NonNegativeNumber),
+  ttftMs: Schema.NullOr(NonNegativeNumber),
+  detail: Schema.String,
+});
+export type BenchmarkCategoryResult = typeof BenchmarkCategoryResult.Type;
+
 export const LocalModelBenchmarkEntry = Schema.Struct({
   serverId: InferenceServerId,
   serverName: TrimmedNonEmptyString,
   modelId: TrimmedNonEmptyString,
   engine: Schema.optional(TrimmedNonEmptyString),
   sizeBytes: Schema.optional(NonNegativeInt),
+  quantization: Schema.optional(TrimmedNonEmptyString),
   status: LocalModelBenchmarkStatus,
   ttftMs: Schema.NullOr(NonNegativeNumber),
   tokensPerSecond: Schema.NullOr(NonNegativeNumber),
@@ -297,9 +322,57 @@ export const LocalModelBenchmarkEntry = Schema.Struct({
   outputTokens: NonNegativeInt,
   recommendedLane: Schema.NullOr(TaskLane),
   unloadedAfterRun: Schema.Boolean,
+  categoryResults: Schema.optional(Schema.Array(BenchmarkCategoryResult)),
+  overallScore: Schema.optional(Schema.NullOr(BenchmarkScore)),
   error: Schema.optional(Schema.String),
 });
 export type LocalModelBenchmarkEntry = typeof LocalModelBenchmarkEntry.Type;
+
+export const BenchmarkRunStatus = Schema.Literals(["running", "stopped", "completed"]);
+export type BenchmarkRunStatus = typeof BenchmarkRunStatus.Type;
+
+export const BenchmarkRunState = Schema.Struct({
+  runId: TrimmedNonEmptyString,
+  computerId: TrimmedNonEmptyString,
+  computerLabel: TrimmedNonEmptyString,
+  status: BenchmarkRunStatus,
+  startedAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  completedAt: Schema.NullOr(IsoDateTime),
+  categories: Schema.Array(BenchmarkCategory),
+  totalModels: NonNegativeInt,
+  completedModels: NonNegativeInt,
+  entries: Schema.Array(LocalModelBenchmarkEntry),
+  recommendedLaneModels: TaskRoutingLaneModels,
+});
+export type BenchmarkRunState = typeof BenchmarkRunState.Type;
+
+export const StartBenchmarkRunInput = Schema.Struct({
+  serverId: Schema.optional(InferenceServerId),
+  modelIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  maxModels: Schema.optional(BenchmarkLocalModelsMaxModels),
+  categories: Schema.optional(Schema.Array(BenchmarkCategory)),
+  autoApplyLanes: Schema.optional(Schema.Boolean),
+  computerId: Schema.optional(TrimmedNonEmptyString),
+  computerLabel: Schema.optional(TrimmedNonEmptyString),
+});
+export type StartBenchmarkRunInput = typeof StartBenchmarkRunInput.Type;
+
+export const BenchmarkRunIdInput = Schema.Struct({
+  runId: TrimmedNonEmptyString,
+});
+export type BenchmarkRunIdInput = typeof BenchmarkRunIdInput.Type;
+
+export const ListBenchmarkHistoryInput = Schema.Struct({
+  computerId: Schema.optional(TrimmedNonEmptyString),
+  limit: Schema.optional(PositiveInt),
+});
+export type ListBenchmarkHistoryInput = typeof ListBenchmarkHistoryInput.Type;
+
+export const ListBenchmarkHistoryResult = Schema.Struct({
+  runs: Schema.Array(BenchmarkRunState),
+});
+export type ListBenchmarkHistoryResult = typeof ListBenchmarkHistoryResult.Type;
 
 export const BenchmarkLocalModelsResult = Schema.Struct({
   startedAt: IsoDateTime,
@@ -320,11 +393,16 @@ export class TaskRoutingError extends Schema.TaggedError<TaskRoutingError>()("Ta
 
 export const TASK_ROUTING_WS_METHODS = {
   localComputeGetTelemetry: "localCompute.getTelemetry",
+  localComputeGetCapacitySnapshot: "localCompute.getCapacitySnapshot",
   localComputeUpdateRoutingPolicy: "localCompute.updateRoutingPolicy",
   localComputeRouteTask: "localCompute.routeTask",
   localComputeSwitchModel: "localCompute.switchModel",
   localComputeUnloadModel: "localCompute.unloadModel",
   localComputeBenchmarkModels: "localCompute.benchmarkModels",
+  localComputeStartBenchmarkRun: "localCompute.startBenchmarkRun",
+  localComputeStopBenchmarkRun: "localCompute.stopBenchmarkRun",
+  localComputeResumeBenchmarkRun: "localCompute.resumeBenchmarkRun",
+  localComputeListBenchmarkHistory: "localCompute.listBenchmarkHistory",
 } as const;
 
 const WsLocalComputeGetTelemetryRpc = Rpc.make(TASK_ROUTING_WS_METHODS.localComputeGetTelemetry, {
@@ -370,6 +448,42 @@ export const WsLocalComputeBenchmarkModelsRpc = Rpc.make(
   {
     payload: BenchmarkLocalModelsInput,
     success: BenchmarkLocalModelsResult,
+    error: Schema.Union([TaskRoutingError, EnvironmentAuthorizationError]),
+  },
+);
+
+export const WsLocalComputeStartBenchmarkRunRpc = Rpc.make(
+  TASK_ROUTING_WS_METHODS.localComputeStartBenchmarkRun,
+  {
+    payload: StartBenchmarkRunInput,
+    success: BenchmarkRunState,
+    error: Schema.Union([TaskRoutingError, EnvironmentAuthorizationError]),
+  },
+);
+
+export const WsLocalComputeStopBenchmarkRunRpc = Rpc.make(
+  TASK_ROUTING_WS_METHODS.localComputeStopBenchmarkRun,
+  {
+    payload: BenchmarkRunIdInput,
+    success: BenchmarkRunState,
+    error: Schema.Union([TaskRoutingError, EnvironmentAuthorizationError]),
+  },
+);
+
+export const WsLocalComputeResumeBenchmarkRunRpc = Rpc.make(
+  TASK_ROUTING_WS_METHODS.localComputeResumeBenchmarkRun,
+  {
+    payload: BenchmarkRunIdInput,
+    success: BenchmarkRunState,
+    error: Schema.Union([TaskRoutingError, EnvironmentAuthorizationError]),
+  },
+);
+
+export const WsLocalComputeListBenchmarkHistoryRpc = Rpc.make(
+  TASK_ROUTING_WS_METHODS.localComputeListBenchmarkHistory,
+  {
+    payload: ListBenchmarkHistoryInput,
+    success: ListBenchmarkHistoryResult,
     error: Schema.Union([TaskRoutingError, EnvironmentAuthorizationError]),
   },
 );

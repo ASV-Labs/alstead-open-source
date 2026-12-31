@@ -81,6 +81,7 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -2618,23 +2619,44 @@ const make = Effect.gen(function* () {
 
         const mode = input.mode ?? "auto";
         const key = yield* requestKey(input.clientRequestId);
+        const commandId = stableCommandId({
+          scope,
+          requestKey: key,
+          operation: "thread-send",
+        });
         const messageId = stableOperationMessageId({
           scope,
           requestKey: key,
           operation: "thread-send",
         });
+        const enforced = yield* ThreadMessageIntake.enforceMemoryHubForText(
+          {
+            commandId,
+            commandType: "message.dispatch",
+            threadId: input.threadId,
+            text: input.message,
+            modelSelection: target.thread.modelSelection,
+          },
+          threadManagement,
+        ).pipe(
+          Effect.mapError((error) =>
+            failure(
+              "orchestration_error",
+              `Unable to send to thread ${input.threadId}: ${errorMessage(error)}`,
+            ),
+          ),
+        );
         const result = yield* threadManagement
           .sendToThread({
             projectId: target.thread.projectId,
-            commandId: stableCommandId({
-              scope,
-              requestKey: key,
-              operation: "thread-send",
-            }),
+            commandId,
             threadId: input.threadId,
             ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
             messageId,
-            text: input.message,
+            text: enforced.text,
+            ...(enforced.includeMemoryIds === undefined
+              ? {}
+              : { includeMemoryIds: enforced.includeMemoryIds }),
             attachments: [],
             mode,
             createdBy: "agent",

@@ -29,6 +29,7 @@ import {
   type PersistentReadArtifactInput,
   type PersistentReadArtifactResult,
   type PersistentResourceBudget,
+  type PersistentSafeRuntimeMode,
   type PersistentSessionConfig,
   type PersistentSessionDetail,
   type PersistentSessionStatus,
@@ -223,6 +224,12 @@ function buildDefaultVerification(
   };
 }
 
+export function resolveSafePersistentRuntimeMode(
+  mode: PersistentCreateSessionInput["runtimeMode"] | string | undefined,
+): PersistentSafeRuntimeMode {
+  return mode === "auto" ? "auto" : "approval-required";
+}
+
 function buildDefaultBudget(input: PersistentCreateSessionInput): PersistentResourceBudget {
   return {
     maxRuntimeMs: input.maxRuntimeMs ?? DEFAULT_MAX_RUNTIME_MS,
@@ -241,6 +248,8 @@ function buildDefaultBudget(input: PersistentCreateSessionInput): PersistentReso
     maxExternalConsultations: 0,
     maxStoredSourceBytes: 65_536,
     maxPassagesPerSource: 16,
+    ...(input.maxTotalTokens !== undefined ? { maxTotalTokens: input.maxTotalTokens } : {}),
+    runtimeMode: resolveSafePersistentRuntimeMode(input.runtimeMode),
   };
 }
 
@@ -538,6 +547,13 @@ export const makeWith = (overrides: PersistentRuntimeOverrides = {}) =>
     const createSession: PersistentModeService["Service"]["createSession"] = Effect.fn(
       "PersistentModeService.createSession",
     )(function* (input) {
+      if ((input.runtimeMode as string | undefined) === "full-access") {
+        return yield* new PersistentModeError({
+          code: "policy_violation",
+          message:
+            'Persistent Mode does not permit "full-access" runtimeMode; use "approval-required" or "auto".',
+        });
+      }
       const harnessId = input.harnessId ?? "local_gateway";
       const allowInternetResearch = input.executionPolicy === "local_with_web";
       const permissions = {
@@ -781,6 +797,22 @@ export const makeWith = (overrides: PersistentRuntimeOverrides = {}) =>
               sessionId,
               status: "budget_exceeded",
               statusReason: `Reached maxIterations (${detail.session.config.budget.maxIterations}).`,
+              nowIso,
+              expectedLease: { workerId, leaseEpoch: lease.leaseEpoch },
+              completedAt: nowIso,
+            });
+            const finalDetail = (yield* store.getSessionDetail(sessionId)) ?? detail;
+            yield* ensureFreshProjections(finalDetail);
+            return finalDetail;
+          }
+          const preMaxTotalTokens = detail.session.config.budget.maxTotalTokens;
+          const preTotalTokensUsed =
+            detail.session.totalInputTokens + detail.session.totalOutputTokens;
+          if (preMaxTotalTokens !== undefined && preTotalTokensUsed >= preMaxTotalTokens) {
+            yield* store.updateSessionStatus({
+              sessionId,
+              status: "budget_exceeded",
+              statusReason: `Reached maxTotalTokens (${preTotalTokensUsed}/${preMaxTotalTokens}).`,
               nowIso,
               expectedLease: { workerId, leaseEpoch: lease.leaseEpoch },
               completedAt: nowIso,
@@ -1475,6 +1507,21 @@ export const makeWith = (overrides: PersistentRuntimeOverrides = {}) =>
           } else if (claimed.iterationNumber >= detail.session.config.budget.maxIterations) {
             nextStatus = "budget_exceeded";
             statusReason = `Reached maxIterations (${detail.session.config.budget.maxIterations}).`;
+          } else if (
+            detail.session.config.budget.maxTotalTokens !== undefined &&
+            detail.session.totalInputTokens +
+              detail.session.totalOutputTokens +
+              iterOutput.inputTokens +
+              iterOutput.outputTokens >=
+              detail.session.config.budget.maxTotalTokens
+          ) {
+            const postTotalTokens =
+              detail.session.totalInputTokens +
+              detail.session.totalOutputTokens +
+              iterOutput.inputTokens +
+              iterOutput.outputTokens;
+            nextStatus = "budget_exceeded";
+            statusReason = `Reached maxTotalTokens (${postTotalTokens}/${detail.session.config.budget.maxTotalTokens}).`;
           } else if (
             nextObjStagnation >= detail.session.config.budget.maxObjectiveStagnationStreak ||
             nextIterStreak >= detail.session.config.budget.maxIterationNoProgressStreak + 1

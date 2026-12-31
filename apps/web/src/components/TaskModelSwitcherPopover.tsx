@@ -1,5 +1,7 @@
 import {
   TASK_LANES,
+  type ClusterNodeTelemetry,
+  type EnvironmentId,
   type InferenceServerId,
   type LocalComputeTelemetrySnapshot,
   type TaskLane,
@@ -15,6 +17,7 @@ import {
   GaugeIcon,
   PowerOffIcon,
   RefreshCwIcon,
+  ServerIcon,
   ShieldCheckIcon,
   SparklesIcon,
   ZapIcon,
@@ -50,9 +53,21 @@ function formatSizeGb(bytes: number | undefined): string | null {
 export interface TaskModelSwitcherPopoverProps {
   readonly snapshot: LocalComputeTelemetrySnapshot;
   readonly busy?: boolean;
+  readonly clusterNodes?: ReadonlyArray<ClusterNodeTelemetry>;
+  readonly activeEnvironmentId?: EnvironmentId;
   readonly onRefresh: () => void;
   readonly onSwitchModel: (serverId: InferenceServerId, modelId: string) => void;
   readonly onUnloadModel: (serverId: InferenceServerId, modelId: string) => void;
+  readonly onRemoteSwitchModel?: (
+    environmentId: EnvironmentId,
+    serverId: InferenceServerId,
+    modelId: string,
+  ) => void;
+  readonly onRemoteUnloadModel?: (
+    environmentId: EnvironmentId,
+    serverId: InferenceServerId,
+    modelId: string,
+  ) => void;
   readonly onUpdatePolicy: (patch: TaskRoutingPolicyPatch) => void;
   readonly onPreviewRoute: (prompt: string) => void;
   readonly onOpenBenchmark?: () => void;
@@ -61,15 +76,34 @@ export interface TaskModelSwitcherPopoverProps {
 export const TaskModelSwitcherPopover = memo(function TaskModelSwitcherPopover({
   snapshot,
   busy = false,
+  clusterNodes,
+  activeEnvironmentId,
   onRefresh,
   onSwitchModel,
   onUnloadModel,
+  onRemoteSwitchModel,
+  onRemoteUnloadModel,
   onUpdatePolicy,
   onPreviewRoute,
   onOpenBenchmark,
 }: TaskModelSwitcherPopoverProps) {
   const [previewPrompt, setPreviewPrompt] = useState("");
+  const [selectedClusterEnvId, setSelectedClusterEnvId] = useState<EnvironmentId | null>(null);
   const { memory, loadedModels, availableModels, activeModel, policy, latestReceipt } = snapshot;
+
+  const onlineClusterNodes = (clusterNodes ?? []).filter((node) => node.status !== "offline");
+  const hasClusterSwitcher = onlineClusterNodes.length > 1;
+  const inspectedNode = hasClusterSwitcher
+    ? (onlineClusterNodes.find((n) => n.environmentId === selectedClusterEnvId) ??
+      onlineClusterNodes.find((n) => n.environmentId === activeEnvironmentId) ??
+      onlineClusterNodes[0] ??
+      null)
+    : null;
+  const isInspectingRemoteNode =
+    inspectedNode !== null &&
+    (activeEnvironmentId !== undefined
+      ? inspectedNode.environmentId !== activeEnvironmentId
+      : !inspectedNode.isLocalHost);
 
   const hasNvidiaVram =
     memory.platformKind === "nvidia-cuda" &&
@@ -169,6 +203,114 @@ export const TaskModelSwitcherPopover = memo(function TaskModelSwitcherPopover({
           </div>
         ) : null}
       </div>
+
+      {/* Cluster Nodes Switcher (when >1 online node is paired) */}
+      {hasClusterSwitcher && inspectedNode !== null ? (
+        <div
+          data-slot="cluster-nodes-switcher"
+          className="flex flex-col gap-1.5 rounded-lg border border-border bg-muted/40 p-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <ServerIcon className="size-3" aria-hidden />
+              Cluster Nodes
+            </span>
+            <span className="font-mono text-3xs text-muted-foreground">
+              {onlineClusterNodes.length} online
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {onlineClusterNodes.map((node) => {
+              const isSelected = node.environmentId === inspectedNode.environmentId;
+              return (
+                <button
+                  key={node.environmentId}
+                  type="button"
+                  data-slot="cluster-node-tab"
+                  aria-pressed={isSelected}
+                  onClick={() => setSelectedClusterEnvId(node.environmentId)}
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-3xs font-medium transition-colors",
+                    isSelected
+                      ? "border-info/50 bg-info/12 text-info-foreground"
+                      : "border-border bg-card text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span className="size-1.5 rounded-full bg-success" aria-hidden />
+                  <span className="truncate max-w-28">{node.label}</span>
+                  <span className="font-mono opacity-75">
+                    {Math.round(node.memory.availableGb)}G free
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {isInspectingRemoteNode ? (
+            <div className="flex flex-col gap-1 border-t border-border/60 pt-1.5">
+              <div className="flex items-center justify-between font-mono text-3xs text-muted-foreground">
+                <span>{inspectedNode.label} models</span>
+                <span>{inspectedNode.loadedModels.length} loaded</span>
+              </div>
+              {inspectedNode.availableModels.length === 0 ? (
+                <div className="text-3xs text-muted-foreground">
+                  No local models ready on {inspectedNode.label}.
+                </div>
+              ) : (
+                <div className="flex max-h-32 flex-col gap-1 overflow-y-auto">
+                  {inspectedNode.availableModels.map((item) => {
+                    const remoteKey = `${inspectedNode.environmentId}\u0000${item.serverId}\u0000${item.modelId}`;
+                    const isRemoteLoaded = inspectedNode.loadedModels.some(
+                      (m) => m.serverId === item.serverId && m.modelId === item.modelId,
+                    );
+                    return (
+                      <div
+                        key={remoteKey}
+                        className="flex items-center justify-between gap-2 rounded border border-border/70 bg-card px-2 py-1"
+                      >
+                        <span className="truncate font-mono text-2xs">{item.modelId}</span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label={`Load ${item.modelId} on ${inspectedNode.label}`}
+                            disabled={busy || !onRemoteSwitchModel}
+                            onClick={() =>
+                              onRemoteSwitchModel?.(
+                                inspectedNode.environmentId,
+                                item.serverId,
+                                item.modelId,
+                              )
+                            }
+                            className="cursor-pointer rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground hover:bg-accent disabled:opacity-50"
+                          >
+                            Load
+                          </button>
+                          {isRemoteLoaded ? (
+                            <button
+                              type="button"
+                              aria-label={`Unload ${item.modelId} on ${inspectedNode.label}`}
+                              disabled={busy || !onRemoteUnloadModel}
+                              onClick={() =>
+                                onRemoteUnloadModel?.(
+                                  inspectedNode.environmentId,
+                                  item.serverId,
+                                  item.modelId,
+                                )
+                              }
+                              className="cursor-pointer rounded border border-error/30 bg-error-surface px-1.5 py-0.5 font-mono text-3xs font-medium text-error-foreground hover:bg-error/20 disabled:opacity-50"
+                            >
+                              Unload
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Instant 1-Click Local Model Switcher */}
       <div className="flex flex-col gap-1.5">

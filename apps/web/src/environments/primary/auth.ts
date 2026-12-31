@@ -1,15 +1,22 @@
 import { PAIRING_PATH } from "@alstead/contracts/alsteadContract";
 import type {
   AuthBrowserSessionResult,
+  AuthCheckMcpReachabilityResult,
   AuthClientMetadata,
   AuthEnvironmentScope,
   AuthGrantScope,
+  AuthIssueMcpClientResult,
+  AuthMcpClientAccess,
   AuthPairingCredentialResult,
   ServerAuthSessionMethod,
   AuthSessionId,
   AuthSessionState,
 } from "@alstead/contracts";
-import { EnvironmentHttpCommonError, PRIMARY_LOCAL_ENVIRONMENT_ID } from "@alstead/contracts";
+import {
+  EnvironmentHttpCommonError,
+  EnvironmentRateLimitedError,
+  PRIMARY_LOCAL_ENVIRONMENT_ID,
+} from "@alstead/contracts";
 import type { EnvironmentHttpCommonError as EnvironmentHttpCommonErrorType } from "@alstead/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -28,6 +35,8 @@ const PrimaryEnvironmentRequestOperation = Schema.Literals([
   "exchange-bootstrap-credential",
   "fetch-environment-descriptor",
   "create-pairing-credential",
+  "issue-mcp-client",
+  "check-mcp-reachability",
   "list-pairing-links",
   "revoke-pairing-link",
   "list-client-sessions",
@@ -109,6 +118,7 @@ export class PrimaryEnvironmentPairingCredentialRequiredError extends Schema.Tag
 }
 
 const isEnvironmentHttpCommonError = Schema.is(EnvironmentHttpCommonError);
+const isEnvironmentRateLimitedError = Schema.is(EnvironmentRateLimitedError);
 
 export interface ServerPairingLinkRecord {
   readonly id: string;
@@ -199,6 +209,9 @@ export async function fetchSessionState(): Promise<AuthSessionState> {
 function readHttpApiStatus(error: unknown): number | null {
   if (isEnvironmentHttpCommonError(error)) {
     return readEnvironmentHttpErrorStatus(error);
+  }
+  if (isEnvironmentRateLimitedError(error)) {
+    return 429;
   }
   return HttpClientError.isHttpClientError(error) && error.response !== undefined
     ? error.response.status
@@ -376,6 +389,58 @@ export async function createServerPairingCredential(input?: {
   } catch (error) {
     throw PrimaryEnvironmentRequestError.fromCause({
       operation: "create-pairing-credential",
+      cause: error,
+    });
+  }
+}
+
+export async function issueServerMcpClientToken(input: {
+  readonly label: string;
+  readonly access?: AuthMcpClientAccess;
+  readonly ttlDays?: number;
+}): Promise<AuthIssueMcpClientResult> {
+  const trimmedLabel = input.label.trim();
+  try {
+    return await runPrimaryHttp(
+      PrimaryEnvironmentHttpClient.pipe(
+        Effect.flatMap((client) =>
+          client.auth.issueMcpClient({
+            headers: {},
+            payload: {
+              label: trimmedLabel,
+              ...(input.access !== undefined ? { access: input.access } : {}),
+              ...(input.ttlDays !== undefined ? { ttlDays: input.ttlDays } : {}),
+            },
+          }),
+        ),
+      ),
+    );
+  } catch (error) {
+    throw PrimaryEnvironmentRequestError.fromCause({
+      operation: "issue-mcp-client",
+      cause: error,
+    });
+  }
+}
+
+export async function checkServerMcpReachability(
+  origin: string,
+): Promise<AuthCheckMcpReachabilityResult> {
+  const trimmedOrigin = origin.trim();
+  try {
+    return await runPrimaryHttp(
+      PrimaryEnvironmentHttpClient.pipe(
+        Effect.flatMap((client) =>
+          client.auth.checkMcpReachability({
+            headers: {},
+            payload: { origin: trimmedOrigin },
+          }),
+        ),
+      ),
+    );
+  } catch (error) {
+    throw PrimaryEnvironmentRequestError.fromCause({
+      operation: "check-mcp-reachability",
       cause: error,
     });
   }

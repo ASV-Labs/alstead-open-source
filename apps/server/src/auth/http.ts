@@ -10,6 +10,7 @@ import {
   EnvironmentInternalError,
   type EnvironmentInternalErrorReason,
   EnvironmentOperationForbiddenError,
+  EnvironmentRateLimitedError,
   EnvironmentRequestInvalidError,
   type EnvironmentRequestInvalidReason,
   EnvironmentResourceNotFoundError,
@@ -23,9 +24,10 @@ import { parseOAuthScope } from "@alstead/shared/oauthScope";
 import { causeErrorTag } from "@alstead/shared/observability";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { identity } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Cookies from "effect/http/Cookies";
 import * as HttpEffect from "effect/http/HttpEffect";
@@ -33,10 +35,100 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
+import { checkMcpReachability, McpReachabilityProbeDeps } from "./mcpReachability.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/traceRelayRequest.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
 import { verifyRequestDpopProof } from "./dpop.ts";
+
+const MCP_CLIENT_ISSUE_WINDOW_MS = 60_000;
+const MCP_CLIENT_ISSUE_MAX_PER_WINDOW = 20;
+const MCP_REACHABILITY_WINDOW_MS = 60_000;
+const MCP_REACHABILITY_MAX_PER_WINDOW = 15;
+const MAX_RATE_LIMIT_SESSION_BUCKETS = 1_024;
+
+/**
+ * Bounded per-key sliding-window rate limiter that prunes expired session keys
+ * so memory stays bounded across long server uptimes.
+ */
+export class SlidingWindowRateLimiter {
+  private readonly buckets = new Map<string, Array<number>>();
+  private readonly windowMs: number;
+  private readonly maxPerWindow: number;
+  private readonly maxBuckets: number;
+  private lastSweepMs = 0;
+
+  constructor(options: {
+    readonly windowMs: number;
+    readonly maxPerWindow: number;
+    readonly maxBuckets?: number;
+  }) {
+    this.windowMs = options.windowMs;
+    this.maxPerWindow = options.maxPerWindow;
+    this.maxBuckets = options.maxBuckets ?? MAX_RATE_LIMIT_SESSION_BUCKETS;
+  }
+
+  get size(): number {
+    return this.buckets.size;
+  }
+
+  pruneExpired(nowMs: number): number {
+    const cutoff = nowMs - this.windowMs;
+    let removed = 0;
+    for (const [key, timestamps] of this.buckets) {
+      const recent = timestamps.filter((timestamp) => timestamp > cutoff);
+      if (recent.length === 0) {
+        this.buckets.delete(key);
+        removed += 1;
+      } else if (recent.length !== timestamps.length) {
+        this.buckets.set(key, recent);
+      }
+    }
+    this.lastSweepMs = nowMs;
+    return removed;
+  }
+
+  consume(
+    key: string,
+    nowMs: number,
+  ): { readonly allowed: true } | { readonly allowed: false; readonly retryAfterSeconds: number } {
+    if (nowMs < this.lastSweepMs) {
+      this.lastSweepMs = nowMs;
+    } else if (this.buckets.size > 0 && nowMs - this.lastSweepMs >= this.windowMs) {
+      this.pruneExpired(nowMs);
+    }
+
+    const cutoff = nowMs - this.windowMs;
+    const prior = this.buckets.get(key);
+    const recent = prior ? prior.filter((timestamp) => timestamp > cutoff) : [];
+    // Delete first so empty keys are never retained and re-insertion refreshes LRU order.
+    this.buckets.delete(key);
+
+    if (recent.length >= this.maxPerWindow) {
+      this.buckets.set(key, recent);
+      const oldest = recent[0] ?? nowMs;
+      const maxRetryAfterSeconds = Math.max(1, Math.ceil(this.windowMs / 1000));
+      const retryAfterSeconds = Math.min(
+        maxRetryAfterSeconds,
+        Math.max(1, Math.ceil((oldest + this.windowMs - nowMs) / 1000)),
+      );
+      return { allowed: false, retryAfterSeconds };
+    }
+
+    if (this.buckets.size >= this.maxBuckets) {
+      this.pruneExpired(nowMs);
+      while (this.buckets.size >= this.maxBuckets) {
+        const oldestKey = this.buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.buckets.delete(oldestKey);
+      }
+    }
+
+    recent.push(nowMs);
+    this.buckets.set(key, recent);
+    return { allowed: true };
+  }
+}
 
 const CREDENTIAL_RESPONSE_HEADERS = {
   "cache-control": "no-store",
@@ -265,6 +357,43 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const sessions = yield* SessionStore.SessionStore;
+    const reachabilityDepsOption = yield* Effect.serviceOption(McpReachabilityProbeDeps);
+    const mcpClientIssueLimiter = new SlidingWindowRateLimiter({
+      windowMs: MCP_CLIENT_ISSUE_WINDOW_MS,
+      maxPerWindow: MCP_CLIENT_ISSUE_MAX_PER_WINDOW,
+    });
+    const mcpReachabilityLimiter = new SlidingWindowRateLimiter({
+      windowMs: MCP_REACHABILITY_WINDOW_MS,
+      maxPerWindow: MCP_REACHABILITY_MAX_PER_WINDOW,
+    });
+
+    const consumeRateLimitQuota = (
+      limiter: SlidingWindowRateLimiter,
+      sessionId: string,
+      reason: "mcp_client_rate_limited" | "mcp_reachability_rate_limited",
+    ) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const decision = limiter.consume(sessionId, now);
+        if (!decision.allowed) {
+          const traceId = yield* currentEnvironmentTraceId;
+          yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+            Effect.succeed(
+              HttpServerResponse.setHeader(
+                response,
+                "retry-after",
+                String(decision.retryAfterSeconds),
+              ),
+            ),
+          );
+          return yield* new EnvironmentRateLimitedError({
+            code: "rate_limited",
+            reason,
+            retryAfterSeconds: decision.retryAfterSeconds,
+            traceId,
+          });
+        }
+      });
 
     return handlers
       .handle(
@@ -525,6 +654,74 @@ export const layer = HttpApiBuilder.group(
             failEnvironmentInternal("client_session_revoke_failed", error),
           ),
         ),
+      )
+      .handle(
+        "issueMcpClient",
+        Effect.fn("environment.auth.issueMcpClient")(
+          function* (args) {
+            yield* annotateEnvironmentRequest(args.endpoint.name);
+            const session = yield* requireEnvironmentScope(AuthAccessWriteScope);
+            const access = args.payload.access ?? "read-only";
+            for (const requiredScope of EnvironmentAuth.mcpClientScopes(access)) {
+              if (!session.scopes.has(requiredScope)) {
+                return yield* failEnvironmentScopeRequired(requiredScope);
+              }
+            }
+            yield* consumeRateLimitQuota(
+              mcpClientIssueLimiter,
+              session.sessionId,
+              "mcp_client_rate_limited",
+            );
+            yield* appendCredentialResponseHeaders;
+            const issued = yield* serverAuth.issueMcpClientSession({
+              label: args.payload.label,
+              access,
+              client: { deviceType: "bot" },
+              ...(args.payload.ttlDays === undefined
+                ? {}
+                : { ttl: Duration.days(args.payload.ttlDays) }),
+            });
+            yield* Effect.logInfo("Issued MCP client token", {
+              sessionId: issued.sessionId,
+              label: args.payload.label,
+              access,
+              issuerSessionId: session.sessionId,
+              expiresAt: DateTime.formatIso(issued.expiresAt),
+            });
+            return {
+              sessionId: issued.sessionId,
+              label: args.payload.label,
+              access,
+              token: issued.token,
+              expiresAt: issued.expiresAt,
+            };
+          },
+          Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
+            failEnvironmentInternal("mcp_client_issuance_failed", error),
+          ),
+        ),
+      )
+      .handle(
+        "checkMcpReachability",
+        Effect.fn("environment.auth.checkMcpReachability")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          const session = yield* requireEnvironmentScope(AuthAccessReadScope);
+          yield* consumeRateLimitQuota(
+            mcpReachabilityLimiter,
+            session.sessionId,
+            "mcp_reachability_rate_limited",
+          );
+          yield* appendCredentialResponseHeaders;
+          return yield* checkMcpReachability(
+            args.payload.origin,
+            Option.getOrUndefined(reachabilityDepsOption),
+          ).pipe(
+            Effect.catchTags({
+              McpReachabilityInvalidOriginError: () =>
+                failEnvironmentInvalidRequest("invalid_origin"),
+            }),
+          );
+        }),
       );
   }),
 );

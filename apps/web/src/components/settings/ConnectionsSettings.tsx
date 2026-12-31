@@ -102,6 +102,8 @@ import { GitHubRoutingSettings } from "./GitHubRoutingSettings";
 import { Input } from "../ui/input";
 import { AlsteadBoardSyncSettings } from "./AlsteadBoardSyncSettings";
 import { CoworkSettingsSection } from "./CoworkSettingsSection";
+import { ExternalAgentConnectDialog } from "./ExternalAgentConnectDialog";
+import { ExternalAgentSystemsSection } from "./ExternalAgentSystemsSection";
 import { CommandShortcut } from "../ui/command";
 import {
   Autocomplete,
@@ -204,6 +206,7 @@ import {
   type ServerUpdateTarget,
 } from "../ServerUpdateAction";
 import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectList";
+import { ComputeClusterPanel } from "../cloud/ComputeClusterPanel";
 import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
 import {
   resolveShortcutCommand,
@@ -1521,6 +1524,7 @@ function SavedBackendListRow({
 }: SavedBackendListRowProps) {
   const [routesOpen, setRoutesOpen] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
+  const [externalAgentOpen, setExternalAgentOpen] = useState(false);
   const environmentId = environment.environmentId;
   const unsupported = environment.connection.phase === "unsupported";
   const enabled = environment.entry.enabled && !unsupported;
@@ -1558,7 +1562,7 @@ function SavedBackendListRow({
       toastManager.add({
         type: "success",
         title: "MCP URL copied",
-        description: `Add it to an agent, e.g. claude mcp add --transport http t3 ${url}`,
+        description: `Add it to an agent, e.g. claude mcp add --transport http alstead-workshop ${url}`,
       });
     },
     onError: (error) => {
@@ -1802,7 +1806,12 @@ function SavedBackendListRow({
             {routesOpen ? "Hide routes" : "Routes"}
           </MenuItem>
           {mcpUrl ? (
-            <MenuItem onClick={() => copyMcpUrl(mcpUrl, { url: mcpUrl })}>Copy MCP URL</MenuItem>
+            <>
+              <MenuItem onClick={() => setExternalAgentOpen(true)}>
+                Connect external agent…
+              </MenuItem>
+              <MenuItem onClick={() => copyMcpUrl(mcpUrl, { url: mcpUrl })}>Copy MCP URL</MenuItem>
+            </>
           ) : null}
           {errorTraceId ? (
             <MenuItem onClick={() => copyTraceId(errorTraceId)}>Copy trace ID</MenuItem>
@@ -1813,6 +1822,15 @@ function SavedBackendListRow({
           </MenuItem>
         </MenuPopup>
       </Menu>
+      {mcpUrl ? (
+        <ExternalAgentConnectDialog
+          open={externalAgentOpen}
+          onOpenChange={setExternalAgentOpen}
+          environmentLabel={environment.label}
+          mcpUrl={mcpUrl}
+          canIssueToken={false}
+        />
+      ) : null}
     </EnvironmentRow>
   );
 }
@@ -2204,6 +2222,28 @@ export function ConnectionsSettings() {
   const desktopServerExposureState = desktopNetworkAccess.data?.serverExposureState ?? null;
   const desktopAdvertisedEndpoints =
     desktopNetworkAccess.data?.advertisedEndpoints ?? EMPTY_ADVERTISED_ENDPOINTS;
+  const primaryRelayHttpsBaseUrl = useMemo(() => {
+    if (primaryEnvironmentId === null) return null;
+    const url =
+      relayDiscoveryState.environments.get(primaryEnvironmentId)?.environment.endpoint.httpBaseUrl;
+    return url && url.startsWith("https://") ? url : null;
+  }, [primaryEnvironmentId, relayDiscoveryState.environments]);
+  const primaryAdvertisedHttpsBaseUrl = useMemo(() => {
+    if (primaryRelayHttpsBaseUrl) return primaryRelayHttpsBaseUrl;
+    return (
+      desktopAdvertisedEndpoints.find(
+        (endpoint) =>
+          endpoint.status !== "unavailable" && endpoint.httpBaseUrl.startsWith("https://"),
+      )?.httpBaseUrl ?? null
+    );
+  }, [desktopAdvertisedEndpoints, primaryRelayHttpsBaseUrl]);
+  const primaryFallbackBaseUrl = useMemo(
+    () =>
+      desktopAdvertisedEndpoints[0]?.httpBaseUrl ??
+      primaryEnvironment?.displayUrl ??
+      (typeof window !== "undefined" ? window.location.origin : null),
+    [desktopAdvertisedEndpoints, primaryEnvironment?.displayUrl],
+  );
   const desktopServerExposureError =
     desktopServerExposureMutationError ?? desktopNetworkAccess.error;
   const desktopAccessManagementError =
@@ -2228,6 +2268,19 @@ export function ConnectionsSettings() {
       ),
     );
   }, [authAccessChanges.data]);
+  const externalAgentSessionItems = useMemo(
+    () =>
+      desktopClientSessions.map((clientSession) => ({
+        sessionId: clientSession.sessionId,
+        subject: clientSession.subject,
+        scopes: clientSession.scopes,
+        label: clientSession.client.label ?? null,
+        connected: clientSession.connected,
+        lastConnectedAt: clientSession.lastConnectedAt,
+        expiresAt: clientSession.expiresAt,
+      })),
+    [desktopClientSessions],
+  );
   const isLocalBackendNetworkAccessible = desktopBridge
     ? desktopServerExposureState?.mode === "network-accessible"
     : currentAuthPolicy === "remote-reachable";
@@ -3642,6 +3695,24 @@ export function ConnectionsSettings() {
             ) : null}
           </SettingsSection>
 
+          {primaryEnvironment ? (
+            <ExternalAgentSystemsSection
+              key={primaryEnvironment.environmentId}
+              environmentId={primaryEnvironment.environmentId}
+              environmentLabel={
+                primaryEnvironment.label ?? (desktopBridge ? "This computer" : "Host computer")
+              }
+              advertisedHttpsBaseUrl={primaryAdvertisedHttpsBaseUrl}
+              fallbackBaseUrl={primaryFallbackBaseUrl}
+              clientSessions={externalAgentSessionItems}
+              revokingClientSessionId={revokingDesktopClientSessionId}
+              onRevokeClientSession={handleRevokeDesktopClientSession}
+              canReadAccess={canReadAccess}
+              canWriteAccess={canWriteAccess}
+              delegatableScopes={currentSessionScopes}
+            />
+          ) : null}
+
           {canReadAccess || canWriteAccess ? (
             <FoldedSettingsSection
               id="authorized-clients"
@@ -4073,6 +4144,8 @@ export function ConnectionsSettings() {
           savedEnvironments={savedEnvironments}
         />
       </SettingsSection>
+      {/* Local-first Compute Cluster management (accessible to all users without cloud sign-in) */}
+      <ComputeClusterPanel />
       {hasCloudPublicConfig() ? (
         <RemoveT3ConnectEnvironmentDialog
           environmentLabel={pendingT3ConnectRemoval?.label ?? null}

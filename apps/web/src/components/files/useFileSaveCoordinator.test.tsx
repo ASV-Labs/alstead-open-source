@@ -4,11 +4,12 @@ import { act, StrictMode } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-const { writeFile, confirmFile, readScope, getUnsavedFile } = vi.hoisted(() => ({
+const { writeFile, confirmFile, readScope, getUnsavedFile, getFileContents } = vi.hoisted(() => ({
   writeFile: vi.fn(),
   confirmFile: vi.fn(),
   readScope: vi.fn(),
   getUnsavedFile: vi.fn(),
+  getFileContents: vi.fn(),
 }));
 vi.mock("~/state/projects", () => ({ projectEnvironment: { writeFile: {} } }));
 vi.mock("~/state/session", () => ({
@@ -18,6 +19,7 @@ vi.mock("~/state/session", () => ({
 vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => writeFile }));
 vi.mock("./projectFilesQueryState", () => ({
   confirmProjectFileQueryData: confirmFile,
+  getProjectFileContents: getFileContents,
   getUnsavedProjectFileQueryData: getUnsavedFile,
 }));
 
@@ -65,6 +67,7 @@ beforeEach(() => {
   confirmFile.mockReset();
   readScope.mockReset().mockReturnValue(true);
   getUnsavedFile.mockReset().mockReturnValue(null);
+  getFileContents.mockReset().mockReturnValue(undefined);
   onPendingChange.mockReset();
 });
 

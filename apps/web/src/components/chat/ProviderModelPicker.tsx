@@ -81,6 +81,10 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   model: string;
   selectedModels?: ReadonlyArray<{ instanceId: ProviderInstanceId; model: string }>;
   onToggleModel?: (instanceId: ProviderInstanceId, model: string) => void;
+  compareMode?: boolean;
+  onToggleCompareMode?: (enabled: boolean) => void;
+  maxCompareTargets?: number;
+  compareDisabledReason?: string | null;
   lockedProvider: ProviderDriverKind | null;
   lockedContinuationGroupKey?: string | null;
   /** Instance entries rendered in the sidebar + used to resolve display name. */
@@ -360,6 +364,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               <span className="truncate">{localPlace}</span>
             </span>
           ) : null}
+          {props.compareMode ? (
+            <Badge variant="secondary" size="sm">
+              Compare ({props.selectedModels?.length ?? 0})
+            </Badge>
+          ) : null}
           {selectedModel?.isUnavailable && !selectedEntries && props.triggerLabel === undefined ? (
             <Badge variant="outline" size="sm">
               Unavailable
@@ -384,6 +393,14 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           activeInstanceId={activeInstanceId}
           model={props.model}
           {...(props.selectedModels !== undefined ? { selectedModels: props.selectedModels } : {})}
+          {...(props.compareMode !== undefined ? { compareMode: props.compareMode } : {})}
+          {...(props.onToggleCompareMode ? { onToggleCompareMode: props.onToggleCompareMode } : {})}
+          {...(props.maxCompareTargets !== undefined
+            ? { maxCompareTargets: props.maxCompareTargets }
+            : {})}
+          {...(props.compareDisabledReason !== undefined
+            ? { compareDisabledReason: props.compareDisabledReason }
+            : {})}
           {...(props.onToggleModel
             ? {
                 onToggleModel: (instanceId: ProviderInstanceId, model: string) => {
