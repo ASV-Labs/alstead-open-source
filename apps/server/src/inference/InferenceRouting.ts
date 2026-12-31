@@ -15,7 +15,10 @@ import type {
   InferenceApiProtocol,
   InferenceServerConfig,
   InferenceServerId,
+  InferenceServerSnapshot,
+  LoadedLocalModel,
   ServerSettings,
+  UnifiedMemoryTelemetry,
 } from "@alstead/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -27,6 +30,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 
 import * as Settings from "../serverSettings.ts";
+import { evaluateMemoryFitGuardrail, type MemoryFitVerdict } from "./InferenceAdmission.ts";
 import * as InferenceServerRegistry from "./InferenceServerRegistry.ts";
 
 const MAX_RESPONSE_AFFINITIES = 4_096;
@@ -456,6 +460,89 @@ export interface RouteRequest {
   readonly contextTokens: number;
 }
 
+export interface LocalCapacityCandidateInput {
+  readonly snapshots: ReadonlyArray<InferenceServerSnapshot>;
+  readonly memory: UnifiedMemoryTelemetry;
+  readonly loadedModels: ReadonlyArray<LoadedLocalModel>;
+  readonly preferredModelId?: string;
+  readonly requiredContextTokens?: number;
+  readonly requireVision?: boolean;
+  readonly isAllowed?: (serverId: InferenceServerId, modelId: string) => boolean;
+}
+
+export interface LocalCapacityCandidate {
+  readonly serverId: InferenceServerId;
+  readonly modelId: string;
+  readonly alreadyResident: boolean;
+  readonly queueDepth: number;
+  readonly verdict: MemoryFitVerdict;
+  readonly score: number;
+}
+
+/**
+ * Pure capacity-aware ranking across local inference servers on this host.
+ * Prefers: fit=true > verdict="allow" > alreadyResident > lower queueDepth > higher headroom.
+ */
+export function rankLocalCapacityCandidates(
+  input: LocalCapacityCandidateInput,
+): ReadonlyArray<LocalCapacityCandidate> {
+  const residentKeys = new Set(
+    input.loadedModels.map((item) => `${item.serverId}\u0000${item.modelId}`),
+  );
+  const candidates: Array<LocalCapacityCandidate> = [];
+
+  for (const server of input.snapshots) {
+    if (!server.enabled || server.status !== "ready") continue;
+    const queueDepth =
+      (server.load?.running ?? 0) +
+      (server.load?.waiting ?? 0) +
+      (server.gatewayQueue?.waiting.length ?? 0);
+
+    for (const model of server.models) {
+      if (input.preferredModelId !== undefined && model.id !== input.preferredModelId) {
+        continue;
+      }
+      if (input.requireVision === true && model.capabilities?.image?.supported !== true) {
+        continue;
+      }
+      if (input.isAllowed !== undefined && !input.isAllowed(server.id, model.id)) {
+        continue;
+      }
+      const alreadyResident = residentKeys.has(`${server.id}\u0000${model.id}`);
+      const verdict = evaluateMemoryFitGuardrail({
+        model,
+        memory: input.memory,
+        ...(input.requiredContextTokens !== undefined
+          ? { contextTokens: input.requiredContextTokens }
+          : {}),
+        alreadyResident,
+      });
+
+      const verdictScore = verdict.action === "allow" ? 1_000 : verdict.action === "warn" ? 300 : 0;
+      const residencyBonus = alreadyResident ? 250 : 0;
+      const queuePenalty = queueDepth * 60;
+      const headroomBonus = Math.min(
+        200,
+        Math.max(-200, verdict.availableHeadroomGb - verdict.estimatedRequiredGb),
+      );
+      const score = Number(
+        (verdictScore + residencyBonus + headroomBonus - queuePenalty).toFixed(2),
+      );
+
+      candidates.push({
+        serverId: server.id,
+        modelId: model.id,
+        alreadyResident,
+        queueDepth,
+        verdict,
+        score,
+      });
+    }
+  }
+
+  return candidates.toSorted((a, b) => b.score - a.score);
+}
+
 export class InferenceRouting extends Context.Service<
   InferenceRouting,
   {
@@ -485,6 +572,14 @@ export class InferenceRouting extends Context.Service<
       serverId: InferenceServerId,
       model?: string,
     ) => Effect.Effect<CircuitSnapshot>;
+    /** Ranks ready local server/model candidates by live memory headroom, residency, and circuit health. */
+    readonly rankCapacityCandidates?: (input: {
+      readonly memory: UnifiedMemoryTelemetry;
+      readonly loadedModels: ReadonlyArray<LoadedLocalModel>;
+      readonly preferredModelId?: string;
+      readonly requiredContextTokens?: number;
+      readonly requireVision?: boolean;
+    }) => Effect.Effect<ReadonlyArray<LocalCapacityCandidate>>;
   }
 >()("@alstead/server/inference/InferenceRouting") {}
 
@@ -679,6 +774,33 @@ export const makeWith = (options: Omit<CircuitBreakerOptions, "nowMs"> = {}) =>
       return breaker.getState(key, now);
     });
 
+    const rankCapacityCandidates = Effect.fn("InferenceRouting.rankCapacityCandidates")(
+      function* (input: {
+        readonly memory: UnifiedMemoryTelemetry;
+        readonly loadedModels: ReadonlyArray<LoadedLocalModel>;
+        readonly preferredModelId?: string;
+        readonly requiredContextTokens?: number;
+        readonly requireVision?: boolean;
+      }) {
+        const [now, snapshots] = yield* Effect.all([Clock.currentTimeMillis, registry.current], {
+          concurrency: "unbounded",
+        });
+        return rankLocalCapacityCandidates({
+          snapshots,
+          memory: input.memory,
+          loadedModels: input.loadedModels,
+          ...(input.preferredModelId !== undefined
+            ? { preferredModelId: input.preferredModelId }
+            : {}),
+          ...(input.requiredContextTokens !== undefined
+            ? { requiredContextTokens: input.requiredContextTokens }
+            : {}),
+          ...(input.requireVision !== undefined ? { requireVision: input.requireVision } : {}),
+          isAllowed: (serverId, modelId) => isCircuitAllowed(serverId, modelId, now),
+        });
+      },
+    );
+
     return InferenceRouting.of({
       plan,
       rememberResponse,
@@ -686,6 +808,7 @@ export const makeWith = (options: Omit<CircuitBreakerOptions, "nowMs"> = {}) =>
       recordSuccess,
       recordFailure,
       circuitState,
+      rankCapacityCandidates,
     });
   });
 

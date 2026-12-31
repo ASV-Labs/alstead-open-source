@@ -1177,6 +1177,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "compute-cluster",
+    title: "Compute Cluster & LAN Model Sync",
+    to: "/settings/connections",
+    targetId: "remote-environments",
+    searchTerms: [
+      "pooled memory cluster load unload remote node lan peer model sync capacity routing",
+    ],
+  },
+  {
     id: "load-balancing",
     title: "Load balancing",
     to: "/settings/connections",
@@ -1205,8 +1214,31 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: "Local models",
     to: "/settings/local-models",
     searchTerms: [
-      "ollama lm studio offline private gpu memory hardware recommend install qwen gemma gpt-oss llama",
+      "ollama lm studio mlx offline private gpu memory hardware recommend install qwen gemma gpt-oss llama tok/s",
     ],
+  },
+  {
+    id: "local-model-benchmarks",
+    title: "Benchmarks",
+    to: "/settings/local-models",
+    targetId: "local-models",
+    searchTerms: [
+      "local model benchmarking speed coding tools long doc everyday vision stop resume tok/s",
+    ],
+  },
+  {
+    id: "local-models-abliterated",
+    title: "Abliterated / Uncensored models",
+    to: "/settings/local-models",
+    targetId: "local-models",
+    searchTerms: ["abliterated uncensored provenance hardware graded catalog"],
+  },
+  {
+    id: "local-models-trending",
+    title: "Popular right now feed",
+    to: "/settings/local-models",
+    targetId: "local-models",
+    searchTerms: ["trending hugging face ollama opt-out local models"],
   },
   {
     id: "archive",

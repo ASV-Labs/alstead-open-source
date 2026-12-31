@@ -1198,4 +1198,67 @@ describe("InferenceServerRegistry — Responses API 400 guard, preflight health 
         ]);
       }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped),
   );
+
+  it.effect(
+    "handles clean Ollama unload (including /api/chat fallback) and skips unsupported/disabled local engines",
+    () =>
+      Effect.gen(function* () {
+        const client = yield* HttpClient.HttpClient;
+        const chatFallbackPaths: Array<string> = [];
+        const ollamaChatOnly = yield* stubServer((request) => {
+          chatFallbackPaths.push(`${request.method} ${request.path}`);
+          if (request.method === "POST" && request.path === "/api/generate") {
+            return { status: 400, json: { error: "model does not support generate" } };
+          }
+          if (request.method === "POST" && request.path === "/api/chat") {
+            const parsed = JSON.parse(request.body) as { keep_alive?: number; model?: string };
+            expect(parsed).toEqual({ model: "qwen3:8b", messages: [], keep_alive: 0 });
+            return { status: 200, json: { done: true } };
+          }
+          return undefined;
+        });
+
+        const fallbackRes = yield* InferenceServerRegistry.unloadOllamaModel(
+          client,
+          `http://127.0.0.1:${ollamaChatOnly.port}`,
+          "",
+          rtx,
+          "qwen3:8b",
+        );
+        expect(fallbackRes.unloaded).toBe(true);
+        expect(chatFallbackPaths).toEqual(["POST /api/generate", "POST /api/chat"]);
+
+        const llamaCppSeen: Array<string> = [];
+        const llamaCpp = yield* stubServer((request) => {
+          llamaCppSeen.push(`${request.method} ${request.path}`);
+          if (request.method === "GET" && request.path === "/v1/models") {
+            return { json: { data: [{ id: "qwen3.gguf", owned_by: "llamacpp" }] } };
+          }
+          if (request.method === "GET" && request.path === "/slots") {
+            return { json: [{ id: 0 }] };
+          }
+          return undefined;
+        });
+
+        const disabledId = InferenceServerId.make("disabled-srv");
+        const reg = yield* makeRegistry({
+          [rtx]: { baseUrl: `http://127.0.0.1:${llamaCpp.port}/v1`, apiKey: "", enabled: true },
+          [disabledId]: {
+            baseUrl: "http://127.0.0.1:11434/v1",
+            apiKey: "",
+            enabled: false,
+          },
+        });
+        yield* reg.refresh();
+
+        const disabledUnload = yield* reg.unloadModel(disabledId, "qwen3:8b");
+        expect(disabledUnload.unloaded).toBe(false);
+        expect(disabledUnload.message).toContain("disabled");
+
+        const llamaUnload = yield* reg.unloadModel(rtx, "qwen3.gguf");
+        expect(llamaUnload.unloaded).toBe(false);
+        expect(llamaUnload.message).toContain("llama.cpp");
+        expect(llamaCppSeen.some((p) => p.includes("/api/generate"))).toBe(false);
+      }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped),
+  );
 });

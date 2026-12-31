@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Queries os.totalmem/os.freemem/os.arch for host Unified Memory telemetry.
+// @effect-diagnostics nodeBuiltinImport:off - Queries os/child_process/fs for host telemetry and isolated coding benchmark execution.
 /**
  * LocalComputeTelemetry — live compute & JEV routing telemetry for Workshop's LocalComputeBar.
  *
@@ -11,12 +11,23 @@
  * - Active `TaskRoutingPolicy`, `activeModel`, and latest immutable `RoutingReceipt` from
  *   `TaskModelRouter`
  * - Instant 1-click actions: `switchLocalModel`, `unloadModel`, `updatePolicy`, and `routeTask`.
+ * - 6-category real-work benchmarks (`speed`, `coding`, `tools`, `long_doc`, `everyday`, `vision`)
+ *   with isolated child-process coding evaluation, stop/resume, and per-computer persistence.
  *
  * @module inference/LocalComputeTelemetry
  */
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import {
+  BENCHMARK_CATEGORIES,
+  type BenchmarkCategory,
+  type BenchmarkCategoryResult,
+  type BenchmarkRunIdInput,
+  type BenchmarkRunState,
   INTEL_MAC_COMPUTE_ADVISORY,
   type ActiveLocalModelSelection,
   type AvailableLocalModel,
@@ -25,6 +36,8 @@ import {
   type ComputePlatformKind,
   type InferenceServerId,
   type InferenceServerSnapshot,
+  type ListBenchmarkHistoryInput,
+  type ListBenchmarkHistoryResult,
   type LoadedLocalModel,
   type LocalComputeTelemetrySnapshot,
   type LocalModelBenchmarkEntry,
@@ -34,6 +47,7 @@ import {
   type RouteTaskInput,
   type RouteTaskResult,
   type RoutingReceipt,
+  type StartBenchmarkRunInput,
   type SwitchLocalModelInput,
   type SwitchLocalModelResult,
   type TaskLane,
@@ -53,11 +67,14 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
+import * as BenchmarkHistoryStore from "../persistence/BenchmarkHistoryStore.ts";
 import * as InferenceRequests from "../persistence/InferenceRequests.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ComputerHardware from "../resourceTelemetry/ComputerHardware.ts";
@@ -360,6 +377,17 @@ export interface BenchmarkLaneCandidate {
   readonly tokensPerSecond: number | null;
   readonly sizeBytes?: number;
   readonly vision?: boolean;
+  readonly categoryResults?: ReadonlyArray<BenchmarkCategoryResult>;
+}
+
+function categoryScore(
+  candidate: BenchmarkLaneCandidate,
+  category: BenchmarkCategory,
+): number | undefined {
+  const found = candidate.categoryResults?.find(
+    (entry) => entry.category === category && entry.status === "ok" && entry.score !== null,
+  );
+  return found?.score ?? undefined;
 }
 
 function isBenchmarkCodingModel(modelId: string): boolean {
@@ -394,9 +422,16 @@ function scoreBenchmarkCandidateForLane(lane: TaskLane, candidate: BenchmarkLane
   const coding = isBenchmarkCodingModel(candidate.modelId);
   const reasoning = isBenchmarkReasoningModel(candidate.modelId);
 
+  const speedScore = categoryScore(candidate, "speed");
+  const codingScore = categoryScore(candidate, "coding");
+  const toolsScore = categoryScore(candidate, "tools");
+  const longDocScore = categoryScore(candidate, "long_doc");
+  const everydayScore = categoryScore(candidate, "everyday");
+  const visionScore = categoryScore(candidate, "vision");
+
   switch (lane) {
     case "vision": {
-      let score = 0;
+      let score = visionScore !== undefined ? visionScore * 1.5 : 0;
       if (candidate.vision === true) score += 50;
       score += Math.min(tps, 150) * 0.6;
       score -= Math.min(ttft, 5_000) / 100;
@@ -408,6 +443,8 @@ function scoreBenchmarkCandidateForLane(lane: TaskLane, candidate: BenchmarkLane
       // Cap decode speed contribution at 100 tok/s so a heavy 17GB+ coding MoE does not crowd out
       // a compact fast-TTFT quick model.
       let score = Math.min(tps, 100) * 1.2;
+      if (speedScore !== undefined) score += speedScore * 0.6;
+      if (everydayScore !== undefined) score += everydayScore * 0.4;
       score -= Math.min(ttft, 5_000) / 25;
       if (sizeGb <= 9) score += 75;
       else if (sizeGb <= 14) score += 20;
@@ -418,7 +455,12 @@ function scoreBenchmarkCandidateForLane(lane: TaskLane, candidate: BenchmarkLane
       return score;
     }
     case "code": {
-      let score = coding ? 160 : 0;
+      let score =
+        codingScore !== undefined || toolsScore !== undefined
+          ? (codingScore ?? 0) * 1.4 + (toolsScore ?? 0) * 0.7 + (coding ? 40 : 0)
+          : coding
+            ? 160
+            : 0;
       score += Math.min(tps, 120) * 0.9;
       if (sizeGb >= 8 && sizeGb <= 28) score += 45;
       else if (sizeGb > 28) score += 20;
@@ -427,7 +469,11 @@ function scoreBenchmarkCandidateForLane(lane: TaskLane, candidate: BenchmarkLane
       return score;
     }
     case "deep": {
-      let score = Math.min(sizeGb, 80) * 3.5;
+      let score =
+        longDocScore !== undefined || codingScore !== undefined || everydayScore !== undefined
+          ? (longDocScore ?? 0) * 1.1 + (codingScore ?? 0) * 0.7 + (everydayScore ?? 0) * 0.5
+          : 0;
+      score += Math.min(sizeGb, 80) * 3.5;
       if (reasoning) score += 110;
       if (coding) score += 15;
       score += Math.min(tps, 100) * 0.25;
@@ -812,6 +858,791 @@ async function runStreamingChatBenchmark(input: {
   }
 }
 
+// Deterministic 1x1 PNG (valid PNG header + IHDR + IDAT + IEND) for vision capability checks.
+const VISION_BENCHMARK_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+const CODING_BENCHMARK_PROMPT =
+  "Write a plain JavaScript function named mergeIntervals(intervals) (no TypeScript types, no imports, no exports) that merges overlapping [start, end] intervals and returns them sorted by start. Wrap only the function in a ```js code block.";
+
+const EVERYDAY_BENCHMARK_PROMPT =
+  'Reply with ONLY a valid JSON object (no markdown fences, no extra text) having exactly two keys: "items" (an array of 3 distinct fruits excluding apple and banana) and "count" (number 3).';
+
+const LONG_DOC_NEEDLES = {
+  codename: "AURORA-7",
+  port: "9443",
+  owner: "Elena Vance",
+} as const;
+
+function buildLongDocBenchmarkPrompt(): string {
+  const fillerSection =
+    "System telemetry log entry: node capacity balanced across primary compute workers, memory headroom verified within safe operational threshold, heartbeat interval nominal, disk cache clean, queue latency under budget. ";
+  const prefix = fillerSection.repeat(42);
+  const middle = fillerSection.repeat(42);
+  const suffix = fillerSection.repeat(42);
+  return [
+    "Read the following engineering dossier carefully and extract three exact facts.",
+    prefix,
+    `FACT 1 — PROJECT_CODENAME: ${LONG_DOC_NEEDLES.codename}`,
+    middle,
+    `FACT 2 — FAILOVER_PORT: ${LONG_DOC_NEEDLES.port}`,
+    suffix,
+    `FACT 3 — PRIMARY_OWNER: ${LONG_DOC_NEEDLES.owner}`,
+    'Reply ONLY with a JSON object containing keys "codename", "port", and "owner" matching those exact values.',
+  ].join("\n");
+}
+
+const TOOLS_BENCHMARK_SCHEMA = [
+  {
+    type: "function",
+    function: {
+      name: "lookup_calendar_event",
+      description: "Look up calendar events on a given YYYY-MM-DD date.",
+      parameters: {
+        type: "object",
+        properties: {
+          date: { type: "string", description: "Date in YYYY-MM-DD format" },
+        },
+        required: ["date"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "send_email",
+      description: "Send an email message.",
+      parameters: {
+        type: "object",
+        properties: {
+          to: { type: "string" },
+          subject: { type: "string" },
+        },
+        required: ["to", "subject"],
+      },
+    },
+  },
+] as const;
+
+const CodingRunnerResultSchema = Schema.fromJsonString(
+  Schema.Struct({
+    passed: Schema.Number,
+    total: Schema.Number,
+    error: Schema.optional(Schema.String),
+  }),
+);
+const decodeCodingRunnerResult = Schema.decodeUnknownSync(CodingRunnerResultSchema);
+
+const EverydayOutputSchema = Schema.fromJsonString(
+  Schema.Struct({
+    items: Schema.Array(Schema.String),
+    count: Schema.Number,
+  }),
+);
+const decodeEverydayOutput = Schema.decodeUnknownSync(EverydayOutputSchema);
+
+const LongDocOutputSchema = Schema.fromJsonString(
+  Schema.Struct({
+    codename: Schema.optional(Schema.String),
+    port: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
+    owner: Schema.optional(Schema.String),
+  }),
+);
+const decodeLongDocOutput = Schema.decodeUnknownSync(LongDocOutputSchema);
+
+const ToolsArgsSchema = Schema.fromJsonString(
+  Schema.Struct({ date: Schema.optional(Schema.String) }),
+);
+const decodeToolsArgs = Schema.decodeUnknownSync(ToolsArgsSchema);
+
+const ISOLATED_CODING_RUNNER = [
+  "const _stdin = process.stdin;",
+  "const _stdoutWrite = process.stdout.write.bind(process.stdout);",
+  "for (const k of ['getBuiltinModule', 'binding', '_linkedBinding', 'dlopen', 'mainModule', 'exit', 'kill', 'abort']) {",
+  "  try { Object.defineProperty(process, k, { value: undefined, writable: false, configurable: false }); } catch { try { delete process[k]; } catch {} }",
+  "}",
+  "for (const g of ['process', 'fetch', 'require']) {",
+  "  try { Object.defineProperty(globalThis, g, { value: undefined, writable: false, configurable: false }); } catch { try { globalThis[g] = undefined; } catch {} }",
+  "}",
+  "let src = '';",
+  "_stdin.setEncoding('utf8');",
+  "_stdin.on('data', (chunk) => { if (src.length < 32768) src += chunk; });",
+  "_stdin.on('end', () => {",
+  "  try {",
+  "    if (/\\bimport\\s*\\(|\\brequire\\s*\\(|\\bprocess\\b|\\bchild_process\\b/.test(src)) {",
+  "      _stdoutWrite(JSON.stringify({ passed: 0, total: 4, error: 'Disallowed host reference in candidate code.' }));",
+  "      return;",
+  "    }",
+  "    const factory = new Function('process','require','module','exports','global','globalThis','fetch','setTimeout','setInterval', '\"use strict\";\\n' + src + '\\nreturn typeof mergeIntervals === \"function\" ? mergeIntervals : null;');",
+  "    const fn = factory(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined);",
+  "    if (typeof fn !== 'function') {",
+  "      _stdoutWrite(JSON.stringify({ passed: 0, total: 4, error: 'Function mergeIntervals was not defined.' }));",
+  "      return;",
+  "    }",
+  "    const cases = [",
+  "      { input: [[1,3],[2,6],[8,10],[15,18]], expected: [[1,6],[8,10],[15,18]] },",
+  "      { input: [[1,4],[4,5]], expected: [[1,5]] },",
+  "      { input: [[6,8],[1,3],[2,4]], expected: [[1,4],[6,8]] },",
+  "      { input: [], expected: [] }",
+  "    ];",
+  "    let passed = 0;",
+  "    for (const c of cases) {",
+  "      const actual = fn(c.input.map((pair) => [pair[0], pair[1]]));",
+  "      if (JSON.stringify(actual) === JSON.stringify(c.expected)) passed += 1;",
+  "    }",
+  "    _stdoutWrite(JSON.stringify({ passed, total: cases.length }));",
+  "  } catch (err) {",
+  "    _stdoutWrite(JSON.stringify({ passed: 0, total: 4, error: err && err.message ? String(err.message) : 'Runtime error' }));",
+  "  }",
+  "});",
+].join("\n");
+
+export function extractCodeFence(text: string): string {
+  const fence = /```(?:js|javascript|ts|typescript)?\s*\r?\n([\s\S]*?)```/i.exec(text);
+  const raw = (fence?.[1] ?? text).trim();
+  return raw.replace(/^\s*export\s+(?:default\s+)?/, "");
+}
+
+/**
+ * Evaluates generated JavaScript code strictly inside an isolated child process
+ * (`--permission` with zero allow flags, `env: {}`, `--max-old-space-size=64`, empty temp `cwd`,
+ * locked-down `globalThis.process`, and 1s SIGKILL).
+ */
+export async function runCodingTestsInIsolatedProcess(
+  modelOutput: string,
+  options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+): Promise<{
+  readonly passed: number;
+  readonly total: number;
+  readonly timedOut: boolean;
+  readonly error?: string;
+}> {
+  const code = extractCodeFence(modelOutput);
+  if (!code) {
+    return { passed: 0, total: 4, timedOut: false, error: "No code returned by model." };
+  }
+  if (code.length > 16_384) {
+    return { passed: 0, total: 4, timedOut: false, error: "Generated code exceeded 16 KB limit." };
+  }
+
+  const timeoutMs = Math.max(100, Math.min(2_000, options?.timeoutMs ?? 1_000));
+  const emptyCwd = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "alstead-bench-"));
+
+  try {
+    return await new Promise((resolve) => {
+      const child = NodeChildProcess.spawn(
+        process.execPath,
+        ["--permission", "--max-old-space-size=64", "-e", ISOLATED_CODING_RUNNER],
+        {
+          cwd: emptyCwd,
+          env: {},
+          stdio: ["pipe", "pipe", "pipe"],
+        },
+      );
+
+      let stdout = "";
+      let stderr = "";
+      let settled = false;
+      let timedOut = false;
+
+      const finish = (result: {
+        readonly passed: number;
+        readonly total: number;
+        readonly timedOut: boolean;
+        readonly error?: string;
+      }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(killTimer);
+        options?.signal?.removeEventListener("abort", onAbort);
+        resolve(result);
+      };
+
+      const onAbort = () => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Ignore kill errors if already exited.
+        }
+        finish({ passed: 0, total: 4, timedOut: false, error: "Benchmark cancelled." });
+      };
+      options?.signal?.addEventListener("abort", onAbort, { once: true });
+
+      // @effect-diagnostics-next-line globalTimers:off -- Hard 1s SIGKILL watchdog on isolated benchmark child process.
+      const killTimer = setTimeout(() => {
+        timedOut = true;
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Ignore kill errors if already exited.
+        }
+      }, timeoutMs);
+
+      child.stdout?.on("data", (chunk: Buffer) => {
+        if (stdout.length < 16_384) stdout += chunk.toString("utf8");
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        if (stderr.length < 4_096) stderr += chunk.toString("utf8");
+      });
+      child.on("error", (err) => {
+        finish({
+          passed: 0,
+          total: 4,
+          timedOut: false,
+          error: err.message || "Failed to spawn isolated runner.",
+        });
+      });
+      child.on("close", () => {
+        if (timedOut) {
+          finish({
+            passed: 0,
+            total: 4,
+            timedOut: true,
+            error: `Isolated coding runner timed out after ${timeoutMs}ms (SIGKILL).`,
+          });
+          return;
+        }
+        try {
+          const parsed = decodeCodingRunnerResult(stdout.trim());
+          finish({
+            passed: Math.max(0, Math.floor(parsed.passed)),
+            total: Math.max(1, Math.floor(parsed.total)),
+            timedOut: false,
+            ...(parsed.error !== undefined ? { error: parsed.error } : {}),
+          });
+        } catch {
+          finish({
+            passed: 0,
+            total: 4,
+            timedOut: false,
+            error: stderr.trim() || "Isolated coding runner produced invalid output.",
+          });
+        }
+      });
+
+      child.stdin?.end(code, "utf8");
+    });
+  } finally {
+    await NodeFSP.rm(emptyCwd, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+async function runSingleNonStreamingChat(input: {
+  readonly url: string;
+  readonly modelId: string;
+  readonly messages: ReadonlyArray<Record<string, unknown>>;
+  readonly tools?: ReadonlyArray<Record<string, unknown>>;
+  readonly maxTokens: number;
+  readonly fetchImpl: typeof fetch;
+  readonly signal: AbortSignal;
+  readonly nowMs: () => number;
+}): Promise<{
+  readonly ok: boolean;
+  readonly content: string;
+  readonly toolCalls: ReadonlyArray<{
+    readonly id?: string;
+    readonly name: string;
+    readonly argumentsRaw: string;
+  }>;
+  readonly durationMs: number;
+  readonly tokensPerSecond: number | null;
+  readonly error?: string;
+}> {
+  const startedMs = input.nowMs();
+  try {
+    const response = await input.fetchImpl(input.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+      },
+      redirect: "error",
+      signal: input.signal,
+      body: JSON.stringify({
+        model: input.modelId,
+        messages: input.messages,
+        ...(input.tools !== undefined ? { tools: input.tools } : {}),
+        stream: false,
+        max_tokens: input.maxTokens,
+        temperature: 0,
+      }),
+    });
+    const durationMs = round1(Math.max(0, input.nowMs() - startedMs));
+    if (response.status >= 300 && response.status < 400) {
+      void response.body?.cancel().catch(() => undefined);
+      return {
+        ok: false,
+        content: "",
+        toolCalls: [],
+        durationMs,
+        tokensPerSecond: null,
+        error: `Refused HTTP ${response.status} redirect; benchmark only permits direct loopback responses.`,
+      };
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      return {
+        ok: false,
+        content: "",
+        toolCalls: [],
+        durationMs,
+        tokensPerSecond: null,
+        error: `Local server returned HTTP ${response.status}.`,
+      };
+    }
+    const rawText = await response.text();
+    if (Buffer.byteLength(rawText, "utf8") > BENCHMARK_MAX_STREAM_BYTES) {
+      return {
+        ok: false,
+        content: "",
+        toolCalls: [],
+        durationMs,
+        tokensPerSecond: null,
+        error: "Response exceeded size limit.",
+      };
+    }
+    const parsed = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown))(rawText);
+    if (!isRecord(parsed)) {
+      return {
+        ok: false,
+        content: "",
+        toolCalls: [],
+        durationMs,
+        tokensPerSecond: null,
+        error: "Malformed JSON response.",
+      };
+    }
+    let tokensPerSecond: number | null = null;
+    if (isRecord(parsed.usage)) {
+      const comp = nonNegativeInt(parsed.usage.completion_tokens);
+      if (comp !== undefined && comp > 0 && durationMs > 0) {
+        tokensPerSecond = round1((comp / durationMs) * 1000);
+      }
+    }
+    const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : undefined;
+    const msg = isRecord(choice) && isRecord(choice.message) ? choice.message : undefined;
+    const content = typeof msg?.content === "string" ? msg.content : "";
+    const toolCalls: Array<{
+      readonly id?: string;
+      readonly name: string;
+      readonly argumentsRaw: string;
+    }> = [];
+    if (Array.isArray(msg?.tool_calls)) {
+      for (const tc of msg.tool_calls) {
+        if (!isRecord(tc) || !isRecord(tc.function)) continue;
+        const name = typeof tc.function.name === "string" ? tc.function.name : "";
+        const argumentsRaw =
+          typeof tc.function.arguments === "string"
+            ? tc.function.arguments
+            : JSON.stringify(tc.function.arguments ?? {});
+        if (name) {
+          toolCalls.push({
+            ...(typeof tc.id === "string" ? { id: tc.id } : {}),
+            name,
+            argumentsRaw,
+          });
+        }
+      }
+    }
+    return { ok: true, content, toolCalls, durationMs, tokensPerSecond };
+  } catch (err) {
+    const durationMs = round1(Math.max(0, input.nowMs() - startedMs));
+    return {
+      ok: false,
+      content: "",
+      toolCalls: [],
+      durationMs,
+      tokensPerSecond: null,
+      error: err instanceof Error && err.message.trim() ? err.message : String(err),
+    };
+  }
+}
+
+function stripJsonFences(text: string): string {
+  const trimmed = text.trim();
+  const fenced = /```(?:json)?\s*\r?\n([\s\S]*?)```/i.exec(trimmed);
+  if (fenced?.[1]) return fenced[1].trim();
+  const start = trimmed.indexOf("{");
+  const end = trimmed.lastIndexOf("}");
+  if (start >= 0 && end > start) return trimmed.slice(start, end + 1);
+  return trimmed;
+}
+
+async function runCategoryBenchmark(input: {
+  readonly category: BenchmarkCategory;
+  readonly url: string;
+  readonly modelId: string;
+  readonly visionSupported: boolean | undefined;
+  readonly fetchImpl: typeof fetch;
+  readonly signal: AbortSignal;
+  readonly nowMs: () => number;
+}): Promise<{
+  readonly result: BenchmarkCategoryResult;
+  readonly speedAttempt?: SingleBenchmarkAttempt;
+}> {
+  const startedMs = input.nowMs();
+  switch (input.category) {
+    case "speed": {
+      const attempt = await runStreamingChatBenchmark({
+        url: input.url,
+        modelId: input.modelId,
+        fetchImpl: input.fetchImpl,
+        signal: input.signal,
+        nowMs: input.nowMs,
+      });
+      if (attempt.status !== "ok") {
+        return {
+          speedAttempt: attempt,
+          result: {
+            category: "speed",
+            status: "error",
+            score: null,
+            durationMs: attempt.totalMs,
+            tokensPerSecond: null,
+            ttftMs: attempt.ttftMs,
+            detail: attempt.error ?? "Speed probe failed.",
+          },
+        };
+      }
+      const tps = attempt.tokensPerSecond ?? 0;
+      const ttft = attempt.ttftMs ?? 2_000;
+      const score = Math.max(
+        10,
+        Math.min(100, Math.round(Math.min(tps, 100) * 0.75 + Math.max(0, 25 - ttft / 100))),
+      );
+      return {
+        speedAttempt: attempt,
+        result: {
+          category: "speed",
+          status: "ok",
+          score,
+          durationMs: attempt.totalMs,
+          tokensPerSecond: attempt.tokensPerSecond,
+          ttftMs: attempt.ttftMs,
+          detail: `${attempt.tokensPerSecond?.toFixed(1) ?? "—"} tok/s · ${attempt.ttftMs !== null ? `${Math.round(attempt.ttftMs)} ms` : "—"} TTFT`,
+        },
+      };
+    }
+
+    case "coding": {
+      const chat = await runSingleNonStreamingChat({
+        url: input.url,
+        modelId: input.modelId,
+        messages: [{ role: "user", content: CODING_BENCHMARK_PROMPT }],
+        maxTokens: 256,
+        fetchImpl: input.fetchImpl,
+        signal: input.signal,
+        nowMs: input.nowMs,
+      });
+      if (!chat.ok) {
+        return {
+          result: {
+            category: "coding",
+            status: "error",
+            score: null,
+            durationMs: chat.durationMs,
+            tokensPerSecond: null,
+            ttftMs: null,
+            detail: chat.error ?? "Coding request failed.",
+          },
+        };
+      }
+      const testRun = await runCodingTestsInIsolatedProcess(chat.content, {
+        signal: input.signal,
+      });
+      const durationMs = round1(Math.max(0, input.nowMs() - startedMs));
+      const score = Math.round((testRun.passed / testRun.total) * 100);
+      return {
+        result: {
+          category: "coding",
+          status: "ok",
+          score,
+          durationMs,
+          tokensPerSecond: chat.tokensPerSecond,
+          ttftMs: null,
+          detail:
+            testRun.error !== undefined && testRun.passed === 0
+              ? `0/${testRun.total} tests passed (${testRun.error})`
+              : `Passed ${testRun.passed}/${testRun.total} hidden tests in isolated process`,
+        },
+      };
+    }
+
+    case "tools": {
+      const turn1Messages: Array<Record<string, unknown>> = [
+        {
+          role: "system",
+          content: "You have tools available. Always call the matching tool before answering.",
+        },
+        {
+          role: "user",
+          content: "Check my calendar for 2026-12-31 using lookup_calendar_event.",
+        },
+      ];
+      const first = await runSingleNonStreamingChat({
+        url: input.url,
+        modelId: input.modelId,
+        messages: turn1Messages,
+        tools: TOOLS_BENCHMARK_SCHEMA as unknown as ReadonlyArray<Record<string, unknown>>,
+        maxTokens: 128,
+        fetchImpl: input.fetchImpl,
+        signal: input.signal,
+        nowMs: input.nowMs,
+      });
+      if (!first.ok) {
+        return {
+          result: {
+            category: "tools",
+            status: "error",
+            score: null,
+            durationMs: first.durationMs,
+            tokensPerSecond: null,
+            ttftMs: null,
+            detail: first.error ?? "Tool call turn failed.",
+          },
+        };
+      }
+      const call = first.toolCalls.find((tc) => tc.name === "lookup_calendar_event");
+      if (!call) {
+        return {
+          result: {
+            category: "tools",
+            status: "ok",
+            score: 0,
+            durationMs: first.durationMs,
+            tokensPerSecond: first.tokensPerSecond,
+            ttftMs: null,
+            detail: "Answered in text instead of calling lookup_calendar_event.",
+          },
+        };
+      }
+      let dateArg = "";
+      try {
+        dateArg = decodeToolsArgs(call.argumentsRaw).date ?? "";
+      } catch {
+        dateArg = "";
+      }
+      let score = dateArg.includes("2026-12-31") ? 55 : 25;
+      const second = await runSingleNonStreamingChat({
+        url: input.url,
+        modelId: input.modelId,
+        messages: [
+          ...turn1Messages,
+          {
+            role: "assistant",
+            content: first.content,
+            tool_calls: [
+              {
+                id: call.id ?? "call_1",
+                type: "function",
+                function: { name: call.name, arguments: call.argumentsRaw },
+              },
+            ],
+          },
+          {
+            role: "tool",
+            tool_call_id: call.id ?? "call_1",
+            content: JSON.stringify({ events: ["10:00 Design Review with Mia"] }),
+          },
+        ],
+        maxTokens: 128,
+        fetchImpl: input.fetchImpl,
+        signal: input.signal,
+        nowMs: input.nowMs,
+      });
+      const durationMs = round1(Math.max(0, input.nowMs() - startedMs));
+      const grounded = second.ok && /design review|mia|10:00/i.test(second.content);
+      if (grounded) score += 45;
+      return {
+        result: {
+          category: "tools",
+          status: "ok",
+          score,
+          durationMs,
+          tokensPerSecond: second.tokensPerSecond ?? first.tokensPerSecond,
+          ttftMs: null,
+          detail: grounded
+            ? "Called lookup_calendar_event and grounded final answer."
+            : "Called tool but did not ground final answer.",
+        },
+      };
+    }
+
+    case "long_doc": {
+      const chat = await runSingleNonStreamingChat({
+        url: input.url,
+        modelId: input.modelId,
+        messages: [{ role: "user", content: buildLongDocBenchmarkPrompt() }],
+        maxTokens: 128,
+        fetchImpl: input.fetchImpl,
+        signal: input.signal,
+        nowMs: input.nowMs,
+      });
+      if (!chat.ok) {
+        return {
+          result: {
+            category: "long_doc",
+            status: "error",
+            score: null,
+            durationMs: chat.durationMs,
+            tokensPerSecond: null,
+            ttftMs: null,
+            detail: chat.error ?? "Long-document probe failed.",
+          },
+        };
+      }
+      let hits = 0;
+      try {
+        const decoded = decodeLongDocOutput(stripJsonFences(chat.content));
+        if (decoded.codename?.toUpperCase().includes(LONG_DOC_NEEDLES.codename)) hits += 1;
+        if (String(decoded.port ?? "").includes(LONG_DOC_NEEDLES.port)) hits += 1;
+        if (decoded.owner?.toLowerCase().includes("elena vance")) hits += 1;
+      } catch {
+        const upper = chat.content.toUpperCase();
+        if (upper.includes(LONG_DOC_NEEDLES.codename)) hits += 1;
+        if (upper.includes(LONG_DOC_NEEDLES.port)) hits += 1;
+        if (upper.includes("ELENA VANCE")) hits += 1;
+      }
+      const score = Math.round((hits / 3) * 100);
+      return {
+        result: {
+          category: "long_doc",
+          status: "ok",
+          score,
+          durationMs: chat.durationMs,
+          tokensPerSecond: chat.tokensPerSecond,
+          ttftMs: null,
+          detail: `Retrieved ${hits}/3 facts across ~4K-token context`,
+        },
+      };
+    }
+
+    case "everyday": {
+      const chat = await runSingleNonStreamingChat({
+        url: input.url,
+        modelId: input.modelId,
+        messages: [{ role: "user", content: EVERYDAY_BENCHMARK_PROMPT }],
+        maxTokens: 96,
+        fetchImpl: input.fetchImpl,
+        signal: input.signal,
+        nowMs: input.nowMs,
+      });
+      if (!chat.ok) {
+        return {
+          result: {
+            category: "everyday",
+            status: "error",
+            score: null,
+            durationMs: chat.durationMs,
+            tokensPerSecond: null,
+            ttftMs: null,
+            detail: chat.error ?? "Everyday instruction probe failed.",
+          },
+        };
+      }
+      let score = 0;
+      let detail = "Did not follow strict JSON constraint.";
+      try {
+        const parsed = decodeEverydayOutput(stripJsonFences(chat.content));
+        const normalized = parsed.items.map((item) => item.trim().toLowerCase()).filter(Boolean);
+        const unique = new Set(normalized);
+        const noForbidden = !unique.has("apple") && !unique.has("banana");
+        if (parsed.count === 3 && unique.size === 3 && noForbidden) {
+          score = 100;
+          detail = "Followed strict JSON, count=3, and exclusion rules.";
+        } else {
+          score = 50;
+          detail = "Valid JSON returned but missed one constraint.";
+        }
+      } catch {
+        score = chat.content.trim().length > 0 ? 15 : 0;
+      }
+      return {
+        result: {
+          category: "everyday",
+          status: "ok",
+          score,
+          durationMs: chat.durationMs,
+          tokensPerSecond: chat.tokensPerSecond,
+          ttftMs: null,
+          detail,
+        },
+      };
+    }
+
+    case "vision": {
+      if (!isBenchmarkVisionModel(input.modelId, input.visionSupported)) {
+        return {
+          result: {
+            category: "vision",
+            status: "skipped",
+            score: null,
+            durationMs: 0,
+            tokensPerSecond: null,
+            ttftMs: null,
+            detail: "Skipped: model does not advertise vision support.",
+          },
+        };
+      }
+      const chat = await runSingleNonStreamingChat({
+        url: input.url,
+        modelId: input.modelId,
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "What color is this image? Reply in one short sentence." },
+              {
+                type: "image_url",
+                image_url: { url: `data:image/png;base64,${VISION_BENCHMARK_PNG_BASE64}` },
+              },
+            ],
+          },
+        ],
+        maxTokens: 64,
+        fetchImpl: input.fetchImpl,
+        signal: input.signal,
+        nowMs: input.nowMs,
+      });
+      if (!chat.ok) {
+        return {
+          result: {
+            category: "vision",
+            status: "error",
+            score: null,
+            durationMs: chat.durationMs,
+            tokensPerSecond: null,
+            ttftMs: null,
+            detail: chat.error ?? "Vision request failed.",
+          },
+        };
+      }
+      const trimmed = chat.content.trim();
+      const score = trimmed.length === 0 ? 0 : /red|crimson|scarlet/i.test(trimmed) ? 100 : 80;
+      return {
+        result: {
+          category: "vision",
+          status: "ok",
+          score,
+          durationMs: chat.durationMs,
+          tokensPerSecond: chat.tokensPerSecond,
+          ttftMs: null,
+          detail: trimmed ? `Vision response: ${trimmed.slice(0, 80)}` : "Empty vision response.",
+        },
+      };
+    }
+  }
+}
+
+export function computeOverallCategoryScore(
+  categoryResults: ReadonlyArray<BenchmarkCategoryResult>,
+): number | null {
+  const scored = categoryResults.filter((r) => r.status === "ok" && r.score !== null);
+  if (scored.length === 0) return null;
+  const total = scored.reduce((sum, r) => sum + (r.score ?? 0), 0);
+  return Math.round(total / scored.length);
+}
+
 function collectAvailableModels(
   snapshots: ReadonlyArray<InferenceServerSnapshot>,
 ): ReadonlyArray<AvailableLocalModel> {
@@ -899,6 +1730,18 @@ export class LocalComputeTelemetry extends Context.Service<
     readonly benchmarkLocalModels: (
       input: BenchmarkLocalModelsInput,
     ) => Effect.Effect<BenchmarkLocalModelsResult, TaskRoutingError>;
+    readonly startBenchmarkRun: (
+      input: StartBenchmarkRunInput,
+    ) => Effect.Effect<BenchmarkRunState, TaskRoutingError>;
+    readonly stopBenchmarkRun: (
+      input: BenchmarkRunIdInput,
+    ) => Effect.Effect<BenchmarkRunState, TaskRoutingError>;
+    readonly resumeBenchmarkRun: (
+      input: BenchmarkRunIdInput,
+    ) => Effect.Effect<BenchmarkRunState, TaskRoutingError>;
+    readonly listBenchmarkHistory: (
+      input: ListBenchmarkHistoryInput,
+    ) => Effect.Effect<ListBenchmarkHistoryResult, TaskRoutingError>;
   }
 >()("@alstead/server/inference/LocalComputeTelemetry") {}
 
@@ -930,6 +1773,9 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
     const hardware = yield* ComputerHardware.ComputerHardware;
     const router = yield* TaskModelRouter.TaskModelRouter;
     const admissionOption = yield* Effect.serviceOption(InferenceAdmission.InferenceAdmission);
+    const benchmarkStoreOption = yield* Effect.serviceOption(
+      BenchmarkHistoryStore.BenchmarkHistoryStore,
+    );
     const processRunner = yield* ProcessRunner.ProcessRunner;
     const platform = yield* HostProcess.Platform;
 
@@ -2101,6 +2947,586 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
         };
       });
 
+    const MAX_IN_MEMORY_RUNS = 50;
+    const runsMap = new Map<string, BenchmarkRunState>();
+    const activeRunControllers = new Map<string, AbortController>();
+    const runGenerationMap = new Map<string, number>();
+    const runMetaMap = new Map<
+      string,
+      {
+        readonly serverId?: InferenceServerId;
+        readonly modelIds?: ReadonlyArray<string>;
+        readonly maxModels: number;
+        readonly autoApplyLanes: boolean;
+      }
+    >();
+
+    const persistRunState = (state: BenchmarkRunState): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        if (!runsMap.has(state.runId) && runsMap.size >= MAX_IN_MEMORY_RUNS) {
+          const oldestKey = runsMap.keys().next().value;
+          if (oldestKey !== undefined) runsMap.delete(oldestKey);
+        }
+        runsMap.set(state.runId, state);
+        if (Option.isSome(benchmarkStoreOption)) {
+          yield* benchmarkStoreOption.value.saveRun(state).pipe(Effect.ignoreCause);
+        }
+      });
+
+    const loadRunState = (runId: string): Effect.Effect<BenchmarkRunState | null> =>
+      Effect.gen(function* () {
+        const cached = runsMap.get(runId);
+        if (cached !== undefined) return cached;
+        if (Option.isSome(benchmarkStoreOption)) {
+          const fromDb = yield* benchmarkStoreOption.value
+            .getRun(runId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (fromDb !== null) {
+            runsMap.set(runId, fromDb);
+            return fromDb;
+          }
+        }
+        return null;
+      });
+
+    const resolveRunCandidates = (input: {
+      readonly serverId?: InferenceServerId;
+      readonly modelIds?: ReadonlyArray<string>;
+      readonly maxModels: number;
+    }) =>
+      Effect.gen(function* () {
+        const [snapshots, settingsOption] = yield* Effect.all(
+          [registry.current, settingsService.getSettings.pipe(Effect.option)],
+          { concurrency: "unbounded" },
+        );
+        const modelFilter =
+          input.modelIds !== undefined && input.modelIds.length > 0
+            ? new Set(input.modelIds)
+            : null;
+        const matchingServers = snapshots.filter(
+          (server) =>
+            server.enabled &&
+            server.status === "ready" &&
+            (input.serverId === undefined || server.id === input.serverId),
+        );
+
+        interface RunCandidate {
+          readonly server: InferenceServerSnapshot;
+          readonly model: InferenceServerSnapshot["models"][number];
+          readonly effectiveBaseUrl: string;
+          readonly chatCompletionsUrl: string | undefined;
+          readonly autoDiscovered: boolean;
+        }
+
+        const allCandidates: Array<RunCandidate> = [];
+        for (const server of matchingServers) {
+          const configuredUrl = Option.isSome(settingsOption)
+            ? settingsOption.value.inferenceServers[server.id]?.baseUrl
+            : undefined;
+          const effectiveBaseUrl = configuredUrl ?? server.baseUrl;
+          const chatCompletionsUrl = resolveBenchmarkChatCompletionsUrl(effectiveBaseUrl);
+          for (const model of server.models) {
+            if (modelFilter !== null && !modelFilter.has(model.id)) continue;
+            allCandidates.push({
+              server,
+              model,
+              effectiveBaseUrl,
+              chatCompletionsUrl,
+              autoDiscovered: false,
+            });
+          }
+        }
+
+        if (
+          allCandidates.length === 0 &&
+          input.serverId === undefined &&
+          defaultLoopbackOllamaUrl !== null
+        ) {
+          const discovered = yield* Effect.promise((signal) =>
+            discoverLoopbackOllamaServer({
+              baseUrl: defaultLoopbackOllamaUrl,
+              fetchImpl,
+              nowIso,
+              signal,
+            }),
+          );
+          if (discovered !== null) {
+            const chatCompletionsUrl = resolveBenchmarkChatCompletionsUrl(discovered.baseUrl);
+            for (const model of discovered.models) {
+              if (modelFilter !== null && !modelFilter.has(model.id)) continue;
+              allCandidates.push({
+                server: discovered,
+                model,
+                effectiveBaseUrl: discovered.baseUrl,
+                chatCompletionsUrl,
+                autoDiscovered: true,
+              });
+            }
+          }
+        }
+
+        return [
+          ...allCandidates.filter((c) => c.chatCompletionsUrl !== undefined),
+          ...allCandidates.filter((c) => c.chatCompletionsUrl === undefined),
+        ].slice(0, input.maxModels);
+      });
+
+    const executeRunBackground = (
+      runId: string,
+      controller: AbortController,
+      generation: number,
+      meta: {
+        readonly serverId?: InferenceServerId;
+        readonly modelIds?: ReadonlyArray<string>;
+        readonly maxModels: number;
+        readonly autoApplyLanes: boolean;
+      },
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const isCurrentGeneration = (): boolean => runGenerationMap.get(runId) === generation;
+        const initialRun = yield* loadRunState(runId);
+        if (initialRun === null || !isCurrentGeneration()) return;
+
+        const candidates = yield* resolveRunCandidates(meta);
+        const categories = initialRun.categories;
+
+        const uniqueServers: Array<InferenceServerSnapshot> = [];
+        const seenServerIds = new Set<string>();
+        for (const c of candidates) {
+          if (c.chatCompletionsUrl !== undefined && !seenServerIds.has(c.server.id)) {
+            seenServerIds.add(c.server.id);
+            uniqueServers.push(c.server);
+          }
+        }
+        const preLoadedModels =
+          uniqueServers.length > 0
+            ? yield* queryLoadedModels(uniqueServers).pipe(
+                Effect.timeoutOption(Duration.millis(500)),
+                Effect.map((opt) => (Option.isSome(opt) ? opt.value : [])),
+                Effect.orElseSucceed(() => [] as ReadonlyArray<LoadedLocalModel>),
+              )
+            : ([] as ReadonlyArray<LoadedLocalModel>);
+        const preResidentKeys = new Set(
+          preLoadedModels.map((entry) => `${entry.serverId}::${entry.modelId}`),
+        );
+
+        const entriesByKey = new Map<string, LocalModelBenchmarkEntry>();
+        for (const existing of initialRun.entries) {
+          entriesByKey.set(`${existing.serverId}::${existing.modelId}`, existing);
+        }
+
+        const visionByKey = new Map<string, boolean | undefined>();
+        for (const candidate of candidates) {
+          visionByKey.set(
+            `${candidate.server.id}::${candidate.model.id}`,
+            candidate.model.capabilities?.image?.supported,
+          );
+        }
+
+        const recomputeAndFlush = (
+          status: BenchmarkRunState["status"],
+          completedAt: string | null = null,
+        ) =>
+          Effect.gen(function* () {
+            if (!isCurrentGeneration()) return;
+            const currentLatest = runsMap.get(runId) ?? initialRun;
+            if (currentLatest.status === "stopped" && status !== "stopped") {
+              return;
+            }
+            const rawList = [...entriesByKey.values()];
+            const laneCandidates: ReadonlyArray<BenchmarkLaneCandidate> = rawList.map((e) => {
+              const vision = visionByKey.get(`${e.serverId}::${e.modelId}`);
+              return {
+                serverId: e.serverId,
+                modelId: e.modelId,
+                status: e.status,
+                ttftMs: e.ttftMs,
+                tokensPerSecond: e.tokensPerSecond,
+                ...(e.sizeBytes !== undefined ? { sizeBytes: e.sizeBytes } : {}),
+                ...(vision !== undefined ? { vision } : {}),
+                ...(e.categoryResults !== undefined ? { categoryResults: e.categoryResults } : {}),
+              };
+            });
+            const recommendedLaneModels = computeRecommendedLaneModels(laneCandidates);
+            const entries = rawList.map((entry, idx) => ({
+              ...entry,
+              recommendedLane: primaryRecommendedLaneForEntry(
+                laneCandidates[idx]!,
+                recommendedLaneModels,
+              ),
+            }));
+            const completedModels = entries.filter((entry) => {
+              if (entry.status === "skipped") return true;
+              const doneCats = new Set((entry.categoryResults ?? []).map((r) => r.category));
+              return categories.every((cat) => doneCats.has(cat));
+            }).length;
+
+            const nextState: BenchmarkRunState = {
+              ...currentLatest,
+              status,
+              updatedAt: nowIso(),
+              completedAt,
+              totalModels: Math.max(candidates.length, currentLatest.totalModels),
+              completedModels,
+              entries,
+              recommendedLaneModels,
+            };
+            yield* persistRunState(nextState);
+          });
+
+        yield* recomputeAndFlush("running", null);
+
+        for (const candidate of candidates) {
+          if (controller.signal.aborted) break;
+          const key = `${candidate.server.id}::${candidate.model.id}`;
+          const existingEntry = entriesByKey.get(key);
+          const existingCatResults = existingEntry?.categoryResults ?? [];
+          const completedCategorySet = new Set(existingCatResults.map((r) => r.category));
+          const remainingCategories = categories.filter((c) => !completedCategorySet.has(c));
+
+          if (
+            existingEntry !== undefined &&
+            (existingEntry.status === "skipped" || remainingCategories.length === 0)
+          ) {
+            continue;
+          }
+
+          const { server, model, chatCompletionsUrl } = candidate;
+          const sizeBytes = nonNegativeInt(model.sizeBytes);
+          const quantization = model.quantization?.trim() || undefined;
+          const visionSupported = model.capabilities?.image?.supported;
+
+          if (chatCompletionsUrl === undefined) {
+            entriesByKey.set(key, {
+              serverId: server.id,
+              serverName: server.displayName,
+              modelId: model.id,
+              ...(server.engine !== undefined ? { engine: server.engine } : {}),
+              ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+              ...(quantization !== undefined ? { quantization } : {}),
+              status: "skipped",
+              ttftMs: null,
+              tokensPerSecond: null,
+              totalMs: 0,
+              outputTokens: 0,
+              recommendedLane: null,
+              unloadedAfterRun: false,
+              categoryResults: [],
+              overallScore: null,
+              error:
+                "Skipped: benchmark only runs on credential-free loopback servers (127.0.0.1, localhost, ::1) to guarantee $0 local cost.",
+            });
+            yield* recomputeAndFlush("running", null);
+            continue;
+          }
+
+          const wasPreResident = preResidentKeys.has(key);
+          let unloadedAfterRun = false;
+          const unloadCandidate: Effect.Effect<void> = Effect.gen(function* () {
+            if (wasPreResident) return;
+            if (
+              Option.isSome(admissionOption) &&
+              admissionOption.value.getQueueStats !== undefined
+            ) {
+              const stats = yield* admissionOption.value
+                .getQueueStats(server.id)
+                .pipe(Effect.orElseSucceed(() => null));
+              if (stats !== null && stats.interactiveCount > 0) return;
+            }
+            if (candidate.autoDiscovered) {
+              unloadedAfterRun = yield* Effect.promise((sig) =>
+                unloadLoopbackOllamaModel({
+                  baseUrl: candidate.effectiveBaseUrl,
+                  modelId: model.id,
+                  fetchImpl,
+                  signal: sig,
+                }),
+              ).pipe(Effect.catchCause(() => Effect.succeed(false)));
+            } else {
+              const res = yield* registry
+                .unloadModel(server.id, model.id)
+                .pipe(Effect.catchCause(() => Effect.succeed({ unloaded: false })));
+              unloadedAfterRun = res.unloaded;
+            }
+          });
+
+          const categoryResults: Array<BenchmarkCategoryResult> = [...existingCatResults];
+          let ttftMs: number | null = existingEntry?.ttftMs ?? null;
+          let tokensPerSecond: number | null = existingEntry?.tokensPerSecond ?? null;
+          let totalMs = existingEntry?.totalMs ?? 0;
+          let outputTokens = existingEntry?.outputTokens ?? 0;
+
+          const runCategoriesForModel = Effect.gen(function* () {
+            for (const category of remainingCategories) {
+              if (controller.signal.aborted) break;
+              const catOutcome = yield* Effect.promise((fiberSignal) => {
+                const combined = AbortSignal.any([controller.signal, fiberSignal]);
+                return runCategoryBenchmark({
+                  category,
+                  url: chatCompletionsUrl,
+                  modelId: model.id,
+                  visionSupported,
+                  fetchImpl,
+                  signal: combined,
+                  nowMs,
+                });
+              }).pipe(
+                Effect.timeoutOption(Duration.millis(benchmarkTimeoutMs)),
+                Effect.map((opt) =>
+                  Option.isSome(opt)
+                    ? opt.value
+                    : {
+                        result: {
+                          category,
+                          status: "error" as const,
+                          score: null,
+                          durationMs: benchmarkTimeoutMs,
+                          tokensPerSecond: null,
+                          ttftMs: null,
+                          detail: `Category timed out after ${Math.max(1, Math.round(benchmarkTimeoutMs / 1000))}s.`,
+                        },
+                      },
+                ),
+              );
+
+              if (controller.signal.aborted) break;
+              categoryResults.push(catOutcome.result);
+              totalMs = round1(totalMs + catOutcome.result.durationMs);
+              if (catOutcome.speedAttempt !== undefined) {
+                if (catOutcome.speedAttempt.ttftMs !== null)
+                  ttftMs = catOutcome.speedAttempt.ttftMs;
+                if (catOutcome.speedAttempt.tokensPerSecond !== null) {
+                  tokensPerSecond = catOutcome.speedAttempt.tokensPerSecond;
+                }
+                outputTokens += catOutcome.speedAttempt.outputTokens;
+              } else if (tokensPerSecond === null && catOutcome.result.tokensPerSecond !== null) {
+                tokensPerSecond = catOutcome.result.tokensPerSecond;
+              }
+
+              const anyOk = categoryResults.some((r) => r.status === "ok");
+              const overallScore = computeOverallCategoryScore(categoryResults);
+              entriesByKey.set(key, {
+                serverId: server.id,
+                serverName: server.displayName,
+                modelId: model.id,
+                ...(server.engine !== undefined ? { engine: server.engine } : {}),
+                ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+                ...(quantization !== undefined ? { quantization } : {}),
+                status: anyOk ? "ok" : "error",
+                ttftMs,
+                tokensPerSecond,
+                totalMs,
+                outputTokens,
+                recommendedLane: null,
+                unloadedAfterRun: false,
+                categoryResults: [...categoryResults],
+                overallScore,
+              });
+              yield* recomputeAndFlush("running", null);
+            }
+          }).pipe(Effect.ensuring(unloadCandidate));
+
+          if (Option.isSome(admissionOption)) {
+            yield* Effect.scoped(
+              Effect.gen(function* () {
+                yield* admissionOption.value.admit({
+                  serverId: server.id,
+                  purpose: "background",
+                });
+                yield* runCategoriesForModel;
+              }),
+            ).pipe(Effect.ignoreCause);
+          } else {
+            yield* runCategoriesForModel;
+          }
+
+          if (entriesByKey.has(key)) {
+            const currentEntry = entriesByKey.get(key)!;
+            entriesByKey.set(key, {
+              ...currentEntry,
+              unloadedAfterRun,
+            });
+            yield* recomputeAndFlush(controller.signal.aborted ? "stopped" : "running", null);
+          }
+        }
+
+        const wasStopped = controller.signal.aborted || runsMap.get(runId)?.status === "stopped";
+        if (activeRunControllers.get(runId) === controller) {
+          activeRunControllers.delete(runId);
+        }
+        if (!isCurrentGeneration()) {
+          return;
+        }
+
+        if (wasStopped) {
+          yield* recomputeAndFlush("stopped", null);
+        } else {
+          yield* recomputeAndFlush("completed", nowIso());
+          const finalRun = runsMap.get(runId);
+          if (
+            meta.autoApplyLanes &&
+            finalRun !== undefined &&
+            Object.keys(finalRun.recommendedLaneModels).length > 0
+          ) {
+            yield* updatePolicy({
+              enabled: true,
+              mode: "auto-jev",
+              laneModels: finalRun.recommendedLaneModels,
+            }).pipe(Effect.ignoreCause);
+          }
+        }
+        yield* invalidateResidencyCaches;
+      }).pipe(Effect.ignoreCause);
+
+    const startBenchmarkRun = (
+      input: StartBenchmarkRunInput,
+    ): Effect.Effect<BenchmarkRunState, TaskRoutingError> =>
+      Effect.gen(function* () {
+        const maxModels = Math.max(
+          MIN_BENCHMARK_MAX_MODELS,
+          Math.min(
+            MAX_BENCHMARK_MAX_MODELS,
+            Math.floor(input.maxModels ?? DEFAULT_BENCHMARK_MAX_MODELS),
+          ),
+        );
+        const categories =
+          input.categories !== undefined && input.categories.length > 0
+            ? [...input.categories]
+            : [...BENCHMARK_CATEGORIES];
+        const meta = {
+          ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
+          ...(input.modelIds !== undefined ? { modelIds: input.modelIds } : {}),
+          maxModels,
+          autoApplyLanes: input.autoApplyLanes === true,
+        };
+        const candidates = yield* resolveRunCandidates(meta);
+        const now = nowIso();
+        const hostname = NodeOS.hostname().trim() || "this-computer";
+        const runId = `bench-${NodeCrypto.randomUUID().slice(0, 12)}`;
+        const state: BenchmarkRunState = {
+          runId,
+          computerId: input.computerId?.trim() || hostname,
+          computerLabel: input.computerLabel?.trim() || hostname,
+          status: candidates.length === 0 ? "completed" : "running",
+          startedAt: now,
+          updatedAt: now,
+          completedAt: candidates.length === 0 ? now : null,
+          categories,
+          totalModels: candidates.length,
+          completedModels: 0,
+          entries: [],
+          recommendedLaneModels: {},
+        };
+        runMetaMap.set(runId, meta);
+        yield* persistRunState(state);
+
+        if (candidates.length > 0) {
+          const generation = (runGenerationMap.get(runId) ?? 0) + 1;
+          runGenerationMap.set(runId, generation);
+          const controller = new AbortController();
+          activeRunControllers.set(runId, controller);
+          yield* executeRunBackground(runId, controller, generation, meta).pipe(Effect.forkDetach);
+        }
+        return state;
+      });
+
+    const stopBenchmarkRun = (
+      input: BenchmarkRunIdInput,
+    ): Effect.Effect<BenchmarkRunState, TaskRoutingError> =>
+      Effect.gen(function* () {
+        const existing = yield* loadRunState(input.runId);
+        if (existing === null) {
+          return yield* new TaskRoutingError({
+            code: "benchmark_run_not_found",
+            message: `Benchmark run "${input.runId}" was not found.`,
+          });
+        }
+        const controller = activeRunControllers.get(input.runId);
+        if (controller !== undefined) {
+          controller.abort();
+          activeRunControllers.delete(input.runId);
+        }
+        if (existing.status === "completed") {
+          return existing;
+        }
+        const stopped: BenchmarkRunState = {
+          ...existing,
+          status: "stopped",
+          updatedAt: nowIso(),
+        };
+        yield* persistRunState(stopped);
+        return stopped;
+      });
+
+    const resumeBenchmarkRun = (
+      input: BenchmarkRunIdInput,
+    ): Effect.Effect<BenchmarkRunState, TaskRoutingError> =>
+      Effect.gen(function* () {
+        const existing = yield* loadRunState(input.runId);
+        if (existing === null) {
+          return yield* new TaskRoutingError({
+            code: "benchmark_run_not_found",
+            message: `Benchmark run "${input.runId}" was not found.`,
+          });
+        }
+        if (existing.status === "completed") {
+          return existing;
+        }
+        const running: BenchmarkRunState = {
+          ...existing,
+          status: "running",
+          updatedAt: nowIso(),
+          completedAt: null,
+        };
+        yield* persistRunState(running);
+
+        if (!activeRunControllers.has(input.runId)) {
+          const generation = (runGenerationMap.get(input.runId) ?? 0) + 1;
+          runGenerationMap.set(input.runId, generation);
+          const controller = new AbortController();
+          activeRunControllers.set(input.runId, controller);
+          const meta = runMetaMap.get(input.runId) ?? {
+            maxModels: Math.max(DEFAULT_BENCHMARK_MAX_MODELS, existing.totalModels || 6),
+            autoApplyLanes: false,
+          };
+          yield* executeRunBackground(input.runId, controller, generation, meta).pipe(
+            Effect.forkDetach,
+          );
+        }
+        return running;
+      });
+
+    const listBenchmarkHistory = (
+      input: ListBenchmarkHistoryInput,
+    ): Effect.Effect<ListBenchmarkHistoryResult, TaskRoutingError> =>
+      Effect.gen(function* () {
+        if (Option.isSome(benchmarkStoreOption)) {
+          const runs = yield* benchmarkStoreOption.value
+            .listByComputer({
+              ...(input.computerId !== undefined ? { computerId: input.computerId } : {}),
+              ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            })
+            .pipe(
+              Effect.mapError(
+                (err) =>
+                  new TaskRoutingError({
+                    code: "benchmark_history_error",
+                    message: err.message,
+                  }),
+              ),
+            );
+          // Merge any fresher in-memory state for active runs
+          const merged = runs.map((row) => runsMap.get(row.runId) ?? row);
+          return { runs: merged };
+        }
+        const limit = Math.max(1, Math.min(100, input.limit ?? 20));
+        const filtered = [...runsMap.values()]
+          .filter((run) => input.computerId === undefined || run.computerId === input.computerId)
+          .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+          .slice(0, limit);
+        return { runs: filtered };
+      });
+
     return LocalComputeTelemetry.of({
       getSnapshot,
       getPolicy,
@@ -2110,6 +3536,10 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
       switchLocalModel,
       unloadModel,
       benchmarkLocalModels,
+      startBenchmarkRun,
+      stopBenchmarkRun,
+      resumeBenchmarkRun,
+      listBenchmarkHistory,
     });
   });
 

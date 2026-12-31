@@ -18,9 +18,10 @@
 7. [Intermediate Track: Nightly Dreaming & Morning Desk Brief ($0 Local)](#7-intermediate-track-nightly-dreaming--morning-desk-brief-0-local)
 8. [Advanced Track: Pro IDE Engine, 6 Git Hosts, Worktrees & Checkpoints](#8-advanced-track-pro-ide-engine-6-git-hosts-worktrees--checkpoints)
 9. [Advanced Track: Scheduled Tasks, Live Preview Bridge & Ghostty Terminal](#9-advanced-track-scheduled-tasks-live-preview-bridge--ghostty-terminal)
-10. [Power-User Track: Multi-Device, Foldables, Galaxy Watch & Alstead Anywhere](#10-power-user-track-multi-device-foldables-galaxy-watch--alstead-anywhere)
+10. [Power-User Track: Multi-Device, Compute Cluster, LAN Sync & Alstead Anywhere](#10-power-user-track-multi-device-compute-cluster-lan-sync--alstead-anywhere)
 11. [External Agent Systems: Connect Grokbot, Claude Duet, ChatGPT, Dot & MCP](#11-external-agent-systems-connect-grokbot-claude-duet-chatgpt-dot--mcp)
-12. [Operations Reference: CLI, Storage, Backups & Troubleshooting](#12-operations-reference-cli-storage-backups--troubleshooting)
+12. [Personal Intelligence: Local Memory Hub, Importer & Outbound Consent Gate](#12-personal-intelligence-local-memory-hub-importer--outbound-consent-gate)
+13. [Operations Reference: CLI, Storage, Backups & Troubleshooting](#13-operations-reference-cli-storage-backups--troubleshooting)
 
 ---
 
@@ -33,7 +34,7 @@ Alstead consists of two clean halves (**Option 3 — "The Obsidian Playbook"**):
 1. **Alstead Workshop (100% Free, Apache-2.0 Open Source, Local-First):**
    - Live-verified on **macOS Apple Silicon (`arm64`)**, **Windows 11 (`X64`) Native + WSL2 (`Ubuntu-24.04`)**, **iOS Foldables (`iPhone Duo`, `iOS 27.3` 5-posture)**, **Android Foldables (`Pixel 9 Pro Fold`, `Galaxy Z Fold 7.6`, `Pixel 10 Pro`)**, and **Wear OS** (with Apple Developer ID signed & notarized macOS `v1.6.7` `.dmg` release feed and `v1.6.8` source builds across macOS, Linux, and Windows).
    - Orchestrates **local models** (Ollama, llama.cpp, MLX, LM Studio, vLLM) AND **9 Bring-Your-Own-Subscription (BYOS) frontier CLIs** — 7 built-in drivers (**Claude Code, Codex, Grok, Cursor, OpenCode, Pi, Muse**), **Gemini CLI** via ACP Registry, and **Hermes** via Local ACP (`hermes-acp`) — side by side in one workspace.
-   - Features **Persistent Mode (`ALPHA`)** durable SQLite multi-iteration execution with `SIGKILL` crash recovery, **HALO Hands-Free Desktop Control & Kokoro-82M Neural Voice** on macOS (`alstead-halo-hands` + `qwen2.5vl:7b` Grounder + 8 Kokoro studio voices + Whisper/Silero VAD + Slop-to-Prompt), **Co-Work & Team Agents (`L0–L4`)** with isolated guest worktrees and unconditional outbound secret scrubbing, **JEV Task-Aware Local Model Auto-Switching** (`Quick` / `Code` / `Deep` / `Vision`), the **6-domain Stakes Guard** (heuristic high-stakes tripwire), a **1-click `$0` Local Model Benchmark & JEV Lane Auto-Tuner**, **live Unified RAM / VRAM telemetry with 1-click `Unload`**, **`$0` Local Nightly Dreaming & Morning Desk Brief**, **Ghostty WASM terminal**, **6 Git hosts**, **isolated worktrees**, **per-turn hidden-ref checkpoints**, and **self-hostable Apache-2.0 Cloudflare Relay (`infra/relay`)**.
+   - Features **Persistent Mode (`ALPHA`)** & **1-Click Overnight Work** presets (`Code Cleanup`, `Bug Hunt`, `Feature Build`, `Research Report`) with durable SQLite multi-iteration execution, `SIGKILL` crash recovery, token/runtime ceilings, and isolated Git worktrees; **HALO Hands-Free Desktop Control & Kokoro-82M Neural Voice** on macOS; **Co-Work & Team Agents (`L0–L4`)**; **JEV Task-Aware Local Model Auto-Switching** (`Quick` / `Code` / `Deep` / `Vision`) with **6-domain Stakes Guard** and **6-category Real-Work Local Benchmarks**; **Unified Local Model Recommender** (3 hardware tiers with pre-download `tok/s` estimates, hardware-graded **Abliterated / Uncensored** catalog, opt-out `Popular right now` feed, and Ollama/LM Studio/MLX weight detection); **Multi-Machine Compute Cluster & SHA-256 LAN Model Sync**; **Inline Compare Models** (2–4 local + frontier models side-by-side) and **Lightweight Swarm Mode** (`Review` 2–5 / `Compare` 2–10 + Saved Swarms); **Auto-Tested Interactive Artifacts (`autoVerify`) & Versioned App Studio (`Preview | Code | Changes`)**; **Workshop-native Personal Intelligence / Memory Hub (`/memory`)** with ChatGPT/Claude import and server-side **Outbound Consent Gate**; **`$0` Local Nightly Dreaming & Morning Desk Brief**; **Ghostty WASM terminal**; **6 Git hosts**; **per-turn hidden-ref checkpoints**; and **self-hostable Apache-2.0 Cloudflare Relay (`infra/relay`)**.
    - **Zero mandatory account. Zero analytics or telemetry enabled by default.**
 2. **Alstead Online (`https://alstead.asv-labs.com` / Alstead Anywhere — Strictly Optional Managed Companion):**
    - For engineers and teams who want a browser-accessible hosted operating environment and capability plane beside their local machine: unified multi-computer desk, scoped `alst_` agent governance and `Needs you` human-in-the-loop approvals, durable shared Memory over Streamable HTTP MCP (`/api/plane/mcp` with 5-client selector), append-only **Ledger** (hiding idle ticks by default with raw audit toggleable), **Team Agents** (`RFC-001` `L0–L4` Cloud Shadow directory up to 16 KB, deterministic keyword lookup with no cloud AI inference), operator-lab **Board** sync (`board__sync` MCP tool on `/api/plane/mcp`) and bounded read-only **Work** lab, plus optional 1-click managed remote access (`alstead connect`), push notifications & Live Activities (standalone cellular watch push planned), and planned encrypted off-device `statev2.sqlite` backup.
@@ -93,12 +94,12 @@ Once paired, you land directly in your **Alstead Workshop** workspace:
 
 Every control on this screen is organized into **4 clear zones**:
 
-| Zone                            | Location       | What It Does                                                                                                                                                                                                                                                                                                               |
-| :------------------------------ | :------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **1. Project & Thread Sidebar** | Left rail      | Switch between projects, create threads (`+`), search conversations (`/`), jump to **Settings** (gear icon bottom-left), **Git**, **Activity**, **Board**, and **Usage**.                                                                                                                                                  |
-| **2. Live Local Compute Bar**   | Top right pill | Always-visible hardware & model ownership bar: shows engine (`Apple Silicon` / `NVIDIA CUDA` / `Intel Mac`), active model, JEV routing mode (`Auto (JEV)` / `Auto · Quick` / `Auto · Deep`), live **Unified RAM or GPU VRAM bar**, live `tok/s`, and a **1-click `Unload` button** whenever a model is resident in memory. |
-| **3. Composer & Safety Bar**    | Bottom center  | Pick your active provider/model, set reasoning depth with **`QUICK \| THINK \| DEEP`** pills, check safety mode (**`Supervised`** / `approval-required` by default!), dictate with voice, attach screenshots/files, and send.                                                                                              |
-| **4. Host, IDE & Git Drawer**   | Top right card | Shows which computer owns this thread (e.g., `MacBook Pro`), **Open in Cursor / IDE**, **Actions**, current Git branch, **Push & create PR**, and live `+insertions / -deletions` diff badge.                                                                                                                              |
+| Zone                            | Location       | What It Does                                                                                                                                                                                                                                                                                                                                                                                                    |
+| :------------------------------ | :------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. Project & Thread Sidebar** | Left rail      | Switch between projects, create threads (`+`), search conversations (`/`), open **Memory Hub** (`/memory`), or jump to **Settings** (gear icon bottom-left), **Git**, **Activity**, **Board**, and **Usage**.                                                                                                                                                                                                   |
+| **2. Live Local Compute Bar**   | Top right pill | Always-visible hardware & model ownership bar: shows engine (`Apple Silicon` / `NVIDIA CUDA` / `Intel Mac`), active model, JEV routing mode (`Auto (JEV)` / `Auto · Quick` / `Auto · Deep`), live **Unified RAM or GPU VRAM bar**, live `tok/s`, a **1-click `Unload` button** whenever a model is resident in memory, and (when `>1` computer is paired) a live **Cluster badge** (`N nodes · X/Y GB pooled`). |
+| **3. Composer & Safety Bar**    | Bottom center  | Pick your active provider/model, set reasoning depth with **`QUICK \| THINK \| DEEP`** pills, check safety mode (**`Supervised`** / `approval-required` by default!), dictate with voice, attach screenshots/files, and send.                                                                                                                                                                                   |
+| **4. Host, IDE & Git Drawer**   | Top right card | Shows which computer owns this thread (e.g., `MacBook Pro`), **Open in Cursor / IDE**, **Actions**, current Git branch, **Push & create PR**, and live `+insertions / -deletions` diff badge.                                                                                                                                                                                                                   |
 
 ---
 
@@ -144,20 +145,30 @@ This track gets you running **100% private, `$0` local AI** on your own Mac or G
 3. Verify the **This computer** panel at the top:
    - **Hardware:** Automatically detects your chip and total RAM (e.g., `Apple M5 Max (18 cores) · 128 GB unified memory` or your NVIDIA CUDA GPU VRAM).
    - **Room for models:** Calculates safe memory headroom (`~96 GB` on 128 GB Macs) and free disk space so you never trigger macOS swap thrashing.
-   - **Ollama / LM Studio:** Shows `Running` badge + installed model count. (If you haven't pulled a model yet, **Best pick for this computer** recommends the strongest open model that fits your exact machine with a 1-click **Install** button.)
+   - **Multi-Engine Weight Detection:** Discovers installed weights across **Ollama**, **LM Studio**, and **local MLX caches** (`~/.cache/huggingface/hub` / `~/.lmstudio/models`), reusing already-downloaded weights cleanly.
+   - **Unified Local Model Recommender & Abliterated Catalog:**
+     - **Picked for this computer (3 plain-English tiers):** **`Fast & smaller`**, **`Sweet spot — Recommended`**, and **`Larger & smarter`**, each showing hardware fit (`Fits` / `Tight` / `Too big`), download size, and **pre-download projected `~XX–YY tok/s`** calculated from your machine's memory bandwidth and active parameters.
+     - **`Abliterated / Uncensored models`:** Hardware-graded entries with maker provenance (`abliteratedBy`, `baseModel`, monthly downloads), modality tags, and an upfront disclaimer (_"Changed by others to refuse fewer requests, and can be less accurate than the original."_). Standard models always stay the default recommendation.
+     - **Opt-Out `Popular right now` Feed:** Shows live trending models from public Hugging Face and Ollama lists with **zero telemetry** (no user search terms, cookies, or machine identifiers ever sent) and a 1-click **`Turn off`** toggle.
+     - **Registry & Owner Tag Pulls:** Pull standard catalog picks, trending models, or custom registry/owner-qualified Ollama tags (`hf.co/Org/Model:Quant`, `owner/model:tag`) directly from **Settings → Local models** (strictly loopback-only with traversal/URL-scheme rejection).
 
-### Step 2 — Run the 1-Click `$0` Local Model Benchmark & JEV Lane Auto-Tuner
+### Step 2 — Run the Stoppable, Resumable 6-Category `$0` Real-Work Benchmark
 
-Instead of guessing which local model is fastest or which model should handle quick questions vs. coding vs. deep reasoning, let Workshop measure your real hardware in ~20 seconds at **`$0.00`**.
+Instead of guessing which local model is fastest or which model should handle quick questions vs. coding vs. deep reasoning, let Workshop measure your real hardware across **6 real-work capability categories** at **`$0.00`**.
 
 **Click-by-Click:**
 
 1. On **Settings → Local models**, locate the **Local Model Benchmark & JEV Lane Auto-Tuner** card.
 2. Confirm the safety badge: **`$0 Local · Sequential 1-at-a-time · Auto-Unloads RAM`** (Workshop strictly blocks non-loopback endpoints with `redirect: "error"`, tests only one model at a time so models never collide in RAM, and unloads each model immediately via `keep_alive: 0` when its run finishes).
-3. Click **`Run $0 Local Benchmark`**.
-4. Wait ~15–25 seconds while Workshop measures real streaming **Time-To-First-Token (TTFT)** and **decode speed (`tok/s`)** across your installed loopback models.
-5. Inspect the results table and recommended `Quick`, `Code`, `Deep`, and `Vision` badges.
-6. Click **`Apply Optimal JEV Lanes`**.
+3. Click **`Run $0 Local Benchmark`** to evaluate all installed loopback models across **6 categories**:
+   - **Speed:** Streaming Time-To-First-Token (`TTFT`) and decode `tok/s`.
+   - **Coding:** Deterministic code synthesis evaluated inside an **isolated child process** (64 MB heap limit, empty environment, zero filesystem/network access, 1s timeout).
+   - **Using tools:** Multi-turn JSON tool-call accuracy and grounded final responses.
+   - **Long docs:** ~4,000-token structured needle-and-synthesis recall.
+   - **Everyday:** Instruction-following constraints and formatting accuracy.
+   - **Vision:** Multimodal image QA (automatically marked `skipped` on text-only models).
+4. **Stop, Resume & Per-Computer Persistence:** Results flush to SQLite immediately **per computer and quantization** (`local_model_benchmark_runs`). You can click **Stop** mid-run while keeping completed scores and click **Resume** later to finish remaining categories/models.
+5. Inspect category scores and recommended `Quick`, `Code`, `Deep`, and `Vision` badges (weighted by real category performance: e.g., Coding + Tools → `Code`; Long Docs + Coding → `Deep`), then click **`Apply Optimal JEV Lanes`**.
 
 ![Benchmarked local models and local inference readiness](./images/v1.6.8/v1.6.8-a062a3a06-macos-local-models-benchmark.png)
 
@@ -212,9 +223,9 @@ Click the **Local Compute Bar** pill in the top-right header (`Apple Silicon · 
 
 **What you can control right from this popover (zero page navigation):**
 
-- **Live Memory Gauge:** Shows `UNIFIED RAM` on Apple Silicon (e.g., `39.2 / 128 GB (31%)`) or `VRAM` + GPU utilization on NVIDIA CUDA.
+- **Live Memory Gauge & Cluster Nodes Switcher:** Shows `UNIFIED RAM` on Apple Silicon (e.g., `39.2 / 128 GB (31%)`) or `VRAM` + GPU utilization on NVIDIA CUDA. When multiple computers are connected, the **Cluster Nodes** section lets you inspect each paired node's live memory and click **`Load`** or **`Unload`** on any remote node directly from the top bar without switching sessions.
 - **Installed Local Models List:** Click any installed model to switch immediately; click **`Unload`** on any resident model (or the **`Unload`** button right on the top header pill) to immediately free memory (`keep_alive=0`).
-- **Auto-Switch by Task (JEV) Toggle:** Automatically selects the fastest sufficient local model for every prompt (`Quick`, `Code`, `Deep`, or `Vision` when images are attached).
+- **Auto-Switch by Task (JEV) Toggle & `"Is There Room?"` Capacity Routing:** Automatically selects the fastest sufficient local model for every prompt (`Quick`, `Code`, `Deep`, or `Vision` when images are attached), and across multi-node clusters evaluates live memory headroom, loaded residency, and queue depth to route prompts to a node with room.
 - **Stakes Guard (High-Stakes Tripwire) Toggle:** Evaluates every turn (and recent user turns) across **6 high-stakes domains** (`medical`, `safety`, `legal`, `financial`, `security`, `irreversible`) — including destructive table/backup/production ops, secret/key rotation, auth/RBAC/SQL injection, and billing/refund webhooks — and escalates matching operations to your strongest `Deep` model as a heuristic defense-in-depth tripwire before quick-lane heuristics run (note: it is a fast pattern/heuristic safeguard, not a formal guarantee against every phrasing).
 - **Local Logprob Scorer Toggle (Advanced):** Enables Stage-2 loopback-only 1-token JEV logprob classification (`max_tokens: 1`, mirrored prompt orders, `4000ms` timeout) when your local server supports `top_logprobs`, gracefully falling back to Stage-1 (`<1ms` heuristic) when unsupported.
 - **Task Lane Models + `Auto-Tune ($0)` Shortcut:** Manually pin any installed model to `Quick`, `Code`, `Deep`, or `Vision` — or click **`Auto-Tune ($0)`** to jump directly to the `$0` Benchmark panel.
@@ -244,11 +255,42 @@ Alstead never charges a token markup. Bring the subscriptions you already pay fo
 2. Toggle on any detected built-in CLI (**Claude Code, Codex, Grok, Cursor, OpenCode, Pi, Muse**), connect **Gemini CLI** via the **ACP Registry**, or configure **Hermes** via **Local ACP (`hermes-acp`)** using **`+ Add provider → Local ACP`** (Hermes runs via Local ACP rather than a separate built-in settings preset).
 3. **Link Local Models to a Coding CLI (Optional):** On any Pi, OpenCode, or Codex provider card, select your registered Ollama/LM Studio server under **Model server** to route that agent harness directly through Workshop's local inference gateway (with live `Auto-JEV` per-turn switching, request logging, 32K context compaction, dead-local fail-closed behavior, and the 2-hour runaway-run watchdog!).
 
+### Inline Compare Models (Local + Frontier Side-by-Side)
+
+Compare **2–4 models** at once — mixing local Ollama/LM Studio/MLX models and frontier CLIs (Claude Code, Codex, Gemini, Grok, etc.) — directly inside your active thread:
+
+1. Open the composer model picker and turn on the **`Compare models`** toggle, then pick 2–4 models. _(When Compare mode is off, Cmd/Ctrl-clicking models continues to launch separate background fan-out threads.)_
+2. Submit your prompt. In worktree mode, each target provisions its own isolated Git worktree so parallel runs never collide on files.
+3. Watch all 2–4 columns stream side-by-side with live **`tok/s`**, **latency (`ms`)**, and **cost** (`$0.00` for local) badges.
+4. Send follow-up prompts to **broadcast** across all compared models in synchronized rounds.
+5. Click **`Continue with this model`** on the best column to collapse the grid into that winning thread and automatically clean up non-winning threads and clean temporary worktrees.
+
+### Lightweight Swarm Mode & Saved Swarms
+
+For fast single-prompt multi-agent collaboration without setting up a persistent Kanban Agent Board, launch **Swarm Mode** from the composer/workspace toolbar:
+
+- **Two Swarm Patterns:**
+  - **`Review` (`2–5` agents):** Agents write independent drafts → cross-review every draft and flag disagreements → synthesize one final answer highlighting unresolved disagreements.
+  - **`Compare` (`2–10` agents):** Independent side-by-side replies with zero cross-reading.
+- **Per-Agent Slot Scheduling:** Assign each slot a role, instructions, target **computer/environment**, and provider/model. Slots on different computers run in parallel; slots on the same computer serialize automatically so local RAM is never overloaded.
+- **Context & Tools Policy Toggle:** Choose **`Isolated`** (prompt-only, stripping chat history, workspace files, Memory Hub items, and tools) or **`Tool-Enabled Research`** (grants read-only repo/web research tools within project confinement).
+- **Saved Swarms:** Start from **4 built-in presets** (**`Review my code`**, **`Weigh a stack idea`**, **`Help me decide`**, **`Research brief`**) or save your own custom multi-machine team definitions in SQLite.
+
 ---
 
-## 7. Intermediate Track: Nightly Dreaming & Morning Desk Brief ($0 Local)
+## 7. Intermediate Track: Overnight Work, Nightly Dreaming & Morning Desk Brief ($0 Local)
 
-Start every morning with an instant, grounded briefing of your active projects — generated **100% locally at `$0.00` cloud spend**.
+Start autonomous overnight runs in one click and wake up to an instant, grounded briefing of your projects — generated **100% locally at `$0.00` cloud spend**.
+
+### 1-Click Overnight Work Launcher
+
+Click **`Overnight Work`** next to the `Persistent ALPHA` toggle in the composer to open the guided launcher:
+
+1. **Pick a Preset:** **`Code Cleanup`**, **`Bug Hunt`**, **`Feature Build`**, or **`Research Report`** (or expand **Advanced settings** for full Persistent Mode controls).
+2. **Set Your Guardrails:** Choose an isolated Git worktree branch, verification command (e.g., `pnpm test`), max runtime ceiling (`1–12` hours), optional **token budget** (`maxTotalTokens`), and safe approval ceiling (**`Supervised` (`approval-required`)** default vs. explicit `auto`).
+3. **Optional Nightly Cron:** Optionally schedule the preset to recur automatically on a nightly cron schedule.
+
+### Morning Desk Brief & Overnight Runs Digest
 
 ![Scheduled tasks and nightly local automation settings](./images/11-settings-scheduled-tasks.png)
 
@@ -256,11 +298,11 @@ Start every morning with an instant, grounded briefing of your active projects �
 
 1. Open a new thread in Workshop — the **Morning Desk Brief** card sits cleanly above the **Quick Runs** deck.
 2. Click the **Refresh** (`↻`) button to run an immediate local synthesis:
-   - Workshop reads only high-level local git pulse (branch names, 24h commit count, dirty file count) and open Agent Board card counts — **no source code diffs or private file paths ever leave your machine**.
-   - Untrusted repo titles and commit subjects are wrapped in randomized 16-hex prompt-injection delimiters before local synthesis.
+   - Workshop reads only high-level local git pulse (branch names, 24h commit count, dirty file count), open Agent Board card counts, and **last-24h Overnight Runs** (branch, commit counts, verification pass/fail verdict, artifact paths like `REPORT.md` / `EXECUTION_SUMMARY.md` / `CHANGES.diff`, and open questions) — **no source code diffs or private file paths ever leave your machine**.
+   - Untrusted repo titles, commit subjects, and run outputs are wrapped in randomized 16-hex prompt-injection delimiters before local synthesis.
    - Synthesis runs **strictly on loopback local models (`127.0.0.1` / `localhost`)** and immediately unloads the model afterward (`RAM Unloaded` badge).
    - If no local model server is running, Workshop still generates a clean **Offline deterministic** brief automatically.
-3. Click any **Action Card** inside the brief (e.g., _Review dirty changes_ or _Summarize 24h commits_) to prefill the composer with the exact task and matching effort pill in one click.
+3. Under **Overnight Runs**, inspect each run's status and test verdict pills and click **`Open thread`**, **`Review diff`**, or **`Resume`** — or click any **Action Card** inside the brief to prefill the composer in one click.
 4. **Enable Opt-In Nightly Dreaming:** Toggle **`Nightly`** ON to automatically refresh your brief overnight (default 3:00 AM local time, `$0` local, auto-unloads RAM immediately on completion). Nightly Dreaming is **OFF by default** until you enable it.
 
 ---
@@ -308,20 +350,33 @@ Open **Settings → Scheduled Tasks** to automate recurring engineering workflow
 3. Define the prompt, cron schedule, target provider/local model, and approval policy.
 4. All scheduled inference requests are guarded by Workshop's **2-hour `max-duration` gateway watchdog** so a stuck agent can never burn runaway compute overnight.
 
-### Embedded Ghostty WASM Terminal & Self-Healing Live Preview Bridge
+### Embedded Ghostty WASM Terminal, Auto-Tested Artifacts & App Studio
 
 - **Ghostty WASM Terminal:** Open the integrated terminal panel in any thread (powered by `libghostty-vt` WASM + Canvas 2D + `node-pty`) for GPU-smooth logs, tests, and interactive shells scoped to that thread's exact worktree.
+- **Auto-Tested Interactive Artifacts (`autoVerify` + 2-Retry Self-Heal):** Whenever an agent publishes an interactive HTML artifact via `html_render` (or you publish in App Studio), Workshop automatically verifies the rendered page in headless Chromium (`autoVerify` defaults to `true`; gracefully degrades when Chromium is not installed). If console or uncaught runtime errors appear, Workshop feeds the exact diagnostics back to the agent for up to **2 automatic repair retries** (or 1-click **`Auto-fix with agent`** in App Studio) and stamps passing builds with a **`Tested in browser`** badge.
+- **Versioned App Studio (`Preview | Code | Changes`):** Inspect and iterate on generated HTML apps inside the App Studio drawer:
+  - Switch between **`Preview`**, **`Code`**, and **`Changes`** (line diff against the previous saved version).
+  - Click **`Save as App`** to store SQLite-backed revisions, switch or restore from **`History`**, or **`Export (.html)`**.
+  - Tweak **`Theme colors`** inline using CSS custom properties, or toggle **`Edit text`** to edit copy directly in the preview via strict `postMessage` — always inside `sandbox="allow-scripts allow-forms"` (never `allow-same-origin`).
 - **Self-Healing Live Preview Error Bridge:** When previewing a web app inside Workshop's embedded Preview pane, uncaught console/runtime errors are captured safely across Electron's strict `contextIsolation: true` preload boundary and can be injected directly into your active agent thread with one click — eliminating manual copy-pasting of stack traces.
 
 ---
 
-## 10. Power-User Track: Multi-Device, Foldables, Galaxy Watch & Alstead Anywhere
+## 10. Power-User Track: Multi-Device, Compute Cluster, LAN Sync & Alstead Anywhere
 
 Control your home MacBook Pro or workstation from your phone, foldable tablet (`Z Fold` / `iPhone Duo`), or **Galaxy Watch** (preview-tested native Jetpack Compose Wear OS mascot stage — animated 2D sprite stage with tilt/Canvas effects, Bluetooth phone-paired Data Layer status & quick-reply approvals; standalone cellular watch push planned; physical mobile/watch device & Play/App Store release hardening in progress) — using **whichever connectivity mode you prefer, with zero vendor lock-in**:
 
-Open **Settings → Connections** to inspect your host address, permissions, paired remote computers, and Board sync:
+Open **Settings → Connections** (including **Settings → Connections → Compute Cluster**) to inspect your host address, permissions, paired remote computers, **Compute Cluster**, and Board sync:
 
 ![Settings — Connections showing local server, remote computers, and Board sync](./images/13-settings-connections.png)
+
+### Multi-Machine Compute Cluster & SHA-256 LAN Model Sync
+
+When you pair more than one Workshop computer (over LAN, SSH, or Tailscale), Workshop pools telemetry across every linked node under **Settings → Connections → Compute Cluster**:
+
+- **Cluster Header Strip:** Shows **`Online`**, **`Offline`**, and **`X GB Memory you can use`** (total available RAM/VRAM pooled across online nodes), plus `"Is there room?"` capacity readiness.
+- **`Library | Activity` Tabs:** View installed models per computer with **remote `Load` / `Unload`** buttons (dispatching directly to that node without switching sessions), and inspect live inference queues across your cluster under `Activity`.
+- **SHA-256 LAN Model Sync:** Click **`Sync to this node over LAN`** on any node's `Library` card to transfer Ollama weights directly from another paired computer on your private network or Tailscale tailnet — authenticated with short-lived tag-scoped HMAC tokens, DNS-pinned private-network validation (`redirect: "error"`), and full SHA-256 manifest + blob verification before loopback Ollama import.
 
 ### Windows 11 Native & WSL2 Dual-Mode + Verified Foldable Postures (`v1.6.8`)
 
@@ -408,7 +463,20 @@ When an OAuth client connects for the first time, your browser opens `/connect-a
 
 ---
 
-## 12. Operations Reference: CLI, Storage, Backups & Troubleshooting
+## 12. Personal Intelligence: Local Memory Hub, Importer & Outbound Consent Gate
+
+Open **`/memory`** from the sidebar to manage your **Workshop-native Personal Intelligence / Memory Hub** — stored **100% locally** in Workshop SQLite with zero cloud analytics and zero mandatory account.
+
+1. **4 Human Categories & Brain Map:** Organize approved memories across **`Identity`**, **`People`**, **`Work`**, and **`Preferences`**, explore an interactive **Memory Brain Map**, and switch across 4 sub-tabs (**`Overview`**, **`Style & About Me`**, **`Connected Folders`**, and **`Learning Sources`**).
+2. **`Bring in past conversations` Importer:** Import **ChatGPT** (`conversations.json` or `.zip`), **Claude** (`conversations.json`), or pasted summaries locally. Workshop extracts candidate memories and presents a mandatory review checklist so you edit, select, and approve every item before committing.
+3. **Authoritative Server-Side Outbound Consent Gate:** Before any turn dispatches to a cloud frontier provider or enables web search, Workshop's server-side gate inspects whether local Memory Hub items would be injected:
+   - **`Ask always` (default):** Prompts you to **`Send once with memories`**, **`Send without memories`**, **`Always allow for this provider`**, or **`Cancel`**.
+   - **`Allow trusted search`** / **`Never send memories`:** Strips all Memory Hub items unconditionally on the server whenever `Never send memories` is selected.
+4. **Opt-In Edit-Driven Preference Learning:** When you edit agent-generated code or prose, Workshop can surface opt-in **`Accept to Memory`** / **`Dismiss`** preference proposals without ever silently mutating your memory store.
+
+---
+
+## 13. Operations Reference: CLI, Storage, Backups & Troubleshooting
 
 ### Essential CLI Commands
 

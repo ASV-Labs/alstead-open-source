@@ -19,7 +19,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as NodeDgram from "node:dgram";
+import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
@@ -235,11 +238,21 @@ describe("HtmlRender", () => {
         height: 9_000,
       });
 
-      // Without an installed preview browser the page publishes unmeasured.
+      // Without an installed preview browser the page publishes unmeasured
+      // with graceful `unverified_browser_not_installed` verification status.
       expect(reference).toEqual({
         attachmentId: expect.any(String),
         title: "Revenue",
         height: 2_000,
+        verification: {
+          verifiedAt: expect.any(String),
+          status: "unverified_browser_not_installed",
+          passed: true,
+          consoleErrorCount: 0,
+          runtimeErrorCount: 0,
+          messages: [],
+          contentHeight: 2_000,
+        },
       });
       const stored = resolveAttachmentPathById({
         attachmentsDir: config.attachmentsDir,
@@ -454,5 +467,149 @@ describe("HtmlRender", () => {
         }).pipe(Effect.provide(layerHtmlRender(executable)));
       }),
     30_000,
+  );
+
+  it.effect("verifyHtmlDocument falls back gracefully when Chromium is not installed", () =>
+    Effect.gen(function* () {
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const report = yield* htmlRender.verifyHtmlDocument({
+        html: "<body><p>Hello</p></body>",
+        fallbackHeight: 320,
+      });
+      expect(report).toMatchObject({
+        status: "unverified_browser_not_installed",
+        passed: true,
+        consoleErrorCount: 0,
+        runtimeErrorCount: 0,
+        messages: [],
+        contentHeight: 320,
+      });
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live(
+    "verifyHtmlDocument and publish enforce 2-retry self-heal against browser console & runtime errors",
+    () => {
+      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-fake-cdp-"));
+      const fakeBrowserPath = NodePath.join(tempDir, "fake-chrome.mjs");
+      // Minimal CDP pipe responder on fd 3 (in) / fd 4 (out) simulating Chromium console & exceptions.
+      const fakeBrowserScript = [
+        `#!${process.execPath}`,
+        `import * as fs from "node:fs";`,
+        `const out = fs.createWriteStream("", { fd: 4 });`,
+        `const send = (obj) => out.write(JSON.stringify(obj) + "\\0");`,
+        `let buf = "";`,
+        `let lastHtml = "";`,
+        `let nextTarget = 0;`,
+        `let nextSession = 0;`,
+        `const sessionTarget = new Map();`,
+        `const inp = fs.createReadStream("", { fd: 3, encoding: "utf8" });`,
+        `inp.on("data", (chunk) => {`,
+        `  buf += chunk;`,
+        `  let idx;`,
+        `  while ((idx = buf.indexOf("\\0")) !== -1) {`,
+        `    const raw = buf.slice(0, idx);`,
+        `    buf = buf.slice(idx + 1);`,
+        `    if (!raw) continue;`,
+        `    const msg = JSON.parse(raw);`,
+        `    if (msg.method === "Target.createTarget") {`,
+        `      send({ id: msg.id, result: { targetId: "t" + (++nextTarget) } });`,
+        `    } else if (msg.method === "Target.attachToTarget") {`,
+        `      const sid = "s" + (++nextSession);`,
+        `      sessionTarget.set(sid, msg.params.targetId);`,
+        `      send({ id: msg.id, result: { sessionId: sid } });`,
+        `    } else if (msg.method === "Fetch.fulfillRequest") {`,
+        `      lastHtml = Buffer.from(msg.params.body || "", "base64").toString("utf8");`,
+        `      send({ id: msg.id, result: {} });`,
+        `      send({ sessionId: msg.sessionId, method: "Page.loadEventFired", params: {} });`,
+        `      if (lastHtml.includes("console.error")) {`,
+        `        send({ sessionId: msg.sessionId, method: "Runtime.consoleAPICalled", params: { type: "error", args: [{ type: "string", value: "chart failed" }] } });`,
+        `      }`,
+        `      if (lastHtml.includes("throw new Error")) {`,
+        `        send({ sessionId: msg.sessionId, method: "Runtime.exceptionThrown", params: { exceptionDetails: { text: "Uncaught", exception: { type: "object", description: "Error: boom\\n    at page.html:1:1" } } } });`,
+        `      }`,
+        `    } else if (msg.method === "Page.navigate") {`,
+        `      send({ id: msg.id, result: {} });`,
+        `      const tid = sessionTarget.get(msg.sessionId) || "t1";`,
+        `      send({ sessionId: msg.sessionId, method: "Fetch.requestPaused", params: { requestId: "r-" + msg.sessionId + "-" + msg.id, request: { url: "http://t3-page.localhost/page.html" }, frameId: tid, resourceType: "Document" } });`,
+        `    } else if (msg.method === "Runtime.evaluate") {`,
+        `      const empty = lastHtml.includes("EMPTY_BODY");`,
+        `      const value = msg.params.returnByValue ? (empty ? 0 : 280) : true;`,
+        `      send({ id: msg.id, result: { result: { value } } });`,
+        `    } else if (msg.method === "Page.captureScreenshot") {`,
+        `      send({ id: msg.id, result: { data: "iVBORw0KGgo=" } });`,
+        `    } else {`,
+        `      send({ id: msg.id, result: {} });`,
+        `    }`,
+        `  }`,
+        `});`,
+      ].join("\n");
+      NodeFS.writeFileSync(fakeBrowserPath, fakeBrowserScript, { mode: 0o755 });
+
+      return Effect.gen(function* () {
+        const htmlRender = yield* HtmlRender.HtmlRender;
+        const threadId = ThreadId.make("thread-verify-heal");
+        const brokenHtml =
+          '<body><p>Broken</p><script>console.error("chart failed"); throw new Error("boom");</script></body>';
+        const cleanHtml = "<body><p>Fixed chart</p></body>";
+
+        const reportClean = yield* htmlRender.verifyHtmlDocument({ html: cleanHtml });
+        expect(reportClean).toMatchObject({
+          status: "passed",
+          passed: true,
+          consoleErrorCount: 0,
+          runtimeErrorCount: 0,
+          contentHeight: 280,
+        });
+
+        const reportEmpty = yield* htmlRender.verifyHtmlDocument({
+          html: "<body><!-- EMPTY_BODY --></body>",
+        });
+        expect(reportEmpty.passed).toBe(false);
+        expect(reportEmpty.runtimeErrorCount).toBe(1);
+
+        // Attempt 1 & 2 reject with HtmlRenderVerificationFailedError.
+        const err1 = yield* htmlRender
+          .publish({ threadId, html: brokenHtml, title: "Sales Chart", height: 300 })
+          .pipe(Effect.flip);
+        expect(err1).toBeInstanceOf(HtmlRender.HtmlRenderVerificationFailedError);
+        expect(err1._tag === "HtmlRenderVerificationFailedError" && err1.attempt).toBe(1);
+
+        const err2 = yield* htmlRender
+          .publish({ threadId, html: brokenHtml, title: "Sales Chart", height: 300 })
+          .pipe(Effect.flip);
+        expect(err2).toBeInstanceOf(HtmlRender.HtmlRenderVerificationFailedError);
+        expect(err2._tag === "HtmlRenderVerificationFailedError" && err2.attempt).toBe(2);
+
+        // Attempt 3 publishes anyway with failed verification metadata attached.
+        const publishedAfterRetries = yield* htmlRender.publish({
+          threadId,
+          html: brokenHtml,
+          title: "Sales Chart",
+          height: 300,
+        });
+        expect(publishedAfterRetries.verification).toMatchObject({
+          status: "failed",
+          passed: false,
+          consoleErrorCount: 1,
+          runtimeErrorCount: 1,
+        });
+
+        // Passing autoVerify: false bypasses the retry gate immediately.
+        const skipped = yield* htmlRender.publish({
+          threadId,
+          html: brokenHtml,
+          title: "Unchecked Chart",
+          height: 300,
+          autoVerify: false,
+        });
+        expect(skipped.verification).toBeUndefined();
+      }).pipe(
+        Effect.provide(layerHtmlRender(fakeBrowserPath)),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true })),
+        ),
+      );
+    },
   );
 });

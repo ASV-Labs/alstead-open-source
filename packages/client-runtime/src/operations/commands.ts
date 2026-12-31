@@ -182,6 +182,8 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly bootstrap?: StartThreadBootstrap;
   readonly sourceProposedPlan?: { readonly threadId: ThreadId; readonly planId: PlanId };
   readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
+  readonly approvedConsentId?: string;
+  readonly includeMemoryIds?: ReadonlyArray<string>;
 }
 
 export interface InterruptThreadTurnInput extends ThreadCommandInput {
@@ -682,6 +684,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       runtimeMode: input.runtimeMode,
       interactionMode: input.interactionMode,
       workspaceStrategy,
+      ...(input.approvedConsentId === undefined
+        ? {}
+        : { approvedConsentId: input.approvedConsentId }),
+      ...(input.includeMemoryIds === undefined ? {} : { includeMemoryIds: input.includeMemoryIds }),
       initialMessage: {
         messageId: input.message.messageId,
         text: input.message.text,
@@ -710,6 +716,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       ...(input.sourceProposedPlan === undefined
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
+      ...(input.approvedConsentId === undefined
+        ? {}
+        : { approvedConsentId: input.approvedConsentId }),
+      ...(input.includeMemoryIds === undefined ? {} : { includeMemoryIds: input.includeMemoryIds }),
       dispatchMode: { type: "start_immediately" },
     });
   }
@@ -770,6 +780,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     ...(shouldSendTitleSeed ? { titleSeed: input.titleSeed } : {}),
     ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
     ...(input.sourceProposedPlan === undefined ? {} : { sourcePlanRef: input.sourceProposedPlan }),
+    ...(input.approvedConsentId === undefined
+      ? {}
+      : { approvedConsentId: input.approvedConsentId }),
+    ...(input.includeMemoryIds === undefined ? {} : { includeMemoryIds: input.includeMemoryIds }),
     ...(serverResolvesCommandContext && requestedMode !== "queue"
       ? { deliveryIntent: requestedMode }
       : {}),

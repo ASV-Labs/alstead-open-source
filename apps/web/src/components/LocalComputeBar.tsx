@@ -3,6 +3,8 @@ import {
   TASK_ROUTING_WS_METHODS,
   type ActiveLocalModelSelection,
   type AvailableLocalModel,
+  type ClusterNodeTelemetry,
+  type ClusterSummarySnapshot,
   type EnvironmentId,
   type InferenceServerId,
   type InferenceServerSnapshot,
@@ -27,6 +29,7 @@ import {
   ChevronDownIcon,
   CpuIcon,
   PowerOffIcon,
+  ServerIcon,
   ShieldAlertIcon,
   SparklesIcon,
 } from "lucide-react";
@@ -34,6 +37,7 @@ import { memo, useCallback, useEffect, useMemo, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { useEnvironments } from "../state/environments";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
 import { TaskModelSwitcherPopover } from "./TaskModelSwitcherPopover";
@@ -44,6 +48,15 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 const localComputeGetTelemetryCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "local-compute:get-telemetry",
   tag: TASK_ROUTING_WS_METHODS.localComputeGetTelemetry,
+  concurrency: {
+    mode: "singleFlight",
+    key: ({ environmentId }) => environmentId,
+  },
+});
+
+const localComputeGetCapacitySnapshotCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "local-compute:get-capacity-snapshot",
+  tag: TASK_ROUTING_WS_METHODS.localComputeGetCapacitySnapshot,
   concurrency: {
     mode: "singleFlight",
     key: ({ environmentId }) => environmentId,
@@ -155,11 +168,23 @@ const LANE_PILL_LABEL: Record<TaskLane, string> = {
 
 export interface LocalComputeBarController {
   readonly snapshot: LocalComputeTelemetrySnapshot;
+  readonly activeEnvironmentId?: EnvironmentId;
+  readonly clusterSummary?: ClusterSummarySnapshot | null;
   readonly busy?: boolean;
   readonly onRefresh: () => void | Promise<void>;
   readonly onPopoverOpen?: () => void | Promise<void>;
   readonly onSwitchModel: (serverId: InferenceServerId, modelId: string) => void | Promise<void>;
   readonly onUnloadModel: (serverId: InferenceServerId, modelId: string) => void | Promise<void>;
+  readonly onRemoteSwitchModel?: (
+    environmentId: EnvironmentId,
+    serverId: InferenceServerId,
+    modelId: string,
+  ) => void | Promise<void>;
+  readonly onRemoteUnloadModel?: (
+    environmentId: EnvironmentId,
+    serverId: InferenceServerId,
+    modelId: string,
+  ) => void | Promise<void>;
   readonly onUpdatePolicy: (patch: TaskRoutingPolicyPatch) => void | Promise<void>;
   readonly onPreviewRoute: (prompt: string) => void | Promise<void>;
   readonly onOpenBenchmark?: () => void;
@@ -407,6 +432,11 @@ export const LocalComputeBarView = memo(function LocalComputeBarView({
 
   const displayModel = activeModel?.modelId ?? (snapshot.isLocal ? "Select local model" : "Cloud");
   const showCompactEngine = compactEngine !== displayModel;
+  const clusterSummary = controller.clusterSummary ?? null;
+  const showClusterBadge = clusterSummary !== null && clusterSummary.onlineCount > 1;
+  const clusterBadgeLabel = showClusterBadge
+    ? `${clusterSummary.onlineCount} nodes · ${Math.round(clusterSummary.usedMemoryGb)}/${Math.round(clusterSummary.totalUsableMemoryGb)} GB pooled`
+    : null;
 
   return (
     <div
@@ -536,6 +566,22 @@ export const LocalComputeBarView = memo(function LocalComputeBarView({
               </>
             ) : null}
 
+            {/* Pooled cluster summary badge when >1 online environment is connected */}
+            {clusterBadgeLabel !== null ? (
+              <>
+                <span className="hidden xl:inline opacity-35" aria-hidden>
+                  ·
+                </span>
+                <span
+                  data-slot="local-compute-cluster-badge"
+                  className="hidden xl:inline-flex items-center gap-1 rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 font-mono text-3xs font-medium text-info-foreground"
+                >
+                  <ServerIcon className="size-2.5 shrink-0" aria-hidden />
+                  <span>{clusterBadgeLabel}</span>
+                </span>
+              </>
+            ) : null}
+
             <ChevronDownIcon className="size-3 shrink-0 opacity-60" aria-hidden />
           </PopoverTrigger>
 
@@ -571,9 +617,25 @@ export const LocalComputeBarView = memo(function LocalComputeBarView({
           <TaskModelSwitcherPopover
             snapshot={snapshot}
             busy={busy}
+            {...(clusterSummary ? { clusterNodes: clusterSummary.nodes } : {})}
+            {...(controller.activeEnvironmentId !== undefined
+              ? { activeEnvironmentId: controller.activeEnvironmentId }
+              : {})}
             onRefresh={() => void controller.onRefresh()}
             onSwitchModel={(serverId, modelId) => void controller.onSwitchModel(serverId, modelId)}
             onUnloadModel={(serverId, modelId) => void controller.onUnloadModel(serverId, modelId)}
+            {...(controller.onRemoteSwitchModel
+              ? {
+                  onRemoteSwitchModel: (envId, serverId, modelId) =>
+                    void controller.onRemoteSwitchModel?.(envId, serverId, modelId),
+                }
+              : {})}
+            {...(controller.onRemoteUnloadModel
+              ? {
+                  onRemoteUnloadModel: (envId, serverId, modelId) =>
+                    void controller.onRemoteUnloadModel?.(envId, serverId, modelId),
+                }
+              : {})}
             onUpdatePolicy={(patch) => void controller.onUpdatePolicy(patch)}
             onPreviewRoute={(prompt) => void controller.onPreviewRoute(prompt)}
             {...(controller.onOpenBenchmark
@@ -757,8 +819,95 @@ function ConnectedLocalComputeBar({
     }
   }, [environmentId, readHardware, readUsage]);
 
+  const { environments } = useEnvironments();
+  const connectedEnvironments = useMemo(
+    () => environments.filter((env) => env.connection.phase === "connected"),
+    [environments],
+  );
+  const rpcGetCapacitySnapshot = useAtomCommand(localComputeGetCapacitySnapshotCommand, {
+    label: "read cluster node capacity snapshot",
+    reportFailure: false,
+  });
+  const [clusterSummary, setClusterSummary] = useState<ClusterSummarySnapshot | null>(null);
+
+  const fetchClusterSummary = useCallback(async () => {
+    if (connectedEnvironments.length <= 1) {
+      setClusterSummary(null);
+      return;
+    }
+    const nodes = await Promise.all(
+      connectedEnvironments.map(async (env): Promise<ClusterNodeTelemetry> => {
+        const res = await rpcGetCapacitySnapshot({
+          environmentId: env.environmentId,
+          input: {},
+        }).catch(() => null);
+        if (res && res._tag === "Success") {
+          const cap = res.value;
+          return {
+            environmentId: env.environmentId,
+            label: env.label,
+            status: "online",
+            lastSeenAt: cap.telemetry.capturedAt,
+            memory: cap.telemetry.memory,
+            loadedModels: cap.activeModelResidency,
+            availableModels: cap.telemetry.availableModels,
+            activeModel: cap.telemetry.activeModel,
+            tokensPerSecond: cap.telemetry.tokensPerSecond,
+            activeQueueDepth: cap.activeQueueDepth,
+            isLocalHost: env.environmentId === environmentId,
+          };
+        }
+        return {
+          environmentId: env.environmentId,
+          label: env.label,
+          status: "degraded",
+          lastSeenAt: null,
+          memory: { totalGb: 0, usedGb: 0, availableGb: 0, unifiedMemory: false },
+          loadedModels: [],
+          availableModels: [],
+          activeModel: null,
+          tokensPerSecond: null,
+          activeQueueDepth: 0,
+          isLocalHost: env.environmentId === environmentId,
+        };
+      }),
+    );
+    let onlineCount = 0;
+    let offlineCount = 0;
+    let totalUsableMemoryGb = 0;
+    let usedMemoryGb = 0;
+    let totalAvailableMemoryGb = 0;
+    for (const node of nodes) {
+      if (node.status === "offline") {
+        offlineCount += 1;
+        continue;
+      }
+      onlineCount += 1;
+      const hasVram =
+        node.memory.vramTotalGb !== undefined &&
+        node.memory.vramUsedGb !== undefined &&
+        node.memory.vramTotalGb > 0;
+      const total = hasVram ? node.memory.vramTotalGb! : node.memory.totalGb;
+      const used = hasVram ? node.memory.vramUsedGb! : node.memory.usedGb;
+      const avail = hasVram ? Math.max(0, total - used) : node.memory.availableGb;
+      totalUsableMemoryGb += total;
+      usedMemoryGb += used;
+      totalAvailableMemoryGb += avail;
+    }
+    setClusterSummary({
+      capturedAt: new Date().toISOString(),
+      onlineCount,
+      offlineCount,
+      totalUsableMemoryGb: Number(totalUsableMemoryGb.toFixed(1)),
+      usedMemoryGb: Number(usedMemoryGb.toFixed(1)),
+      totalAvailableMemoryGb: Number(totalAvailableMemoryGb.toFixed(1)),
+      nodes,
+    });
+  }, [connectedEnvironments, environmentId, rpcGetCapacitySnapshot]);
+
   const fetchTelemetry = useCallback(async () => {
     const remote = await liveRpc.getTelemetry();
+    void fetchClusterSummary();
     if (remote != null) {
       persistPolicyToStorage(remote.policy);
       const prevCache = localComputeCacheByEnvironment.get(environmentId);
@@ -780,7 +929,7 @@ function ConnectedLocalComputeBar({
     }
     await fetchHardwareAndUsage();
     return false;
-  }, [environmentId, fetchHardwareAndUsage, liveRpc]);
+  }, [environmentId, fetchClusterSummary, fetchHardwareAndUsage, liveRpc]);
 
   useEffect(() => {
     void fetchTelemetry();
@@ -1077,6 +1226,48 @@ function ConnectedLocalComputeBar({
     [availableModels, liveRpc, policy, tokensPerSecond, usedGb],
   );
 
+  const handleRemoteSwitchModel = useCallback(
+    async (targetEnvId: EnvironmentId, serverId: InferenceServerId, modelId: string) => {
+      setBusy(true);
+      try {
+        const res = await rpcSwitchModel({
+          environmentId: targetEnvId,
+          input: { serverId, modelId },
+        }).catch(() => null);
+        if (res && res._tag === "Success") {
+          toastManager.add({ type: "success", title: `Loaded ${modelId} on remote node` });
+          void fetchClusterSummary();
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [fetchClusterSummary, rpcSwitchModel],
+  );
+
+  const handleRemoteUnloadModel = useCallback(
+    async (targetEnvId: EnvironmentId, serverId: InferenceServerId, modelId: string) => {
+      setBusy(true);
+      try {
+        const res = await rpcUnloadModel({
+          environmentId: targetEnvId,
+          input: { serverId, modelId },
+        }).catch(() => null);
+        if (res && res._tag === "Success") {
+          toastManager.add({
+            type: res.value.unloaded ? "info" : "warning",
+            title: res.value.unloaded ? `Unloaded ${modelId}` : `Unload ${modelId}`,
+            description: res.value.message,
+          });
+          void fetchClusterSummary();
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [fetchClusterSummary, rpcUnloadModel],
+  );
+
   const handlePopoverOpen = useCallback(() => {
     void fetchTelemetry();
   }, [fetchTelemetry]);
@@ -1084,20 +1275,28 @@ function ConnectedLocalComputeBar({
   const controller = useMemo<LocalComputeBarController>(
     () => ({
       snapshot,
+      activeEnvironmentId: environmentId,
+      clusterSummary,
       busy,
       onRefresh: handleRefresh,
       onPopoverOpen: handlePopoverOpen,
       onSwitchModel: handleSwitchModel,
       onUnloadModel: handleUnloadModel,
+      onRemoteSwitchModel: handleRemoteSwitchModel,
+      onRemoteUnloadModel: handleRemoteUnloadModel,
       onUpdatePolicy: handleUpdatePolicy,
       onPreviewRoute: handlePreviewRoute,
       ...(onOpenBenchmark ? { onOpenBenchmark } : {}),
     }),
     [
       busy,
+      clusterSummary,
+      environmentId,
       handlePopoverOpen,
       handlePreviewRoute,
       handleRefresh,
+      handleRemoteSwitchModel,
+      handleRemoteUnloadModel,
       handleSwitchModel,
       handleUnloadModel,
       handleUpdatePolicy,

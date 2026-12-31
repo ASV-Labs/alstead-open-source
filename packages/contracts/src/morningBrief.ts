@@ -3,6 +3,7 @@ import * as Rpc from "effect/rpc/Rpc";
 
 import { EnvironmentAuthorizationError } from "./auth.ts";
 import { IsoDateTime, NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { PersistentSessionStatus } from "./persistentMode.ts";
 import { NonNegativeNumber, TaskLane } from "./taskRouting.ts";
 
 export const MORNING_BRIEF_WS_METHODS = {
@@ -117,6 +118,19 @@ export const MorningBriefTeamworkReport = Schema.Struct({
 });
 export type MorningBriefTeamworkReport = typeof MorningBriefTeamworkReport.Type;
 
+export const MorningBriefOvernightRunItem = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  status: PersistentSessionStatus,
+  branchName: Schema.optional(TrimmedNonEmptyString),
+  commitsCount: NonNegativeInt,
+  verificationPassed: Schema.NullOr(Schema.Boolean),
+  verificationSummary: Schema.String,
+  artifactPaths: Schema.Array(TrimmedNonEmptyString),
+  openQuestions: Schema.Array(Schema.String),
+});
+export type MorningBriefOvernightRunItem = typeof MorningBriefOvernightRunItem.Type;
+
 export const MorningBriefSnapshot = Schema.Struct({
   briefId: TrimmedNonEmptyString,
   generatedAt: IsoDateTime,
@@ -136,6 +150,8 @@ export const MorningBriefSnapshot = Schema.Struct({
   fallbackReason: Schema.optional(Schema.NullOr(Schema.String)),
   /** Dedicated Teamwork report surface (RFC-001: split Personal | Teamwork digest). */
   teamwork: Schema.optional(MorningBriefTeamworkReport),
+  /** Digest of recent Overnight / Persistent Mode runs from the last 24h. */
+  overnightRuns: Schema.optional(Schema.Array(MorningBriefOvernightRunItem)),
 });
 export type MorningBriefSnapshot = typeof MorningBriefSnapshot.Type;
 

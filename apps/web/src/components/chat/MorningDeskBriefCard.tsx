@@ -1,32 +1,39 @@
 import {
   DEFAULT_MORNING_BRIEF_POLICY,
   MORNING_BRIEF_WS_METHODS,
+  PERSISTENT_WS_METHODS,
   type EnvironmentId,
   type MorningBriefAction,
   type MorningBriefDismissInput,
   type MorningBriefGenerateNowInput,
+  type MorningBriefOvernightRunItem,
   type MorningBriefSchedulePolicy,
   type MorningBriefSchedulePolicyPatch,
   type MorningBriefSnapshot,
   type MorningBriefStateResponse,
   type MorningBriefTeamworkReport,
+  type PersistentSessionStatus,
   type TaskLane,
 } from "@alstead/contracts";
 import { createEnvironmentRpcCommand } from "@alstead/client-runtime/state/runtime";
 import {
   ArrowUpRightIcon,
+  CheckCircle2Icon,
   CpuIcon,
+  FileTextIcon,
   GitBranchIcon,
   GitCommitHorizontalIcon,
   HelpCircleIcon,
   Loader2Icon,
   MoonIcon,
+  PlayIcon,
   PowerOffIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
   SparklesIcon,
   SunriseIcon,
   UsersIcon,
+  XCircleIcon,
   XIcon,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useId, useMemo, useState } from "react";
@@ -63,6 +70,11 @@ const morningBriefUpdatePolicyCommand = createEnvironmentRpcCommand(connectionAt
 const morningBriefDismissCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "morning-brief:dismiss",
   tag: MORNING_BRIEF_WS_METHODS.morningBriefDismiss,
+});
+
+const resumeOvernightSessionCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "morning-brief:resume-overnight",
+  tag: PERSISTENT_WS_METHODS.persistentResumeSession,
 });
 
 const INITIAL_MORNING_BRIEF_STATE: MorningBriefStateResponse = {
@@ -102,6 +114,17 @@ export interface MorningDeskBriefCardProps {
   readonly rpcClient?: MorningBriefRpcClient;
   /** Invoked when a user clicks one of the brief's 1-click actions to prefill the composer. */
   readonly onSelectAction: (action: MorningBriefAction) => void;
+  /** Optional handler for 1-click "Open thread" on an overnight run item. */
+  readonly onOpenOvernightThread?: (run: MorningBriefOvernightRunItem) => void;
+  /** Optional handler for 1-click "Review diff" on an overnight run item. */
+  readonly onReviewOvernightDiff?: (run: MorningBriefOvernightRunItem) => void;
+  /** Optional handler for 1-click "Resume" on a paused/capped overnight run item. */
+  readonly onResumeOvernightRun?: (run: MorningBriefOvernightRunItem) => void | Promise<void>;
+  /** Optional handler for clicking a deliverable link on an overnight run item. */
+  readonly onOpenOvernightArtifact?: (
+    run: MorningBriefOvernightRunItem,
+    artifactPath: string,
+  ) => void;
   /** Controls visibility; returns `null` when `false`. Defaults to `true`. */
   readonly visible?: boolean;
   readonly disabled?: boolean;
@@ -446,15 +469,278 @@ function MorningBriefTeamworkView({
   );
 }
 
+function overnightStatusBadgeVariant(status: PersistentSessionStatus) {
+  if (status === "completed") return "success" as const;
+  if (status.startsWith("paused_")) return "warning" as const;
+  if (status === "deadline_exceeded" || status === "budget_exceeded" || status === "failed") {
+    return "error" as const;
+  }
+  return "secondary" as const;
+}
+
+function isResumableOvernightStatus(status: PersistentSessionStatus): boolean {
+  return (
+    status.startsWith("paused_") || status === "deadline_exceeded" || status === "budget_exceeded"
+  );
+}
+
+function MorningBriefOvernightRunsSection({
+  runs,
+  disabled,
+  onSelectAction,
+  onOpenOvernightThread,
+  onReviewOvernightDiff,
+  onResumeOvernightRun,
+  onOpenOvernightArtifact,
+}: {
+  readonly runs: ReadonlyArray<MorningBriefOvernightRunItem>;
+  readonly disabled: boolean;
+  readonly onSelectAction: (action: MorningBriefAction) => void;
+  readonly onOpenOvernightThread?: ((run: MorningBriefOvernightRunItem) => void) | undefined;
+  readonly onReviewOvernightDiff?: ((run: MorningBriefOvernightRunItem) => void) | undefined;
+  readonly onResumeOvernightRun?:
+    | ((run: MorningBriefOvernightRunItem) => void | Promise<void>)
+    | undefined;
+  readonly onOpenOvernightArtifact?:
+    | ((run: MorningBriefOvernightRunItem, artifactPath: string) => void)
+    | undefined;
+}) {
+  if (runs.length === 0) return null;
+
+  return (
+    <div data-morning-brief-overnight-runs="true" className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 font-mono text-3xs uppercase tracking-wide text-muted-foreground">
+          <MoonIcon aria-hidden="true" className="size-3 shrink-0" />
+          <span>Overnight Runs</span>
+        </div>
+        <Badge variant="secondary" size="sm">
+          {runs.length}
+        </Badge>
+      </div>
+
+      <ul role="list" aria-label="Overnight Runs" className="space-y-2">
+        {runs.map((run) => {
+          const resumable = isResumableOvernightStatus(run.status);
+          return (
+            <li
+              key={run.sessionId}
+              data-morning-brief-overnight-run={run.sessionId}
+              className="space-y-2 rounded-lg border border-border/80 bg-surface-raised/80 px-3 py-2.5"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate font-sans font-medium text-xs text-foreground">
+                      {run.title}
+                    </span>
+                    <Badge
+                      variant={overnightStatusBadgeVariant(run.status)}
+                      size="sm"
+                      data-morning-brief-overnight-status={run.status}
+                    >
+                      {run.status.replace(/_/g, " ")}
+                    </Badge>
+                    <Badge
+                      variant={
+                        run.verificationPassed === true
+                          ? "success"
+                          : run.verificationPassed === false
+                            ? "error"
+                            : "secondary"
+                      }
+                      size="sm"
+                      data-morning-brief-overnight-verdict={
+                        run.verificationPassed === true
+                          ? "passed"
+                          : run.verificationPassed === false
+                            ? "failed"
+                            : "unverified"
+                      }
+                    >
+                      {run.verificationPassed === true ? (
+                        <CheckCircle2Icon className="mr-1 size-2.5" aria-hidden="true" />
+                      ) : run.verificationPassed === false ? (
+                        <XCircleIcon className="mr-1 size-2.5" aria-hidden="true" />
+                      ) : null}
+                      {run.verificationPassed === true
+                        ? "Tests passed"
+                        : run.verificationPassed === false
+                          ? "Verification failed"
+                          : "Not verified"}
+                    </Badge>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-3xs text-muted-foreground">
+                    {run.branchName ? (
+                      <span className="inline-flex items-center gap-1">
+                        <GitBranchIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                        <span>{run.branchName}</span>
+                      </span>
+                    ) : null}
+                    <span>
+                      {run.commitsCount} {run.commitsCount === 1 ? "commit" : "commits"}
+                    </span>
+                    {run.verificationSummary ? (
+                      <span className="truncate font-sans text-2xs text-muted-foreground">
+                        · {run.verificationSummary}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+
+              {run.artifactPaths.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="font-mono text-3xs text-muted-foreground">Deliverables:</span>
+                  {run.artifactPaths.map((artifactPath) => (
+                    <button
+                      key={artifactPath}
+                      type="button"
+                      disabled={disabled}
+                      data-morning-brief-overnight-artifact={artifactPath}
+                      onClick={() => {
+                        if (disabled) return;
+                        if (onOpenOvernightArtifact) {
+                          onOpenOvernightArtifact(run, artifactPath);
+                        } else {
+                          onSelectAction({
+                            id: `act_overnight_artifact_${run.sessionId}_${artifactPath}`,
+                            title: `Open ${artifactPath} from ${run.title}`,
+                            description: `Inspect overnight deliverable ${artifactPath}`,
+                            prompt: `Read and summarize the overnight deliverable "${artifactPath}" from session ${run.sessionId}.`,
+                            lane: "quick",
+                          });
+                        }
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-border/80 bg-background/80 px-1.5 py-0.5 font-mono text-3xs text-foreground hover:bg-accent disabled:opacity-50"
+                    >
+                      <FileTextIcon className="size-2.5 shrink-0 text-primary" aria-hidden="true" />
+                      <span>{artifactPath}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              {run.openQuestions.length > 0 ? (
+                <div className="space-y-0.5 rounded border border-border/60 bg-muted/35 px-2.5 py-1.5">
+                  <div className="font-mono text-3xs uppercase tracking-wide text-muted-foreground">
+                    Open questions
+                  </div>
+                  <ul className="list-disc space-y-0.5 pl-4 text-2xs text-card-foreground/90">
+                    {run.openQuestions.map((question) => (
+                      <li key={`${run.sessionId}-q-${question}`}>{question}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-morning-brief-overnight-open-thread={run.sessionId}
+                  onClick={() => {
+                    if (disabled) return;
+                    if (onOpenOvernightThread) {
+                      onOpenOvernightThread(run);
+                    } else {
+                      onSelectAction({
+                        id: `act_overnight_open_${run.sessionId}`,
+                        title: `Open thread for ${run.title}`,
+                        description: `Continue from overnight session ${run.sessionId}`,
+                        prompt: `Open and summarize overnight session ${run.sessionId} (${run.title}) and present the final results.`,
+                        lane: "quick",
+                      });
+                    }
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-background px-2 py-1 font-sans font-medium text-2xs text-foreground hover:bg-accent disabled:opacity-50"
+                >
+                  <span>Open thread</span>
+                  <ArrowUpRightIcon className="size-3" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-morning-brief-overnight-review-diff={run.sessionId}
+                  onClick={() => {
+                    if (disabled) return;
+                    if (onReviewOvernightDiff) {
+                      onReviewOvernightDiff(run);
+                    } else {
+                      onSelectAction({
+                        id: `act_overnight_diff_${run.sessionId}`,
+                        title: `Review diff for ${run.title}`,
+                        description: run.branchName
+                          ? `Inspect changes on ${run.branchName}`
+                          : `Inspect changes from ${run.sessionId}`,
+                        prompt: `Review the git diff and CHANGES.diff for overnight run ${run.sessionId}${run.branchName ? ` on branch ${run.branchName}` : ""}, flag any risks, and recommend next steps.`,
+                        lane: "code",
+                      });
+                    }
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-background px-2 py-1 font-sans font-medium text-2xs text-foreground hover:bg-accent disabled:opacity-50"
+                >
+                  <GitCommitHorizontalIcon className="size-3" aria-hidden="true" />
+                  <span>Review diff</span>
+                </button>
+
+                {resumable ? (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    data-morning-brief-overnight-resume={run.sessionId}
+                    onClick={() => {
+                      if (disabled) return;
+                      if (onResumeOvernightRun) {
+                        void onResumeOvernightRun(run);
+                      } else {
+                        onSelectAction({
+                          id: `act_overnight_resume_${run.sessionId}`,
+                          title: `Resume ${run.title}`,
+                          description: `Resume paused/capped overnight run ${run.sessionId}`,
+                          prompt: `Resume overnight session ${run.sessionId} (${run.title}) and address any remaining open questions.`,
+                          lane: "code",
+                        });
+                      }
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 py-1 font-sans font-medium text-2xs text-primary hover:bg-primary/15 disabled:opacity-50"
+                  >
+                    <PlayIcon className="size-3" aria-hidden="true" />
+                    <span>Resume</span>
+                  </button>
+                ) : null}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 /** Pure presentational Morning Desk Brief bar/card used by both live and controlled modes. */
 export const MorningDeskBriefCardView = memo(function MorningDeskBriefCardView({
   controller,
   onSelectAction,
+  onOpenOvernightThread,
+  onReviewOvernightDiff,
+  onResumeOvernightRun,
+  onOpenOvernightArtifact,
   disabled = false,
   className,
 }: {
   readonly controller: MorningDeskBriefController;
   readonly onSelectAction: (action: MorningBriefAction) => void;
+  readonly onOpenOvernightThread?: ((run: MorningBriefOvernightRunItem) => void) | undefined;
+  readonly onReviewOvernightDiff?: ((run: MorningBriefOvernightRunItem) => void) | undefined;
+  readonly onResumeOvernightRun?:
+    | ((run: MorningBriefOvernightRunItem) => void | Promise<void>)
+    | undefined;
+  readonly onOpenOvernightArtifact?:
+    | ((run: MorningBriefOvernightRunItem, artifactPath: string) => void)
+    | undefined;
   readonly disabled?: boolean;
   readonly className?: string;
 }) {
@@ -829,6 +1115,19 @@ export const MorningDeskBriefCardView = memo(function MorningDeskBriefCardView({
               </ul>
             ) : null}
 
+            {/* Overnight Runs Digest */}
+            {activeBrief.overnightRuns && activeBrief.overnightRuns.length > 0 ? (
+              <MorningBriefOvernightRunsSection
+                runs={activeBrief.overnightRuns}
+                disabled={disabled || busy}
+                onSelectAction={onSelectAction}
+                onOpenOvernightThread={onOpenOvernightThread}
+                onReviewOvernightDiff={onReviewOvernightDiff}
+                onResumeOvernightRun={onResumeOvernightRun}
+                onOpenOvernightArtifact={onOpenOvernightArtifact}
+              />
+            ) : null}
+
             {/* 1-click Actions */}
             {visibleActions.length > 0 ? (
               <ul
@@ -896,12 +1195,24 @@ function ConnectedMorningDeskBriefCard({
   environmentId,
   rpcClient,
   onSelectAction,
+  onOpenOvernightThread,
+  onReviewOvernightDiff,
+  onResumeOvernightRun,
+  onOpenOvernightArtifact,
   disabled = false,
   className,
 }: {
   readonly environmentId: EnvironmentId;
   readonly rpcClient?: MorningBriefRpcClient;
   readonly onSelectAction: (action: MorningBriefAction) => void;
+  readonly onOpenOvernightThread?: ((run: MorningBriefOvernightRunItem) => void) | undefined;
+  readonly onReviewOvernightDiff?: ((run: MorningBriefOvernightRunItem) => void) | undefined;
+  readonly onResumeOvernightRun?:
+    | ((run: MorningBriefOvernightRunItem) => void | Promise<void>)
+    | undefined;
+  readonly onOpenOvernightArtifact?:
+    | ((run: MorningBriefOvernightRunItem, artifactPath: string) => void)
+    | undefined;
   readonly disabled?: boolean;
   readonly className?: string;
 }) {
@@ -919,6 +1230,10 @@ function ConnectedMorningDeskBriefCard({
   });
   const rpcDismiss = useAtomCommand(morningBriefDismissCommand, {
     label: "dismiss morning desk brief",
+    reportFailure: false,
+  });
+  const rpcResumeOvernight = useAtomCommand(resumeOvernightSessionCommand, {
+    label: "resume overnight run",
     reportFailure: false,
   });
 
@@ -1056,10 +1371,44 @@ function ConnectedMorningDeskBriefCard({
     [busy, errorMessage, generating, handleDismiss, handleGenerate, handleUpdatePolicy, state],
   );
 
+  const handleDefaultResumeOvernight = useCallback(
+    async (run: MorningBriefOvernightRunItem) => {
+      if (onResumeOvernightRun) {
+        await onResumeOvernightRun(run);
+        return;
+      }
+      setBusy(true);
+      setErrorMessage(null);
+      try {
+        const res = await rpcResumeOvernight({
+          environmentId,
+          input: { sessionId: run.sessionId },
+        }).catch(() => null);
+        if (res && res._tag === "Success") {
+          toastManager.add({
+            type: "success",
+            title: `Resumed overnight run: ${run.title}`,
+          });
+          const refreshed = await liveRpc.generateNow({ force: true });
+          if (refreshed !== null) setState(refreshed);
+        } else {
+          setErrorMessage(`Unable to resume overnight run "${run.title}".`);
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [environmentId, liveRpc, onResumeOvernightRun, rpcResumeOvernight],
+  );
+
   return (
     <MorningDeskBriefCardView
       controller={controller}
       onSelectAction={onSelectAction}
+      onOpenOvernightThread={onOpenOvernightThread}
+      onReviewOvernightDiff={onReviewOvernightDiff}
+      onResumeOvernightRun={handleDefaultResumeOvernight}
+      onOpenOvernightArtifact={onOpenOvernightArtifact}
       disabled={disabled}
       {...(className ? { className } : {})}
     />
@@ -1071,6 +1420,10 @@ export const MorningDeskBriefCard = memo(function MorningDeskBriefCard({
   controller,
   rpcClient,
   onSelectAction,
+  onOpenOvernightThread,
+  onReviewOvernightDiff,
+  onResumeOvernightRun,
+  onOpenOvernightArtifact,
   visible = true,
   disabled = false,
   className,
@@ -1081,6 +1434,10 @@ export const MorningDeskBriefCard = memo(function MorningDeskBriefCard({
       <MorningDeskBriefCardView
         controller={controller}
         onSelectAction={onSelectAction}
+        onOpenOvernightThread={onOpenOvernightThread}
+        onReviewOvernightDiff={onReviewOvernightDiff}
+        onResumeOvernightRun={onResumeOvernightRun}
+        onOpenOvernightArtifact={onOpenOvernightArtifact}
         disabled={disabled}
         {...(className ? { className } : {})}
       />
@@ -1091,6 +1448,10 @@ export const MorningDeskBriefCard = memo(function MorningDeskBriefCard({
     <ConnectedMorningDeskBriefCard
       environmentId={environmentId}
       onSelectAction={onSelectAction}
+      onOpenOvernightThread={onOpenOvernightThread}
+      onReviewOvernightDiff={onReviewOvernightDiff}
+      onResumeOvernightRun={onResumeOvernightRun}
+      onOpenOvernightArtifact={onOpenOvernightArtifact}
       disabled={disabled}
       {...(rpcClient ? { rpcClient } : {})}
       {...(className ? { className } : {})}

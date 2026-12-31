@@ -1436,3 +1436,22 @@ describe("externalAgentPublicOrigin", () => {
     ]);
   });
 });
+
+describe("ServerSettings.localModelsTrendingEnabled", () => {
+  it("defaults to true and round-trips explicit opt-out with settings:write scope", () => {
+    expect(DEFAULT_SERVER_SETTINGS.localModelsTrendingEnabled).toBe(true);
+    expect(decodeServerSettings({}).localModelsTrendingEnabled).toBe(true);
+    expect(
+      encodeServerSettings(decodeServerSettings({ localModelsTrendingEnabled: false }))
+        .localModelsTrendingEnabled,
+    ).toBe(false);
+    expect(decodeServerSettingsPatch({ localModelsTrendingEnabled: false })).toEqual({
+      localModelsTrendingEnabled: false,
+    });
+    expect(() => decodeServerSettings({ localModelsTrendingEnabled: "no" })).toThrow();
+    expect(() => decodeServerSettingsPatch({ localModelsTrendingEnabled: "no" })).toThrow();
+    expect(requiredScopesForServerSettingsPatch({ localModelsTrendingEnabled: false })).toEqual([
+      AuthSettingsWriteScope,
+    ]);
+  });
+});

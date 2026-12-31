@@ -1,5 +1,5 @@
 import { filePreviewDelimiter } from "@alstead/shared/delimitedPreview";
-import type { EnvironmentId } from "@alstead/contracts";
+import type { EnvironmentId, ThreadId } from "@alstead/contracts";
 import { formatAttachmentSize } from "@alstead/client-runtime/state/attachments";
 import { readFilePreviewResponse } from "@alstead/client-runtime/file-preview";
 import { filePreviewKind, FILE_TEXT_PREVIEW_MAX_BYTES } from "@alstead/shared/filePreview";
@@ -19,6 +19,7 @@ import { cn } from "~/lib/utils";
 import { AudioPreview } from "./AudioPreview";
 import { BrowserDocumentFrame } from "./BrowserDocumentFrame";
 import { DelimitedTablePreview } from "./DelimitedTablePreview";
+import type { AppStudioRpcClient } from "./HtmlAppStudio";
 import {
   FILE_SURFACE_SUBHEADER_CLASS,
   FileSurfaceAction,
@@ -28,6 +29,9 @@ import {
 } from "./fileSurfaceChrome";
 
 const SourcePreview = lazy(() => import("./ReadOnlySourcePreview"));
+const LazyHtmlAppStudio = lazy(() =>
+  import("./HtmlAppStudio").then((mod) => ({ default: mod.HtmlAppStudio })),
+);
 
 /** Signed asset URLs live for an hour; treat anything older than this as worth re-minting. */
 const STALE_URL_MS = 5 * 60_000;
@@ -59,8 +63,14 @@ export function AttachmentFilePreview(props: {
   sizeBytes: number;
   file?: Blob | null;
   asset?: { environmentId: EnvironmentId; attachmentId: string };
-  /** An agent's HTML render, shown in the app theme. */
+  /** An agent's HTML render, shown in the app theme and App Studio. */
   htmlRender?: boolean;
+  /** Thread that owns the HTML render, used by App Studio save & auto-fix actions. */
+  threadId?: ThreadId;
+  /** Optional handler invoked when App Studio triggers 1-click Auto-fix with agent. */
+  onAutoFixWithAgent?: (prompt: string) => void | Promise<void>;
+  /** Optional App Studio RPC client override (primarily for tests). */
+  appStudioRpcClient?: AppStudioRpcClient;
   /** First crumb: where the file comes from. */
   origin?: string;
   onRemove?: () => void;
@@ -68,6 +78,7 @@ export function AttachmentFilePreview(props: {
 }) {
   const kind = filePreviewKind(props);
   const delimiter = filePreviewDelimiter(props);
+  const useAppStudio = props.htmlRender === true && kind === "html" && props.asset !== undefined;
   const renderedMode =
     kind === "markdown" ? "markdown" : kind === "html" ? "html" : delimiter ? "table" : null;
   const attachmentId = props.asset?.attachmentId;
@@ -136,7 +147,8 @@ export function AttachmentFilePreview(props: {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Retry must reauthorize the remote file.
   }, [props.file, refresh, revision]);
   const url = props.file ? localUrl : remoteUrl;
-  const needsText = kind === "text" || kind === "markdown" || (kind === "html" && !rendered);
+  const needsText =
+    kind === "text" || kind === "markdown" || (kind === "html" && (!rendered || useAppStudio));
   useEffect(() => {
     if (!needsText || !url) return;
     const controller = new AbortController();
@@ -234,6 +246,18 @@ export function AttachmentFilePreview(props: {
     />
   ) : !url || (needsText && !content) ? (
     <FileSurfaceLoading />
+  ) : useAppStudio && content && props.asset ? (
+    <Suspense fallback={<FileSurfaceLoading />}>
+      <LazyHtmlAppStudio
+        environmentId={props.asset.environmentId}
+        title={props.name.replace(/\.html?$/i, "") || props.name}
+        html={content.text}
+        src={url}
+        threadId={props.threadId}
+        rpcClient={props.appStudioRpcClient}
+        onAutoFixWithAgent={props.onAutoFixWithAgent}
+      />
+    </Suspense>
   ) : needsText && content ? (
     delimiter && rendered ? (
       <DelimitedTablePreview name={props.name} text={content.text} delimiter={delimiter} />
@@ -301,7 +325,7 @@ export function AttachmentFilePreview(props: {
             </span>
           ) : null}
         </div>
-        {renderedMode ? (
+        {renderedMode && !useAppStudio ? (
           <FileSurfaceAction
             label={renderedToggleLabel(renderedMode, rendered)}
             pressed={rendered}

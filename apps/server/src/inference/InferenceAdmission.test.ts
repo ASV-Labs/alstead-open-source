@@ -308,4 +308,62 @@ it("evaluates pre-flight Unified Memory and discrete VRAM model-fit guardrails a
   });
   expect(nvidiaOversized.action).toBe("downgrade");
   expect(nvidiaOversized.availableHeadroomGb).toBe(9);
+
+  const footprint = InferenceAdmission.estimateModelMemoryFootprintGb({
+    model: { id: "qwen3:8b", sizeBytes: 5 * GIB, servedContextWindow: 8192 },
+  });
+  expect(footprint.weightsGb).toBe(5);
+  expect(footprint.kvCacheGb).toBeGreaterThan(0);
+  expect(footprint.totalGb).toBe(Number((footprint.weightsGb + footprint.kvCacheGb).toFixed(2)));
 });
+
+it.effect("reports per-server queue stats via getAllQueueStats", () =>
+  Effect.gen(function* () {
+    const serverA = InferenceServerId.make("server-a");
+    const serverB = InferenceServerId.make("server-b");
+    const admission = yield* InferenceAdmission.__testing.make({
+      capacity: () => Effect.succeed(1),
+      publish: () => Effect.void,
+    });
+    const gateA = yield* Deferred.make<void>();
+    const admittedA = yield* Deferred.make<void>();
+    const fiberA = yield* Effect.scoped(
+      admission
+        .admit({ serverId: serverA, purpose: "interactive" })
+        .pipe(
+          Effect.andThen(Deferred.succeed(admittedA, undefined)),
+          Effect.andThen(Deferred.await(gateA)),
+        ),
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(admittedA);
+
+    const gateB = yield* Deferred.make<void>();
+    const admittedB = yield* Deferred.make<void>();
+    const fiberB = yield* Effect.scoped(
+      admission
+        .admit({ serverId: serverB, purpose: "background" })
+        .pipe(
+          Effect.andThen(Deferred.succeed(admittedB, undefined)),
+          Effect.andThen(Deferred.await(gateB)),
+        ),
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(admittedB);
+
+    const allStats = yield* admission.getAllQueueStats!();
+    expect(allStats.get(serverA)).toEqual({
+      activeCount: 1,
+      waitingCount: 0,
+      interactiveCount: 1,
+    });
+    expect(allStats.get(serverB)).toEqual({
+      activeCount: 1,
+      waitingCount: 0,
+      interactiveCount: 0,
+    });
+
+    yield* Deferred.succeed(gateA, undefined);
+    yield* Deferred.succeed(gateB, undefined);
+    yield* Fiber.join(fiberA);
+    yield* Fiber.join(fiberB);
+  }),
+);

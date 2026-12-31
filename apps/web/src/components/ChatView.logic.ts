@@ -5,8 +5,12 @@ import {
   type AssetCreateUrlInput,
   type AssetCreateUrlResult,
   type ChatFileAttachment,
+  type ClusterCapacityRouteDecision,
   type CommandId,
   type EnvironmentId,
+  type InferenceServerConfig,
+  InferenceServerId,
+  isLocalProviderInstance,
   isProviderDriverKind,
   ProjectId,
   type MessageId,
@@ -19,6 +23,7 @@ import {
   type ServerProvider,
   type ScopedProjectRef,
   type ScopedThreadRef,
+  type SwarmAgentSlot,
   type ThreadContextRecord,
   type ThreadId,
   type ThreadLinkedPullRequest,
@@ -1423,4 +1428,171 @@ export function resolveThreadDetailsChangesAction(input: {
     return { onOpenChanges: input.onOpenChanges };
   }
   return { openChangesDisabledReason: DRAFT_THREAD_CHANGES_DISABLED_REASON };
+}
+
+export interface ClusterCapacityNotice {
+  readonly kind: "alternative" | "no_room" | "better_node";
+  readonly title: string;
+  readonly description: string;
+  readonly alternative?: {
+    readonly environmentId: EnvironmentId;
+    readonly nodeLabel: string;
+    readonly modelId: string;
+    readonly serverId: InferenceServerId;
+    readonly headroomGb: number;
+    readonly projectId: ProjectId | null;
+  };
+}
+
+export function resolveClusterCapacityDispatch(input: {
+  readonly decision: ClusterCapacityRouteDecision;
+  readonly currentEnvironmentId: EnvironmentId;
+  readonly currentProjectId: ProjectId;
+  readonly currentModel: string;
+  readonly isLocalDraftThread: boolean;
+  readonly envLocked: boolean;
+  readonly logicalProjectEnvironments: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId | null;
+    readonly label: string;
+  }>;
+  readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
+}): {
+  readonly dispatchEnvironmentId: EnvironmentId;
+  readonly dispatchProjectId: ProjectId;
+  readonly routedToRemoteNode: boolean;
+  readonly routedNodeLabel: string | null;
+  readonly notice: ClusterCapacityNotice | null;
+} {
+  const resolveNodeLabel = (envId: EnvironmentId): string =>
+    input.logicalProjectEnvironments.find((env) => env.environmentId === envId)?.label ??
+    input.environmentLabels.get(envId) ??
+    envId;
+
+  if (input.decision.fits && input.decision.selectedEnvironmentId !== null) {
+    const selectedEnv = input.decision.selectedEnvironmentId;
+    if (selectedEnv === input.currentEnvironmentId) {
+      return {
+        dispatchEnvironmentId: input.currentEnvironmentId,
+        dispatchProjectId: input.currentProjectId,
+        routedToRemoteNode: false,
+        routedNodeLabel: null,
+        notice: null,
+      };
+    }
+
+    const matchingProject = input.logicalProjectEnvironments.find(
+      (env) => env.environmentId === selectedEnv && env.projectId !== null,
+    );
+    if (input.isLocalDraftThread && !input.envLocked && matchingProject?.projectId) {
+      return {
+        dispatchEnvironmentId: selectedEnv,
+        dispatchProjectId: matchingProject.projectId,
+        routedToRemoteNode: true,
+        routedNodeLabel: resolveNodeLabel(selectedEnv),
+        notice: null,
+      };
+    }
+
+    const currentFits = input.decision.alternatives.some(
+      (alt) => alt.environmentId === input.currentEnvironmentId && alt.verdict !== "downgrade",
+    );
+    if (!currentFits) {
+      const targetLabel = resolveNodeLabel(selectedEnv);
+      return {
+        dispatchEnvironmentId: input.currentEnvironmentId,
+        dispatchProjectId: input.currentProjectId,
+        routedToRemoteNode: false,
+        routedNodeLabel: null,
+        notice: {
+          kind: "better_node",
+          title: `${targetLabel} has more room for ${input.currentModel}`,
+          description: input.decision.reason,
+          alternative: {
+            environmentId: selectedEnv,
+            nodeLabel: targetLabel,
+            modelId: input.decision.selectedModelId ?? input.currentModel,
+            serverId: input.decision.selectedServerId ?? InferenceServerId.make("local"),
+            headroomGb: input.decision.availableHeadroomGb,
+            projectId: matchingProject?.projectId ?? null,
+          },
+        },
+      };
+    }
+
+    return {
+      dispatchEnvironmentId: input.currentEnvironmentId,
+      dispatchProjectId: input.currentProjectId,
+      routedToRemoteNode: false,
+      routedNodeLabel: null,
+      notice: null,
+    };
+  }
+
+  const fittingAlt = input.decision.alternatives.find(
+    (alt) => alt.verdict === "allow" || alt.verdict === "warn",
+  );
+  if (fittingAlt) {
+    const altLabel = resolveNodeLabel(fittingAlt.environmentId);
+    const altProjectId =
+      input.logicalProjectEnvironments.find((env) => env.environmentId === fittingAlt.environmentId)
+        ?.projectId ?? null;
+    return {
+      dispatchEnvironmentId: input.currentEnvironmentId,
+      dispatchProjectId: input.currentProjectId,
+      routedToRemoteNode: false,
+      routedNodeLabel: null,
+      notice: {
+        kind: "alternative",
+        title: `Not enough memory for ${input.currentModel}`,
+        description: `Try ${fittingAlt.modelId} on ${altLabel} (${fittingAlt.headroomGb} GB free). ${input.decision.reason}`,
+        alternative: {
+          environmentId: fittingAlt.environmentId,
+          nodeLabel: altLabel,
+          modelId: fittingAlt.modelId,
+          serverId: fittingAlt.serverId,
+          headroomGb: fittingAlt.headroomGb,
+          projectId: altProjectId,
+        },
+      },
+    };
+  }
+
+  return {
+    dispatchEnvironmentId: input.currentEnvironmentId,
+    dispatchProjectId: input.currentProjectId,
+    routedToRemoteNode: false,
+    routedNodeLabel: null,
+    notice: {
+      kind: "no_room",
+      title: `Low cluster memory for ${input.currentModel}`,
+      description: input.decision.reason,
+    },
+  };
+}
+
+export function resolveSwarmOutboundCheckTarget(input: {
+  readonly agents: ReadonlyArray<Pick<SwarmAgentSlot, "instanceId" | "model">>;
+  readonly providers: ReadonlyArray<
+    Pick<ServerProvider, "instanceId" | "displayName" | "driver" | "inferenceServerId">
+  >;
+  readonly inferenceServers: Readonly<Record<string, InferenceServerConfig>> | undefined;
+}): {
+  readonly destination: "web_search";
+  readonly providerLabel: string;
+} {
+  for (const slot of input.agents) {
+    const provider = input.providers.find((entry) => entry.instanceId === slot.instanceId);
+    const isLocal = provider ? isLocalProviderInstance(provider, input.inferenceServers) : false;
+    if (!isLocal) {
+      return {
+        destination: "web_search",
+        providerLabel: provider?.displayName ?? String(slot.instanceId),
+      };
+    }
+  }
+  return {
+    destination: "web_search",
+    providerLabel: "web_search",
+  };
 }

@@ -13,7 +13,7 @@ layer("055_OrchestrationV2", (it) => {
     Effect.sync(() => {
       assert.deepStrictEqual(
         migrationEntries.map(([id]) => id),
-        Array.from({ length: 69 }, (_, index) => index + 1),
+        Array.from({ length: 72 }, (_, index) => index + 1),
       );
     }),
   );
@@ -41,6 +41,9 @@ layer("055_OrchestrationV2", (it) => {
         [67, "PersistentMode"],
         [68, "PersistentModeLifecycleAndCache"],
         [69, "PersistentModePhase1B"],
+        [70, "MemoryHubAndConsent"],
+        [71, "BenchmarkHistoryAndSwarms"],
+        [72, "AppStudioAndCompare"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
 
@@ -76,6 +79,9 @@ layer("055_OrchestrationV2", (it) => {
         { migration_id: 67, name: "PersistentMode" },
         { migration_id: 68, name: "PersistentModeLifecycleAndCache" },
         { migration_id: 69, name: "PersistentModePhase1B" },
+        { migration_id: 70, name: "MemoryHubAndConsent" },
+        { migration_id: 71, name: "BenchmarkHistoryAndSwarms" },
+        { migration_id: 72, name: "AppStudioAndCompare" },
       ]);
 
       const tables = yield* sql<{ readonly name: string }>`

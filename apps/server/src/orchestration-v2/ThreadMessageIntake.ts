@@ -1,10 +1,22 @@
 import { remapComposerContextAttachments } from "@alstead/shared/composerContextReferences";
 import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments.ts";
-import type { ChatAttachment, OrchestrationV2Command } from "@alstead/contracts";
+import {
+  TrimmedNonEmptyString,
+  type ChatAttachment,
+  type CommandId,
+  type ModelSelection,
+  type OrchestrationMessageContext,
+  type OrchestrationV2Command,
+  type ThreadId,
+} from "@alstead/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as MemoryHubService from "../memory/MemoryHubService.ts";
+import * as OutboundConsentGate from "../memory/OutboundConsentGate.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
@@ -34,6 +46,253 @@ function dispatchWasNotAccepted(
 }
 const isOrchestratorError = Schema.is(Orchestrator.OrchestratorV2Error);
 const isThreadManagementError = Schema.is(ThreadManagement.ThreadManagementError);
+const decodeTrimmedNonEmpty = Schema.decodeUnknownSync(TrimmedNonEmptyString);
+
+const PERSONAL_MEMORY_BLOCK_PATTERN =
+  /<personal_memory_context>[\s\S]*?<\/personal_memory_context>\s*/gi;
+
+const WEB_SEARCH_PROMPT_HINT_PATTERN =
+  /\b(?:web[\s_-]?search|search\s+the\s+web|look\s+up\s+online)\b/i;
+
+function detectWebSearchIntent(input: {
+  readonly text: string;
+  readonly modelSelection?: Pick<ModelSelection, "options"> | null | undefined;
+  readonly context?: OrchestrationMessageContext | undefined;
+}): boolean {
+  const userText = input.text.replace(PERSONAL_MEMORY_BLOCK_PATTERN, "");
+  if (WEB_SEARCH_PROMPT_HINT_PATTERN.test(userText)) {
+    return true;
+  }
+  if (
+    input.modelSelection?.options?.some(
+      (opt) =>
+        /^(?:web[_-]?search|search)$/i.test(opt.id) &&
+        (opt.value === true ||
+          (typeof opt.value === "string" &&
+            !/^(?:false|off|disabled|none|0)$/i.test(opt.value.trim()))),
+    )
+  ) {
+    return true;
+  }
+  if (
+    input.context?.records.some(
+      (rec) =>
+        rec.kind === "web_search" ||
+        rec.kind === "web-search" ||
+        (rec.kind === "skill" &&
+          "name" in rec &&
+          typeof rec.name === "string" &&
+          /web[_-]?search/i.test(rec.name)),
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export interface EnforceMemoryHubTextInput {
+  readonly commandId: CommandId;
+  readonly commandType: string;
+  readonly threadId?: ThreadId | undefined;
+  readonly text: string;
+  readonly modelSelection?: ModelSelection | null | undefined;
+  readonly context?: OrchestrationMessageContext | undefined;
+  readonly approvedConsentId?: string | undefined;
+  readonly includeMemoryIds?: ReadonlyArray<string> | undefined;
+}
+
+export interface EnforceMemoryHubTextResult {
+  readonly text: string;
+  readonly includeMemoryIds?: ReadonlyArray<typeof TrimmedNonEmptyString.Type> | undefined;
+}
+
+export const enforceMemoryHubForText = Effect.fn("ThreadMessageIntake.enforceMemoryHubForText")(
+  function* (
+    input: EnforceMemoryHubTextInput,
+    threads?: ThreadManagement.ThreadManagementService["Service"],
+  ): Effect.fn.Return<EnforceMemoryHubTextResult, Orchestrator.OrchestratorCommandRejectedError> {
+    const memoryHubOption = yield* Effect.serviceOption(MemoryHubService.MemoryHubService);
+    const consentGateOption = yield* Effect.serviceOption(OutboundConsentGate.OutboundConsentGate);
+    if (Option.isNone(memoryHubOption) || Option.isNone(consentGateOption)) {
+      return {
+        text: input.text,
+        ...(input.includeMemoryIds !== undefined
+          ? { includeMemoryIds: input.includeMemoryIds.map((id) => decodeTrimmedNonEmpty(id)) }
+          : {}),
+      };
+    }
+
+    const memoryHub = memoryHubOption.value;
+    const consentGate = consentGateOption.value;
+
+    const selection = yield* memoryHub
+      .selectContextForTurn({
+        prompt: input.text,
+        ...(input.includeMemoryIds !== undefined
+          ? { includeMemoryIds: input.includeMemoryIds }
+          : {}),
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new Orchestrator.OrchestratorCommandRejectedError({
+              commandId: input.commandId,
+              commandType: input.commandType,
+              cause,
+            }),
+        ),
+      );
+
+    const settingsServiceOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const settings = Option.isSome(settingsServiceOption)
+      ? yield* settingsServiceOption.value.getSettings.pipe(
+          Effect.catchCause(() => Effect.succeed(undefined)),
+        )
+      : undefined;
+
+    const explicitModelSelection = input.modelSelection ?? undefined;
+    const threadRecord =
+      explicitModelSelection === undefined && input.threadId !== undefined && threads !== undefined
+        ? yield* Effect.suspend(() => threads.getThreadRecords(input.threadId!, [])).pipe(
+            Effect.catchCause(() => Effect.succeed(null)),
+          )
+        : null;
+    const modelSelection =
+      explicitModelSelection ??
+      threadRecord?.thread.modelSelection ??
+      settings?.defaultModelSelection;
+
+    const forceWebSearch = detectWebSearchIntent({
+      text: input.text,
+      modelSelection,
+      context: input.context,
+    });
+
+    const target = OutboundConsentGate.classifyProviderOutboundTarget({
+      ...(modelSelection !== undefined && modelSelection !== null ? { modelSelection } : {}),
+      ...(settings !== undefined ? { settings } : {}),
+      ...(forceWebSearch ? { forceWebSearch: true } : {}),
+    });
+
+    if (target.isOutbound) {
+      const alternateProviderLabels =
+        forceWebSearch && target.providerLabel === "web_search"
+          ? [
+              OutboundConsentGate.classifyProviderOutboundTarget({
+                ...(modelSelection !== undefined && modelSelection !== null
+                  ? { modelSelection }
+                  : {}),
+                ...(settings !== undefined ? { settings } : {}),
+              }).providerLabel,
+            ]
+          : undefined;
+      const enforced = yield* consentGate
+        .enforceTurnOutbound({
+          destination: target.destination,
+          providerLabel: target.providerLabel,
+          ...(alternateProviderLabels !== undefined ? { alternateProviderLabels } : {}),
+          selectedItems: selection.items,
+          ...(input.approvedConsentId !== undefined
+            ? { approvedConsentId: input.approvedConsentId }
+            : {}),
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new Orchestrator.OrchestratorCommandRejectedError({
+                commandId: input.commandId,
+                commandType: input.commandType,
+                cause,
+              }),
+          ),
+        );
+
+      if (
+        enforced.status === "stripped" ||
+        (input.includeMemoryIds !== undefined && input.includeMemoryIds.length === 0)
+      ) {
+        const cleanedText = input.text.replace(PERSONAL_MEMORY_BLOCK_PATTERN, "").trimStart();
+        return {
+          text: cleanedText,
+          includeMemoryIds: [],
+        };
+      }
+
+      if (enforced.allowedMemoryIds.length > 0 && selection.formattedContext !== null) {
+        const nextText = input.text.includes("<personal_memory_context>")
+          ? input.text
+          : `${selection.formattedContext}\n\n${input.text}`;
+        return {
+          text: nextText,
+          includeMemoryIds: enforced.allowedMemoryIds.map((id) => decodeTrimmedNonEmpty(id)),
+        };
+      }
+
+      return {
+        text: input.text,
+        ...(input.includeMemoryIds !== undefined
+          ? { includeMemoryIds: input.includeMemoryIds.map((id) => decodeTrimmedNonEmpty(id)) }
+          : {}),
+      };
+    }
+
+    if (selection.formattedContext !== null && selection.items.length > 0) {
+      const nextText = input.text.includes("<personal_memory_context>")
+        ? input.text
+        : `${selection.formattedContext}\n\n${input.text}`;
+      return {
+        text: nextText,
+        includeMemoryIds: selection.items.map((item) => item.id),
+      };
+    }
+
+    return {
+      text: input.text,
+      ...(input.includeMemoryIds !== undefined
+        ? { includeMemoryIds: input.includeMemoryIds.map((id) => decodeTrimmedNonEmpty(id)) }
+        : {}),
+    };
+  },
+);
+
+type MemoryGatedCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "message.dispatch" | "queued-run.edit" }
+>;
+
+const enforceMemoryHubForCommand = Effect.fn("ThreadMessageIntake.enforceMemoryHubForCommand")(
+  function* (
+    command: MemoryGatedCommand,
+    threads: ThreadManagement.ThreadManagementService["Service"],
+  ): Effect.fn.Return<MemoryGatedCommand, Orchestrator.OrchestratorCommandRejectedError> {
+    const enforced = yield* enforceMemoryHubForText(
+      {
+        commandId: command.commandId,
+        commandType: command.type,
+        threadId: command.threadId,
+        text: command.text,
+        ...(command.type === "message.dispatch" && command.modelSelection !== undefined
+          ? { modelSelection: command.modelSelection }
+          : {}),
+        ...(command.context !== undefined ? { context: command.context } : {}),
+        ...(command.approvedConsentId !== undefined
+          ? { approvedConsentId: command.approvedConsentId }
+          : {}),
+        ...(command.includeMemoryIds !== undefined
+          ? { includeMemoryIds: command.includeMemoryIds }
+          : {}),
+      },
+      threads,
+    );
+    return {
+      ...command,
+      text: enforced.text,
+      ...(enforced.includeMemoryIds !== undefined
+        ? { includeMemoryIds: enforced.includeMemoryIds }
+        : {}),
+    };
+  },
+);
 
 const releaseUnusedClaims = Effect.fn("ThreadMessageIntake.releaseUnusedClaims")(function* (
   claimedPaths: ReadonlyArray<string>,
@@ -128,24 +387,26 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
         ),
       );
   }
-  if (
-    command.type !== "message.dispatch" &&
-    (command.type !== "queued-run.edit" || command.attachments === undefined)
-  )
+  if (command.type !== "message.dispatch" && command.type !== "queued-run.edit") {
     return yield* threads.dispatch(command);
+  }
+  const enforcedCommand = yield* enforceMemoryHubForCommand(command, threads);
+  if (enforcedCommand.type === "queued-run.edit" && enforcedCommand.attachments === undefined) {
+    return yield* threads.dispatch(enforcedCommand);
+  }
   const claimed = yield* AttachmentClaims.claimPendingAttachments({
-    threadId: command.threadId,
-    attachments: command.attachments ?? [],
+    threadId: enforcedCommand.threadId,
+    attachments: enforcedCommand.attachments ?? [],
   });
   return yield* threads
     .dispatch({
-      ...command,
+      ...enforcedCommand,
       attachments: claimed.attachments,
-      ...(command.context
+      ...(enforcedCommand.context
         ? {
             context: remapComposerContextAttachments(
-              command.context,
-              command.attachments ?? [],
+              enforcedCommand.context,
+              enforcedCommand.attachments ?? [],
               claimed.attachments,
             ),
           }
@@ -172,45 +433,108 @@ export const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(functi
   input: ThreadManagement.ThreadManagementSendInput,
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
-  const claimed = yield* AttachmentClaims.claimPendingAttachments(input);
-  return yield* threads.sendToThread({ ...input, attachments: claimed.attachments }).pipe(
-    Effect.tap((result) => releaseUnusedClaims(claimed.claimedPaths, result.message.attachments)),
-    Effect.tapError((error) =>
-      dispatchWasNotAccepted(error)
-        ? AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths)
-        : Effect.void,
-    ),
+  const enforced = yield* enforceMemoryHubForText(
+    {
+      commandId: input.commandId,
+      commandType: "message.dispatch",
+      threadId: input.threadId,
+      text: input.text,
+      ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
+      ...(input.approvedConsentId !== undefined
+        ? { approvedConsentId: input.approvedConsentId }
+        : {}),
+      ...(input.includeMemoryIds !== undefined ? { includeMemoryIds: input.includeMemoryIds } : {}),
+    },
+    threads,
   );
+  const claimed = yield* AttachmentClaims.claimPendingAttachments(input);
+  return yield* threads
+    .sendToThread({
+      ...input,
+      text: enforced.text,
+      ...(enforced.includeMemoryIds !== undefined
+        ? { includeMemoryIds: enforced.includeMemoryIds }
+        : {}),
+      attachments: claimed.attachments,
+    })
+    .pipe(
+      Effect.tap((result) => releaseUnusedClaims(claimed.claimedPaths, result.message.attachments)),
+      Effect.tapError((error) =>
+        dispatchWasNotAccepted(error)
+          ? AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths)
+          : Effect.void,
+      ),
+    );
 });
 
 export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(function* (
   input: ThreadLaunch.ThreadLaunchInput,
 ) {
   const launches = yield* ThreadLaunch.ThreadLaunchService;
-  yield* AttachmentClaims.validateAttachmentLimits(input.initialMessage?.attachments ?? []);
-  if (!input.initialMessage?.attachments.some(AttachmentClaims.attachmentIsPendingUpload)) {
-    return yield* launches.launch(input);
+  const enforcedInput: ThreadLaunch.ThreadLaunchInput =
+    input.initialMessage === undefined
+      ? input
+      : yield* enforceMemoryHubForText({
+          commandId: input.commandId,
+          commandType: "message.dispatch",
+          ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+          text: input.initialMessage.text,
+          modelSelection: input.modelSelection,
+          ...(input.initialMessage.context !== undefined
+            ? { context: input.initialMessage.context }
+            : {}),
+          ...(input.approvedConsentId !== undefined
+            ? { approvedConsentId: input.approvedConsentId }
+            : {}),
+          ...(input.includeMemoryIds !== undefined
+            ? { includeMemoryIds: input.includeMemoryIds }
+            : {}),
+        }).pipe(
+          Effect.mapError(
+            (err) =>
+              new ThreadLaunch.ThreadLaunchError({
+                operation: "dispatch-message",
+                commandId: input.commandId,
+                projectId: input.projectId,
+                ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+                cause: err.cause,
+              }),
+          ),
+          Effect.map((enforced) => ({
+            ...input,
+            ...(enforced.includeMemoryIds !== undefined
+              ? { includeMemoryIds: enforced.includeMemoryIds }
+              : {}),
+            initialMessage: {
+              ...input.initialMessage!,
+              text: enforced.text,
+            },
+          })),
+        );
+  yield* AttachmentClaims.validateAttachmentLimits(enforcedInput.initialMessage?.attachments ?? []);
+  if (!enforcedInput.initialMessage?.attachments.some(AttachmentClaims.attachmentIsPendingUpload)) {
+    return yield* launches.launch(enforcedInput);
   }
-  if (input.threadId === undefined) {
+  if (enforcedInput.threadId === undefined) {
     return yield* new AttachmentClaims.AttachmentClaimError({
       message: "Uploaded attachments need a thread id at launch.",
     });
   }
   const claimed = yield* AttachmentClaims.claimPendingAttachments({
-    threadId: input.threadId,
-    attachments: input.initialMessage.attachments,
+    threadId: enforcedInput.threadId,
+    attachments: enforcedInput.initialMessage.attachments,
   });
   return yield* launches
     .launch({
-      ...input,
+      ...enforcedInput,
       initialMessage: {
-        ...input.initialMessage,
+        ...enforcedInput.initialMessage,
         attachments: claimed.attachments,
-        ...(input.initialMessage.context
+        ...(enforcedInput.initialMessage.context
           ? {
               context: remapComposerContextAttachments(
-                input.initialMessage.context,
-                input.initialMessage.attachments,
+                enforcedInput.initialMessage.context,
+                enforcedInput.initialMessage.attachments,
                 claimed.attachments,
               ),
             }

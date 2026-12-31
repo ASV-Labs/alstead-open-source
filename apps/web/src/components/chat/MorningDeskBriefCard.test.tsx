@@ -792,4 +792,132 @@ describe("MorningDeskBriefCard", () => {
     expect(commitItem?.textContent).toContain("Alstead-Operator: @charles");
     expect(commitItem?.textContent).toContain("Delegated: @alice");
   });
+
+  it("renders Overnight Runs digest section with status badges, verdict pills, deliverables, and 1-click actions", async () => {
+    const briefWithOvernight: MorningBriefSnapshot = {
+      ...sampleBrief,
+      overnightRuns: [
+        {
+          sessionId: "ps_overnight_pass",
+          title: "Overnight Cleanup: trim unused helpers",
+          status: "completed",
+          branchName: "overnight/cleanup-1",
+          commitsCount: 3,
+          verificationPassed: true,
+          verificationSummary: "Verification passed (96/100)",
+          artifactPaths: ["REPORT.md", "CHANGES.diff"],
+          openQuestions: [],
+        },
+        {
+          sessionId: "ps_overnight_paused",
+          title: "Overnight Bug Hunt: cache race",
+          status: "paused_stalled",
+          branchName: "overnight/bughunt-2",
+          commitsCount: 1,
+          verificationPassed: false,
+          verificationSummary: "Verification failed: 1 test failure",
+          artifactPaths: ["EXECUTION_SUMMARY.md"],
+          openQuestions: ["Should stale cache entries evict synchronously?"],
+        },
+      ],
+    };
+
+    const controller: MorningDeskBriefController = {
+      state: makeState({ latest: briefWithOvernight }),
+      onGenerate: vi.fn(),
+      onUpdatePolicy: vi.fn(),
+      onDismiss: vi.fn(),
+    };
+    const onSelectAction = vi.fn();
+    const onOpenOvernightThread = vi.fn();
+    const onReviewOvernightDiff = vi.fn();
+    const onResumeOvernightRun = vi.fn();
+    const onOpenOvernightArtifact = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <MorningDeskBriefCard
+          controller={controller}
+          onSelectAction={onSelectAction}
+          onOpenOvernightThread={onOpenOvernightThread}
+          onReviewOvernightDiff={onReviewOvernightDiff}
+          onResumeOvernightRun={onResumeOvernightRun}
+          onOpenOvernightArtifact={onOpenOvernightArtifact}
+        />,
+      );
+    });
+
+    const section = container.querySelector('[data-morning-brief-overnight-runs="true"]');
+    expect(section).not.toBeNull();
+    expect(section?.textContent).toContain("Overnight Runs");
+
+    const passRun = container.querySelector(
+      '[data-morning-brief-overnight-run="ps_overnight_pass"]',
+    );
+    expect(passRun?.textContent).toContain("Overnight Cleanup: trim unused helpers");
+    expect(passRun?.textContent).toContain("overnight/cleanup-1");
+    expect(passRun?.textContent).toContain("3 commits");
+    expect(
+      passRun?.querySelector('[data-morning-brief-overnight-status="completed"]')?.textContent,
+    ).toBe("completed");
+    expect(
+      passRun?.querySelector('[data-morning-brief-overnight-verdict="passed"]')?.textContent,
+    ).toContain("Tests passed");
+    // Completed runs don't render Resume button
+    expect(
+      passRun?.querySelector('[data-morning-brief-overnight-resume="ps_overnight_pass"]'),
+    ).toBeNull();
+
+    const pausedRun = container.querySelector(
+      '[data-morning-brief-overnight-run="ps_overnight_paused"]',
+    );
+    expect(
+      pausedRun?.querySelector('[data-morning-brief-overnight-status="paused_stalled"]')
+        ?.textContent,
+    ).toBe("paused stalled");
+    expect(
+      pausedRun?.querySelector('[data-morning-brief-overnight-verdict="failed"]')?.textContent,
+    ).toContain("Verification failed");
+    expect(pausedRun?.textContent).toContain("Should stale cache entries evict synchronously?");
+
+    // Deliverable click
+    await act(async () => {
+      passRun
+        ?.querySelector<HTMLButtonElement>('[data-morning-brief-overnight-artifact="REPORT.md"]')
+        ?.click();
+    });
+    expect(onOpenOvernightArtifact).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "ps_overnight_pass" }),
+      "REPORT.md",
+    );
+
+    // 1-click Open thread / Review diff / Resume
+    await act(async () => {
+      passRun
+        ?.querySelector<HTMLButtonElement>(
+          '[data-morning-brief-overnight-open-thread="ps_overnight_pass"]',
+        )
+        ?.click();
+      passRun
+        ?.querySelector<HTMLButtonElement>(
+          '[data-morning-brief-overnight-review-diff="ps_overnight_pass"]',
+        )
+        ?.click();
+      pausedRun
+        ?.querySelector<HTMLButtonElement>(
+          '[data-morning-brief-overnight-resume="ps_overnight_paused"]',
+        )
+        ?.click();
+    });
+
+    expect(onOpenOvernightThread).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "ps_overnight_pass" }),
+    );
+    expect(onReviewOvernightDiff).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "ps_overnight_pass" }),
+    );
+    expect(onResumeOvernightRun).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "ps_overnight_paused" }),
+    );
+  });
 });

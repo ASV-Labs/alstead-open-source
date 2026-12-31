@@ -1594,6 +1594,8 @@ export const ServerSettings = Schema.Struct({
   externalAgentPublicOrigin: ForwardCompatibleNullable(ExternalAgentPublicOrigin).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Opt-out public trending model feed on the Local models screen (zero PII/queries sent). */
+  localModelsTrendingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -1915,6 +1917,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
   ),
   externalAgentPublicOrigin: Schema.optionalKey(Schema.NullOr(ExternalAgentPublicOrigin)),
+  localModelsTrendingEnabled: Schema.optionalKey(Schema.Boolean),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

@@ -1,3 +1,5 @@
+import type { AppVerificationReport } from "@alstead/contracts";
+
 import {
   T3_CODE_DARK_THEME_COLORS,
   T3_CODE_LIGHT_THEME_COLORS,
@@ -29,6 +31,12 @@ export interface HtmlRenderReference {
    * width. Absent when the preview browser was not installed yet.
    */
   readonly heights?: ReadonlyArray<readonly [width: number, height: number]>;
+  /** Headless browser verification report captured on publish. */
+  readonly verification?: AppVerificationReport;
+  /** Linked Saved App Studio id, when saved or published via App Studio. */
+  readonly appId?: string;
+  /** Linked Saved App Studio version number. */
+  readonly version?: number;
 }
 
 /** Frame widths the server measures a page at, from phones to the wide chat setting. */
@@ -62,9 +70,73 @@ function readMeasuredHeights(value: unknown) {
     : undefined;
 }
 
+const MAX_VERIFICATION_MESSAGES = 50;
+const MAX_VERIFICATION_TEXT_CHARS = 1_000;
+
+function readAppVerificationReport(value: unknown): AppVerificationReport | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const {
+    verifiedAt,
+    status,
+    passed,
+    consoleErrorCount,
+    runtimeErrorCount,
+    messages,
+    contentHeight,
+  } = value as Record<string, unknown>;
+  if (
+    typeof verifiedAt !== "string" ||
+    verifiedAt.length === 0 ||
+    (status !== "passed" && status !== "failed" && status !== "unverified_browser_not_installed") ||
+    typeof passed !== "boolean" ||
+    typeof consoleErrorCount !== "number" ||
+    !Number.isInteger(consoleErrorCount) ||
+    consoleErrorCount < 0 ||
+    typeof runtimeErrorCount !== "number" ||
+    !Number.isInteger(runtimeErrorCount) ||
+    runtimeErrorCount < 0 ||
+    typeof contentHeight !== "number" ||
+    !Number.isInteger(contentHeight) ||
+    contentHeight < 0 ||
+    !Array.isArray(messages)
+  ) {
+    return undefined;
+  }
+  const normalizedMessages: Array<{
+    readonly level: "log" | "info" | "warning" | "error";
+    readonly text: string;
+  }> = [];
+  for (const entry of messages.slice(0, MAX_VERIFICATION_MESSAGES)) {
+    if (typeof entry !== "object" || entry === null) return undefined;
+    const { level, text } = entry as { level?: unknown; text?: unknown };
+    if (
+      (level !== "log" && level !== "info" && level !== "warning" && level !== "error") ||
+      typeof text !== "string"
+    ) {
+      return undefined;
+    }
+    normalizedMessages.push({
+      level,
+      text: text.slice(0, MAX_VERIFICATION_TEXT_CHARS),
+    });
+  }
+  return {
+    verifiedAt,
+    status,
+    passed,
+    consoleErrorCount,
+    runtimeErrorCount,
+    messages: normalizedMessages,
+    contentHeight,
+  };
+}
+
 export function readHtmlRenderReference(value: unknown): HtmlRenderReference | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { attachmentId, title, height, heights } = value as Record<string, unknown>;
+  const { attachmentId, title, height, heights, verification, appId, version } = value as Record<
+    string,
+    unknown
+  >;
   if (
     typeof attachmentId !== "string" ||
     attachmentId.length === 0 ||
@@ -76,11 +148,21 @@ export function readHtmlRenderReference(value: unknown): HtmlRenderReference | u
     return undefined;
   }
   const measured = readMeasuredHeights(heights);
+  const parsedVerification = readAppVerificationReport(verification);
+  const parsedAppId =
+    typeof appId === "string" && appId.trim().length > 0 && appId.length <= 256
+      ? appId.trim()
+      : undefined;
+  const parsedVersion =
+    typeof version === "number" && Number.isInteger(version) && version >= 1 ? version : undefined;
   return {
     attachmentId,
     title: title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
     height: clampHtmlRenderHeight(height),
     ...(measured === undefined ? {} : { heights: measured }),
+    ...(parsedVerification === undefined ? {} : { verification: parsedVerification }),
+    ...(parsedAppId === undefined ? {} : { appId: parsedAppId }),
+    ...(parsedVersion === undefined ? {} : { version: parsedVersion }),
   };
 }
 
@@ -90,6 +172,13 @@ export function htmlRenderReferencesEqual(left: HtmlRenderReference, right: Html
     left.attachmentId === right.attachmentId &&
     left.title === right.title &&
     left.height === right.height &&
+    left.appId === right.appId &&
+    left.version === right.version &&
+    left.verification?.status === right.verification?.status &&
+    left.verification?.passed === right.verification?.passed &&
+    left.verification?.verifiedAt === right.verification?.verifiedAt &&
+    left.verification?.consoleErrorCount === right.verification?.consoleErrorCount &&
+    left.verification?.runtimeErrorCount === right.verification?.runtimeErrorCount &&
     (left.heights ?? []).length === (right.heights ?? []).length &&
     (left.heights ?? []).every(
       ([width, height], index) =>
@@ -274,6 +363,103 @@ export const HTML_RENDER_LAYOUT_GUIDE = [
 const HOST_CONTEXT_CHANGED_METHOD = "ui/notifications/host-context-changed";
 const OPEN_LINK_METHOD = "ui/open-link";
 const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";
+export const HTML_RENDER_EDIT_MODE_TOGGLE_METHOD = "ui/edit-mode/toggle";
+export const HTML_RENDER_EDIT_MODE_TEXT_CHANGED_METHOD = "ui/edit-mode/text-changed";
+
+/** The host toggle message sent into a sandboxed render frame for direct copy editing. */
+export function htmlRenderEditModeToggleMessage(enabled: boolean) {
+  return {
+    jsonrpc: "2.0",
+    method: HTML_RENDER_EDIT_MODE_TOGGLE_METHOD,
+    params: { enabled },
+  } as const;
+}
+
+/** A render frame's `ui/edit-mode/text-changed` notification, if valid. */
+export function readHtmlRenderTextChangedMessage(
+  data: unknown,
+): { readonly textPath: string; readonly newText: string } | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== HTML_RENDER_EDIT_MODE_TEXT_CHANGED_METHOD) {
+    return undefined;
+  }
+  if (typeof params !== "object" || params === null) return undefined;
+  const { textPath, newText } = params as { textPath?: unknown; newText?: unknown };
+  if (
+    typeof textPath !== "string" ||
+    !/^\d+$/.test(textPath) ||
+    textPath.length > 16 ||
+    typeof newText !== "string" ||
+    newText.length > 100_000
+  ) {
+    return undefined;
+  }
+  return { textPath, newText };
+}
+
+/** Allowed CSS custom property names that App Studio theme overrides can set. */
+export const HTML_RENDER_THEME_VARIABLE_NAMES: ReadonlySet<string> = new Set(
+  Object.keys(htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark").variables),
+);
+
+const UNSAFE_CSS_VALUE_PATTERN =
+  /[;{}<>\\\r\n\0]|\/\*|\*\/|url\s*\(|expression\s*\(|javascript\s*:|@import/i;
+
+/** Filters a theme override map down to valid `htmlRenderTheme` custom properties with safe values. */
+export function sanitizeHtmlRenderThemeOverrides(
+  overrides: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const sanitized: Record<string, string> = {};
+  for (const [key, rawValue] of Object.entries(overrides)) {
+    if (!HTML_RENDER_THEME_VARIABLE_NAMES.has(key)) continue;
+    const value = rawValue.trim();
+    if (value.length === 0 || value.length > 128 || UNSAFE_CSS_VALUE_PATTERN.test(value)) {
+      continue;
+    }
+    sanitized[key] = value;
+  }
+  return sanitized;
+}
+
+/**
+ * Safely injects or updates `<style id="alstead-theme-overrides">` inside an HTML document
+ * using validated CSS custom properties from `htmlRenderTheme`.
+ */
+export function injectHtmlRenderThemeOverrides(
+  html: string,
+  overrides: Readonly<Record<string, string>>,
+): string {
+  const sanitized = sanitizeHtmlRenderThemeOverrides(overrides);
+  const existingPattern = /<style\s+id=["']alstead-theme-overrides["'][^>]*>[\s\S]*?<\/style>/i;
+  const declarations = Object.entries(sanitized)
+    .map(([name, value]) => `${name}:${value};`)
+    .join("");
+  const styleTag = declarations
+    ? `<style id="alstead-theme-overrides">:root{${declarations}}</style>`
+    : "";
+
+  if (existingPattern.test(html)) {
+    return html.replace(existingPattern, styleTag);
+  }
+  if (!styleTag) return html;
+
+  const baseThemeEnd = /<style\s+id=["']alstead-theme["'][^>]*>[\s\S]*?<\/style>/i.exec(html);
+  if (baseThemeEnd) {
+    const at = baseThemeEnd.index + baseThemeEnd[0].length;
+    return html.slice(0, at) + styleTag + html.slice(at);
+  }
+  const headClose = /<\/head>/i.exec(html);
+  if (headClose) {
+    return html.slice(0, headClose.index) + styleTag + html.slice(headClose.index);
+  }
+  const headOpen = /<head(?:\s[^>]*)?>/i.exec(html);
+  if (headOpen) {
+    const at = headOpen.index + headOpen[0].length;
+    return html.slice(0, at) + styleTag + html.slice(at);
+  }
+  return `${styleTag}${html}`;
+}
 
 /** The content height in a framed render's `ui/notifications/size-changed` notification. */
 export function readHtmlRenderContentHeight(data: unknown): number | undefined {
@@ -327,7 +513,8 @@ const BASE_CSS =
   "html{background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;scrollbar-width:none}" +
   "html::-webkit-scrollbar{display:none}body{margin:0}code,kbd,pre,samp{font-family:var(--font-mono)}" +
   // Focus outlines paint inside the element, so the frame edge never clips them.
-  ":where(:focus-visible){outline:2px solid var(--ring)}:focus-visible{outline-width:2px!important;outline-offset:-2px!important}";
+  ":where(:focus-visible){outline:2px solid var(--ring)}:focus-visible{outline-width:2px!important;outline-offset:-2px!important}" +
+  '[data-alstead-editing="true"]{outline:1px dashed var(--ring);outline-offset:2px;cursor:text}';
 
 function rootRule(theme: HtmlRenderTheme): string {
   const declarations = Object.entries(theme.variables)
@@ -344,8 +531,10 @@ function rootRule(theme: HtmlRenderTheme): string {
 // a framed page asks its client to open it, and a top-level page (mobile)
 // opens it as a new window, which the client sends to the browser. A framed
 // page also reports its content height, measured as the server measures it,
-// so its client can fit the frame to the page.
-const BOOTSTRAP_SCRIPT = `(function(){var s=document.getElementById("alstead-theme"),n=0;if(!s)return;var b=${JSON.stringify(BASE_CSS)};function a(t){if(!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}"+b;}try{var m=/[#&]${THEME_FRAGMENT_KEY}=([^&]*)/.exec(location.hash);if(m){a(JSON.parse(decodeURIComponent(m[1])));history.replaceState(history.state,"",location.pathname+location.search);}}catch(e){}window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(d&&d.jsonrpc==="2.0"&&d.method===${JSON.stringify(HOST_CONTEXT_CHANGED_METHOD)}&&p&&p.styles)a({appearance:p.theme,variables:p.styles.variables});});document.addEventListener("click",function(e){var l=e.isTrusted?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,u;if(!l)return;try{u=new URL(l.getAttribute("href"),document.baseURI);}catch(x){return;}if(!/^https?:$/.test(u.protocol)||u.href.split("#")[0]===location.href.split("#")[0])return;if(window.parent!==window){e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",id:"alstead-link-"+(++n),method:${JSON.stringify(OPEN_LINK_METHOD)},params:{url:u.href}},"*");}else{l.setAttribute("target","_blank");l.setAttribute("rel","noopener");}},true);if(window.parent!==window){var h,o,z=function(){var r=document.documentElement,v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(SIZE_CHANGED_METHOD)},params:{height:v}},"*");};if(window.ResizeObserver){o=new ResizeObserver(z);o.observe(document.documentElement);}document.addEventListener("DOMContentLoaded",function(){if(o&&document.body)o.observe(document.body);z();});window.addEventListener("load",z);}})();`;
+// so its client can fit the frame to the page. It also supports an explicit
+// postMessage edit-mode bridge (`ui/edit-mode/toggle` / `ui/edit-mode/text-changed`)
+// tagging leaf text elements with deterministic `data-alstead-text-path` indices.
+const BOOTSTRAP_SCRIPT = `(function(){var s=document.getElementById("alstead-theme"),n=0;if(!s)return;var b=${JSON.stringify(BASE_CSS)};function a(t){if(!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}"+b;}try{var m=/[#&]${THEME_FRAGMENT_KEY}=([^&]*)/.exec(location.hash);if(m){a(JSON.parse(decodeURIComponent(m[1])));history.replaceState(history.state,"",location.pathname+location.search);}}catch(e){}var SK={SCRIPT:1,STYLE:1,NOSCRIPT:1,TEMPLATE:1,SVG:1,TEXTAREA:1,INPUT:1,SELECT:1,OPTION:1,IFRAME:1};function walkLeaf(el,out){if(!el||el.nodeType!==1||SK[el.tagName])return;if(el.children.length===0){if((el.textContent||"").trim().length>0||el.hasAttribute("data-alstead-text-path"))out.push(el);return;}for(var i=0;i<el.children.length;i++)walkLeaf(el.children[i],out);}function applyEditMode(enabled){if(!document.body)return;var out=[];walkLeaf(document.body,out);for(var i=0;i<out.length;i++){var el=out[i],path=String(i);el.setAttribute("data-alstead-text-path",path);if(enabled){el.setAttribute("contenteditable","plaintext-only");el.setAttribute("data-alstead-editing","true");if(!el.__alsteadEditBound){el.__alsteadEditBound=true;el.addEventListener("input",function(ev){var target=ev.currentTarget;if(!target||window.parent===window)return;var p=target.getAttribute("data-alstead-text-path");if(p!==null)window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(HTML_RENDER_EDIT_MODE_TEXT_CHANGED_METHOD)},params:{textPath:p,newText:target.textContent||""}},"*");});}}else{el.removeAttribute("contenteditable");el.removeAttribute("data-alstead-editing");}}}window.addEventListener("message",function(e){var d=e.data,p=d&&d.params;if(!d||d.jsonrpc!=="2.0")return;if(d.method===${JSON.stringify(HOST_CONTEXT_CHANGED_METHOD)}&&p&&p.styles){a({appearance:p.theme,variables:p.styles.variables});}else if(d.method===${JSON.stringify(HTML_RENDER_EDIT_MODE_TOGGLE_METHOD)}&&window.parent!==window&&p&&typeof p.enabled==="boolean"){applyEditMode(p.enabled);}});document.addEventListener("click",function(e){var l=e.isTrusted?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,u;if(!l)return;try{u=new URL(l.getAttribute("href"),document.baseURI);}catch(x){return;}if(!/^https?:$/.test(u.protocol)||u.href.split("#")[0]===location.href.split("#")[0])return;if(window.parent!==window){e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",id:"alstead-link-"+(++n),method:${JSON.stringify(OPEN_LINK_METHOD)},params:{url:u.href}},"*");}else{l.setAttribute("target","_blank");l.setAttribute("rel","noopener");}},true);if(window.parent!==window){var h,o,z=function(){var r=document.documentElement,v=Math.ceil(r.scrollHeight>r.clientHeight?r.scrollHeight:r.getBoundingClientRect().height);if(v===h)return;h=v;window.parent.postMessage({jsonrpc:"2.0",method:${JSON.stringify(SIZE_CHANGED_METHOD)},params:{height:v}},"*");};if(window.ResizeObserver){o=new ResizeObserver(z);o.observe(document.documentElement);}document.addEventListener("DOMContentLoaded",function(){if(o&&document.body)o.observe(document.body);z();});window.addEventListener("load",z);}})();`;
 
 function bootstrapMarkup(markup: string): string {
   const dark = htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark");

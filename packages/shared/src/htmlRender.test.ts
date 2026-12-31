@@ -2,15 +2,19 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   HTML_RENDER_MAX_HEIGHT,
+  htmlRenderEditModeToggleMessage,
   htmlRenderFrameHeight,
   htmlRenderReferencesEqual,
   htmlRenderTheme,
   htmlRenderThemeFragment,
   injectHtmlRenderBootstrap,
+  injectHtmlRenderThemeOverrides,
   htmlRenderThemeMessage,
   readHtmlRenderContentHeight,
   readHtmlRenderLinkRequest,
   readHtmlRenderReference,
+  readHtmlRenderTextChangedMessage,
+  sanitizeHtmlRenderThemeOverrides,
 } from "./htmlRender.ts";
 import { T3_CODE_DARK_THEME_COLORS, T3_CODE_LIGHT_THEME_COLORS } from "./themePalettes.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
@@ -239,5 +243,92 @@ describe("htmlRenderFrameHeight", () => {
     const copy = readHtmlRenderReference(JSON.parse(JSON.stringify(measured)))!;
     expect(htmlRenderReferencesEqual(measured, copy)).toBe(true);
     expect(htmlRenderReferencesEqual(measured, { ...copy, heights: [[390, 1290]] })).toBe(false);
+  });
+});
+
+describe("verification and edit-mode bridge helpers", () => {
+  it("parses and compares optional verification, appId, and version metadata", () => {
+    const verification = {
+      verifiedAt: "2026-12-31T00:00:00.000Z",
+      status: "passed" as const,
+      passed: true,
+      consoleErrorCount: 0,
+      runtimeErrorCount: 0,
+      messages: [{ level: "log" as const, text: "ready" }],
+      contentHeight: 320,
+    };
+    const parsed = readHtmlRenderReference({
+      ...reference,
+      verification,
+      appId: "app_123",
+      version: 2,
+    });
+    expect(parsed).toEqual({
+      ...reference,
+      verification,
+      appId: "app_123",
+      version: 2,
+    });
+    expect(htmlRenderReferencesEqual(parsed!, { ...parsed! })).toBe(true);
+    expect(htmlRenderReferencesEqual(parsed!, { ...parsed!, version: 3 })).toBe(false);
+    expect(
+      htmlRenderReferencesEqual(parsed!, {
+        ...parsed!,
+        verification: { ...verification, status: "failed", passed: false, consoleErrorCount: 1 },
+      }),
+    ).toBe(false);
+  });
+
+  it("encodes edit-mode toggle and validates text-changed notifications", () => {
+    expect(htmlRenderEditModeToggleMessage(true)).toEqual({
+      jsonrpc: "2.0",
+      method: "ui/edit-mode/toggle",
+      params: { enabled: true },
+    });
+    expect(
+      readHtmlRenderTextChangedMessage({
+        jsonrpc: "2.0",
+        method: "ui/edit-mode/text-changed",
+        params: { textPath: "12", newText: "Updated title" },
+      }),
+    ).toEqual({ textPath: "12", newText: "Updated title" });
+    expect(
+      readHtmlRenderTextChangedMessage({
+        jsonrpc: "2.0",
+        method: "ui/edit-mode/text-changed",
+        params: { textPath: "../evil", newText: "x" },
+      }),
+    ).toBeUndefined();
+  });
+
+  it("injects the edit-mode postMessage bridge into bootstrap script", () => {
+    const injected = injectHtmlRenderBootstrap(
+      "<html><head></head><body><h1>Hi</h1></body></html>",
+    );
+    expect(injected).toContain("ui/edit-mode/toggle");
+    expect(injected).toContain("ui/edit-mode/text-changed");
+    expect(injected).toContain("data-alstead-text-path");
+    expect(injected).toContain("plaintext-only");
+  });
+
+  it("sanitizes and injects CSS custom property theme overrides safely", () => {
+    const sanitized = sanitizeHtmlRenderThemeOverrides({
+      "--accent": "#10b981",
+      "--background": "#0f172a; } body{display:none}",
+      "--unknown-prop": "red",
+      "--primary": "url(javascript:alert(1))",
+    });
+    expect(sanitized).toEqual({ "--accent": "#10b981" });
+
+    const html = injectHtmlRenderBootstrap("<html><head></head><body><p>Hi</p></body></html>");
+    const themed = injectHtmlRenderThemeOverrides(html, { "--accent": "#10b981" });
+    expect(themed).toContain(
+      '<style id="alstead-theme-overrides">:root{--accent:#10b981;}</style>',
+    );
+    const updated = injectHtmlRenderThemeOverrides(themed, { "--accent": "#f97316" });
+    expect(updated).toContain(
+      '<style id="alstead-theme-overrides">:root{--accent:#f97316;}</style>',
+    );
+    expect(updated).not.toContain('<style id="alstead-theme-overrides">:root{--accent:#10b981');
   });
 });

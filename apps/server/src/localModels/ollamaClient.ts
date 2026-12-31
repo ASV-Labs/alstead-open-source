@@ -9,7 +9,7 @@ export const MAX_PULL_LINE_BYTES = 256 * 1024;
 export const MAX_PULL_LAYERS = 256;
 
 export const OLLAMA_TAG =
-  /^[a-z0-9][a-z0-9._-]{0,80}(\/[a-z0-9][a-z0-9._-]{0,80})?(:[a-z0-9][a-z0-9._-]{0,60})?$/;
+  /^(?!.{161})(?!.*\.\.)(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/){0,4}[A-Za-z0-9][A-Za-z0-9._-]{0,80}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,60})?$/;
 
 /**
  * Resolves `OLLAMA_HOST` strictly to a credential-free loopback origin (`127.0.0.1`, `[::1]`),

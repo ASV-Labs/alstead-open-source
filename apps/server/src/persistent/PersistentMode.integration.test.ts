@@ -3459,4 +3459,95 @@ Graphics/Displays:
         }).pipe(Effect.provide(env));
       }),
   );
+
+  it.effect(
+    "enforces maxTotalTokens budget ceiling at iteration boundaries and safely propagates runtimeMode without escalating to full-access",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* Effect.promise(() => makeTempDir("alstead-pm-token-budget-"));
+        const dbPath = NodePath.join(dir, "state.sqlite");
+
+        const tokenSpendingCompleter: LocalChatCompleter = async () => ({
+          content: "Working through task step.",
+          toolCalls: [],
+          inputTokens: 120,
+          outputTokens: 60,
+        });
+
+        const env = makeMockServerEnv({
+          dbPath,
+          completer: tokenSpendingCompleter,
+        });
+
+        yield* Effect.gen(function* () {
+          yield* runMigrations();
+          const svc = yield* PersistentModeService.PersistentModeService;
+
+          // 1. Default runtimeMode is "approval-required"; explicit "full-access" fails closed
+          const rejectedFullAccess = yield* Effect.exit(
+            svc.createSession({
+              taskKind: "general",
+              timeMode: "time_boxed",
+              executionPolicy: "offline",
+              objective: "Reject full-access escalation",
+              acceptanceCriteria: ["Must fail"],
+              harnessId: "local_gateway",
+              serverId: InferenceServerId.make("ollama"),
+              approvedEndpointUrl: "http://127.0.0.1:11434/v1",
+              model: "qwen3.5-9b-quick:q4km",
+              artifactDir: NodePath.join(dir, "art_reject"),
+              runtimeMode: "full-access" as unknown as "approval-required",
+            }),
+          );
+          expect(rejectedFullAccess._tag).toBe("Failure");
+
+          // 2. Explicit "auto" propagates cleanly
+          const autoSession = yield* svc.createSession({
+            taskKind: "general",
+            timeMode: "time_boxed",
+            executionPolicy: "offline",
+            objective: "Propagate auto runtimeMode",
+            acceptanceCriteria: ["Keep safe ceiling"],
+            harnessId: "local_gateway",
+            serverId: InferenceServerId.make("ollama"),
+            approvedEndpointUrl: "http://127.0.0.1:11434/v1",
+            model: "qwen3.5-9b-quick:q4km",
+            artifactDir: NodePath.join(dir, "art_auto"),
+            runtimeMode: "auto",
+          });
+          expect(autoSession.session.config.budget.runtimeMode).toBe("auto");
+
+          // 3. Default runtimeMode + maxTotalTokens transitions cleanly to budget_exceeded
+          const capped = yield* svc.createSession({
+            taskKind: "general",
+            timeMode: "time_boxed",
+            executionPolicy: "offline",
+            objective: "Enforce token budget ceiling",
+            acceptanceCriteria: ["Stop on token budget"],
+            harnessId: "local_gateway",
+            serverId: InferenceServerId.make("ollama"),
+            approvedEndpointUrl: "http://127.0.0.1:11434/v1",
+            model: "qwen3.5-9b-quick:q4km",
+            artifactDir: NodePath.join(dir, "art_budget"),
+            maxTotalTokens: 300,
+          });
+          expect(capped.session.config.budget.runtimeMode).toBe("approval-required");
+          expect(capped.session.config.budget.maxTotalTokens).toBe(300);
+
+          // Iteration 1 consumes 180 tokens (< 300) -> remains active
+          const iter1 = yield* svc.stepSessionOnce(capped.session.id);
+          expect(iter1?.session.status).toBe("active");
+          expect(iter1?.session.totalInputTokens).toBe(120);
+          expect(iter1?.session.totalOutputTokens).toBe(60);
+
+          // Iteration 2 consumes +180 = 360 tokens (>= 300) -> transitions to budget_exceeded
+          const iter2 = yield* svc.stepSessionOnce(capped.session.id);
+          expect(iter2?.session.status).toBe("budget_exceeded");
+          expect(iter2?.session.statusReason).toContain("maxTotalTokens");
+          expect(
+            (iter2?.session.totalInputTokens ?? 0) + (iter2?.session.totalOutputTokens ?? 0),
+          ).toBe(360);
+        }).pipe(Effect.provide(env));
+      }),
+  );
 });

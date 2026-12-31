@@ -38,10 +38,19 @@ import {
   squashAtomCommandFailure,
 } from "@alstead/client-runtime/state/runtime";
 import { mediaFileReference } from "@alstead/client-runtime/media-reference";
-import { FolderTree, Globe2, WrapTextIcon } from "lucide-react";
+import { FolderTree, Globe2, SparklesIcon, WrapTextIcon } from "lucide-react";
 import { Code2, Eye, Table2 } from "lucide";
 import * as Schema from "effect/Schema";
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { isBrowserPreviewFile, openFileInPreview } from "~/browser/openFileInPreview";
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
@@ -148,6 +157,10 @@ const FILE_EXPLORER_WIDTH_STORAGE_KEY = "alstead.fileExplorerWidth";
 const FILE_EXPLORER_DEFAULT_WIDTH = 352;
 const RENDER_BROWSER_FILE_STORAGE_KEY = "alstead.renderBrowserFile";
 const RENDER_TABLE_STORAGE_KEY = "alstead.renderTable";
+
+const LazyHtmlAppStudio = lazy(() =>
+  import("./HtmlAppStudio").then((mod) => ({ default: mod.HtmlAppStudio })),
+);
 // Shared by the read-only and annotated surfaces, so it is generic over annotation metadata.
 type FilePostRender = <LAnnotation>(
   fileContainer: HTMLElement,
@@ -1194,6 +1207,18 @@ export default function FilePreviewPanel({
   const [handledReveal, setHandledReveal] = useState<{ path: string; requestId: number } | null>(
     null,
   );
+  const [appStudioOpen, setAppStudioOpen] = useState(false);
+  const handleAutoFixWithAgent = useCallback(
+    (prompt: string) => {
+      useComposerDraftStore.getState().setPrompt(composerDraftTarget, prompt);
+      toastManager.add({
+        type: "info",
+        title: "Auto-fix prompt added to composer",
+        description: "Send the message to have the agent fix the browser errors.",
+      });
+    },
+    [composerDraftTarget],
+  );
   const breadcrumbRef = useRef<HTMLDivElement>(null);
   const isMarkdown = previewPath ? isMarkdownPreviewFile(previewPath) : false;
   const tableDelimiter =
@@ -1379,6 +1404,15 @@ export default function FilePreviewPanel({
               />
             </FileSurfaceAction>
           ) : null}
+          {isHtml && attachment === undefined && file.data !== null ? (
+            <FileSurfaceAction
+              label={appStudioOpen ? "Exit App Studio" : "Open App Studio"}
+              pressed={appStudioOpen}
+              onPress={() => setAppStudioOpen((prev) => !prev)}
+            >
+              <SparklesIcon className="size-3.5" />
+            </FileSurfaceAction>
+          ) : null}
           {showsRawText ? (
             <FileSurfaceAction
               label={wordWrap ? "Disable word wrap" : "Enable word wrap"}
@@ -1430,6 +1464,8 @@ export default function FilePreviewPanel({
               sizeBytes={attachment.sizeBytes}
               asset={{ environmentId, attachmentId: attachment.id }}
               htmlRender={attachment.htmlRender === true}
+              threadId={threadRef.threadId}
+              onAutoFixWithAgent={handleAutoFixWithAgent}
             />
           ) : relativePath && isVideo && absolutePath ? (
             <WorkspaceVideoPreview
@@ -1464,6 +1500,22 @@ export default function FilePreviewPanel({
               alt={relativePath}
               workspaceMutationId={workspaceMutationId}
             />
+          ) : relativePath && isHtml && appStudioOpen && file.data ? (
+            <Suspense fallback={<FileSurfaceLoading />}>
+              <LazyHtmlAppStudio
+                key={`studio:${absolutePath ?? relativePath}`}
+                environmentId={environmentId}
+                title={
+                  relativePath
+                    .split("/")
+                    .at(-1)
+                    ?.replace(/\.html?$/i, "") || relativePath
+                }
+                html={file.data.contents}
+                threadId={threadRef.threadId}
+                onAutoFixWithAgent={handleAutoFixWithAgent}
+              />
+            </Suspense>
           ) : relativePath && renderBrowserFile && absolutePath ? (
             <WorkspaceBrowserPreview
               key={absolutePath}

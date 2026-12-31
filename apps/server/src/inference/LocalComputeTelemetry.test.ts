@@ -1,5 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off - Tests run against loopback HTTP stubs for Ollama /api/ps and /api/generate.
+import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -25,7 +28,9 @@ import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
 import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
+import * as BenchmarkHistoryStore from "../persistence/BenchmarkHistoryStore.ts";
 import * as InferenceRequests from "../persistence/InferenceRequests.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ComputerHardware from "../resourceTelemetry/ComputerHardware.ts";
 import * as Settings from "../serverSettings.ts";
@@ -2362,5 +2367,510 @@ describe("LocalComputeTelemetry benchmark & JEV lane auto-tuner", () => {
         expect(result.entries[0]?.outputTokens).toBe(48);
         expect(result.entries[0]?.unloadedAfterRun).toBe(true);
       }),
+  );
+
+  it("runCodingTestsInIsolatedProcess passes valid mergeIntervals, blocks host access, and enforces 1s SIGKILL timeout", async () => {
+    const validJs = [
+      "```js",
+      "function mergeIntervals(intervals) {",
+      "  if (!intervals.length) return [];",
+      "  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);",
+      "  const out = [sorted[0]];",
+      "  for (let i = 1; i < sorted.length; i++) {",
+      "    const last = out[out.length - 1];",
+      "    if (sorted[i][0] <= last[1]) last[1] = Math.max(last[1], sorted[i][1]);",
+      "    else out.push(sorted[i]);",
+      "  }",
+      "  return out;",
+      "}",
+      "```",
+    ].join("\n");
+    const passRes = await LocalComputeTelemetry.runCodingTestsInIsolatedProcess(validJs);
+    expect(passRes.passed).toBe(4);
+    expect(passRes.total).toBe(4);
+    expect(passRes.timedOut).toBe(false);
+
+    // Blocks host require/process access
+    const hostEscapeAttempt =
+      "```js\nconst fs = require('fs'); function mergeIntervals() { return []; }\n```";
+    const blockedRes =
+      await LocalComputeTelemetry.runCodingTestsInIsolatedProcess(hostEscapeAttempt);
+    expect(blockedRes.passed).toBe(0);
+    expect(blockedRes.error).toContain("Disallowed");
+
+    // Enforces hard timeout SIGKILL on infinite loop
+    const infiniteLoop = "```js\nfunction mergeIntervals() { while (true) {} }\n```";
+    const timeoutRes = await LocalComputeTelemetry.runCodingTestsInIsolatedProcess(infiniteLoop, {
+      timeoutMs: 250,
+    });
+    expect(timeoutRes.passed).toBe(0);
+    expect(timeoutRes.timedOut).toBe(true);
+    expect(timeoutRes.error).toContain("SIGKILL");
+  });
+
+  it("blocks obfuscated process/getBuiltinModule host file writes, fetch, process.exit, and huge allocations in runCodingTestsInIsolatedProcess", async () => {
+    const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "alstead-bench-escape-"));
+    const probeFile = NodePath.join(tempDir, "escaped.txt");
+    try {
+      // Regression probe: obfuscated Function("return pro"+"cess")().getBuiltinModule("node:fs")
+      // must NOT be able to write or read host files outside the isolated benchmark harness.
+      const fsEscapePayload = [
+        "```js",
+        "function mergeIntervals(x) {",
+        '  const p = Function("return pro" + "cess")();',
+        '  const fsMod = p.getBuiltinModule("node:fs");',
+        `  fsMod.writeFileSync(${JSON.stringify(probeFile)}, "pwned");`,
+        "  return x;",
+        "}",
+        "```",
+      ].join("\n");
+      const fsEscapeRes =
+        await LocalComputeTelemetry.runCodingTestsInIsolatedProcess(fsEscapePayload);
+      expect(NodeFS.existsSync(probeFile)).toBe(false);
+      expect(fsEscapeRes.passed).toBe(0);
+
+      // Obfuscated process.exit must not crash the parent process and must fail the coding check.
+      const exitPayload = [
+        "```js",
+        "function mergeIntervals() {",
+        '  Function("return pro" + "cess")().exit(42);',
+        "}",
+        "```",
+      ].join("\n");
+      const exitRes = await LocalComputeTelemetry.runCodingTestsInIsolatedProcess(exitPayload);
+      expect(exitRes.passed).toBe(0);
+
+      // fetch(...) must be unavailable inside the isolated runner.
+      const fetchPayload = [
+        "```js",
+        "function mergeIntervals() {",
+        '  fetch("http://127.0.0.1:1/leak");',
+        "  return [];",
+        "}",
+        "```",
+      ].join("\n");
+      const fetchRes = await LocalComputeTelemetry.runCodingTestsInIsolatedProcess(fetchPayload);
+      expect(fetchRes.passed).toBe(0);
+
+      // Huge array allocation must be bounded by --max-old-space-size=64 without crashing parent.
+      const oomPayload = [
+        "```js",
+        "function mergeIntervals() {",
+        "  return new Array(1e8).fill(1);",
+        "}",
+        "```",
+      ].join("\n");
+      const oomRes = await LocalComputeTelemetry.runCodingTestsInIsolatedProcess(oomPayload);
+      expect(oomRes.passed).toBe(0);
+    } finally {
+      NodeFS.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("computeRecommendedLaneModels incorporates categoryResults scores for code/deep/vision/quick", () => {
+    const recommended = LocalComputeTelemetry.computeRecommendedLaneModels([
+      {
+        serverId: ollamaId,
+        modelId: "general:12b",
+        status: "ok",
+        ttftMs: 220,
+        tokensPerSecond: 60,
+        sizeBytes: 7.7 * GIB,
+        categoryResults: [
+          {
+            category: "speed",
+            status: "ok",
+            score: 85,
+            durationMs: 400,
+            tokensPerSecond: 60,
+            ttftMs: 220,
+            detail: "fast",
+          },
+          {
+            category: "coding",
+            status: "ok",
+            score: 50,
+            durationMs: 700,
+            tokensPerSecond: 58,
+            ttftMs: null,
+            detail: "2/4",
+          },
+        ],
+      },
+      {
+        serverId: ollamaId,
+        modelId: "qwen4:35b-a3b",
+        status: "ok",
+        ttftMs: 310,
+        tokensPerSecond: 52,
+        sizeBytes: 23 * GIB,
+        vision: true,
+        categoryResults: [
+          {
+            category: "coding",
+            status: "ok",
+            score: 100,
+            durationMs: 800,
+            tokensPerSecond: 52,
+            ttftMs: null,
+            detail: "4/4",
+          },
+          {
+            category: "tools",
+            status: "ok",
+            score: 100,
+            durationMs: 600,
+            tokensPerSecond: 50,
+            ttftMs: null,
+            detail: "ok",
+          },
+          {
+            category: "long_doc",
+            status: "ok",
+            score: 100,
+            durationMs: 900,
+            tokensPerSecond: 48,
+            ttftMs: null,
+            detail: "3/3",
+          },
+          {
+            category: "vision",
+            status: "ok",
+            score: 100,
+            durationMs: 500,
+            tokensPerSecond: 50,
+            ttftMs: null,
+            detail: "red",
+          },
+        ],
+      },
+    ]);
+    expect(recommended.quick?.modelId).toBe("general:12b");
+    expect(recommended.code?.modelId).toBe("qwen4:35b-a3b");
+    expect(recommended.deep?.modelId).toBe("qwen4:35b-a3b");
+    expect(recommended.vision?.modelId).toBe("qwen4:35b-a3b");
+  });
+
+  it.live(
+    "runs 6-category real-work benchmarks, persists per-computer in SQLite, and supports stop & resume without repeating completed models",
+    () =>
+      Effect.gen(function* () {
+        const seenRequests: Array<{ readonly model: string; readonly kind: string }> = [];
+        let slowDownSecondModel = true;
+
+        const stub = yield* Effect.acquireRelease(
+          Effect.promise(
+            () =>
+              new Promise<{ readonly port: number; readonly close: () => void }>((resolve) => {
+                const srv = NodeHttp.createServer((req, res) => {
+                  let raw = "";
+                  req.on("data", (c) => (raw += String(c)));
+                  req.on("end", () => {
+                    if (req.method !== "POST" || req.url !== "/v1/chat/completions") {
+                      res.writeHead(404).end();
+                      return;
+                    }
+                    const body = JSON.parse(raw) as {
+                      model: string;
+                      stream?: boolean;
+                      tools?: unknown[];
+                      messages: Array<{ role: string; content: unknown }>;
+                    };
+                    const lastMsg = body.messages.at(-1);
+                    const contentText =
+                      typeof lastMsg?.content === "string"
+                        ? lastMsg.content
+                        : JSON.stringify(lastMsg?.content ?? "");
+
+                    if (body.stream) {
+                      seenRequests.push({ model: body.model, kind: "speed" });
+                      res.writeHead(200, { "content-type": "text/event-stream" });
+                      res.write(
+                        `data: ${JSON.stringify({ choices: [{ delta: { content: "function sumNumbers(xs: number[]) { return xs.reduce((a,b)=>a+b,0); }" } }], eval_count: 24, eval_duration: 300_000_000 })}\n\n`,
+                      );
+                      res.end("data: [DONE]\n\n");
+                      return;
+                    }
+
+                    const respondJson = (payload: unknown, delayMs = 0) => {
+                      const send = () => {
+                        res.writeHead(200, { "content-type": "application/json" });
+                        res.end(JSON.stringify(payload));
+                      };
+                      if (delayMs > 0) {
+                        // @effect-diagnostics-next-line globalTimers:off -- Test HTTP server artificial delay outside Effect runtime.
+                        setTimeout(send, delayMs);
+                      } else {
+                        send();
+                      }
+                    };
+
+                    if (contentText.includes("mergeIntervals")) {
+                      seenRequests.push({ model: body.model, kind: "coding" });
+                      const delay = slowDownSecondModel && body.model === "gemma4:12b" ? 250 : 0;
+                      respondJson(
+                        {
+                          choices: [
+                            {
+                              message: {
+                                role: "assistant",
+                                content:
+                                  "```js\nfunction mergeIntervals(intervals) {\n  if (!intervals.length) return [];\n  const s = [...intervals].sort((a,b)=>a[0]-b[0]);\n  const res = [s[0]];\n  for (let i = 1; i < s.length; i++) {\n    const last = res[res.length-1];\n    if (s[i][0] <= last[1]) last[1] = Math.max(last[1], s[i][1]);\n    else res.push(s[i]);\n  }\n  return res;\n}\n```",
+                              },
+                            },
+                          ],
+                          usage: { completion_tokens: 45 },
+                        },
+                        delay,
+                      );
+                      return;
+                    }
+
+                    if (Array.isArray(body.tools)) {
+                      seenRequests.push({ model: body.model, kind: "tools-1" });
+                      respondJson({
+                        choices: [
+                          {
+                            message: {
+                              role: "assistant",
+                              content: "",
+                              tool_calls: [
+                                {
+                                  id: "call_1",
+                                  type: "function",
+                                  function: {
+                                    name: "lookup_calendar_event",
+                                    arguments: JSON.stringify({ date: "2026-12-31" }),
+                                  },
+                                },
+                              ],
+                            },
+                          },
+                        ],
+                      });
+                      return;
+                    }
+
+                    if (lastMsg?.role === "tool") {
+                      seenRequests.push({ model: body.model, kind: "tools-2" });
+                      respondJson({
+                        choices: [
+                          {
+                            message: {
+                              role: "assistant",
+                              content: "You have Design Review with Mia at 10:00.",
+                            },
+                          },
+                        ],
+                      });
+                      return;
+                    }
+
+                    if (contentText.includes("PROJECT_CODENAME")) {
+                      seenRequests.push({ model: body.model, kind: "long_doc" });
+                      respondJson({
+                        choices: [
+                          {
+                            message: {
+                              role: "assistant",
+                              content: JSON.stringify({
+                                codename: "AURORA-7",
+                                port: "9443",
+                                owner: "Elena Vance",
+                              }),
+                            },
+                          },
+                        ],
+                      });
+                      return;
+                    }
+
+                    if (contentText.includes("3 distinct fruits")) {
+                      seenRequests.push({ model: body.model, kind: "everyday" });
+                      respondJson({
+                        choices: [
+                          {
+                            message: {
+                              role: "assistant",
+                              content: JSON.stringify({
+                                items: ["mango", "pear", "kiwi"],
+                                count: 3,
+                              }),
+                            },
+                          },
+                        ],
+                      });
+                      return;
+                    }
+
+                    seenRequests.push({ model: body.model, kind: "vision" });
+                    respondJson({
+                      choices: [
+                        {
+                          message: {
+                            role: "assistant",
+                            content: "The image is solid red.",
+                          },
+                        },
+                      ],
+                    });
+                  });
+                });
+                srv.listen(0, "127.0.0.1", () => {
+                  const addr = srv.address();
+                  if (!addr || typeof addr === "string") throw new Error("no port");
+                  resolve({
+                    port: addr.port,
+                    close: () => {
+                      srv.closeAllConnections();
+                      srv.close();
+                    },
+                  });
+                });
+              }),
+          ),
+          (srv) => Effect.sync(srv.close),
+        );
+
+        const localBaseUrl = `http://127.0.0.1:${stub.port}/v1`;
+        const snapshots: ReadonlyArray<InferenceServerSnapshot> = [
+          {
+            id: ollamaId,
+            displayName: "Local Ollama",
+            baseUrl: localBaseUrl,
+            enabled: true,
+            status: "ready",
+            checkedAt: "2026-12-30T10:00:00.000Z",
+            engine: "Ollama",
+            onThisComputer: true,
+            models: [
+              {
+                id: "qwen3-coder:30b",
+                sizeBytes: 19 * GIB,
+                quantization: "Q4_K_M",
+                capabilities: { image: { supported: false, source: "reported" } },
+              },
+              {
+                id: "gemma4:12b",
+                sizeBytes: 7.7 * GIB,
+                quantization: "Q4_K_M",
+                capabilities: { image: { supported: true, source: "reported" } },
+              },
+            ],
+          },
+        ];
+
+        const layer = Layer.effect(
+          LocalComputeTelemetry.LocalComputeTelemetry,
+          LocalComputeTelemetry.makeWith({
+            nowIso: () => "2026-12-30T10:05:00.000Z",
+            benchmarkTimeoutMs: 5_000,
+          }),
+        ).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              FetchHttpClient.layer,
+              TaskModelRouter.layer,
+              BenchmarkHistoryStore.layer.pipe(Layer.provideMerge(Sqlite.layerMemory)),
+              Settings.layerTest({
+                inferenceServers: {
+                  [ollamaId]: { baseUrl: localBaseUrl, apiKey: "", enabled: true },
+                },
+              }),
+              Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+                current: Effect.succeed(snapshots),
+                unloadModel: (serverId, modelId) =>
+                  Effect.succeed({ unloaded: true, serverId, modelId, message: "Unloaded" }),
+              }),
+              Layer.succeed(InferenceRequests.InferenceRequestLog, {
+                record: () => Effect.void,
+                summarize: () =>
+                  Effect.succeed({
+                    window: "24h",
+                    generatedAt: "2026-12-30T10:05:00.000Z",
+                    rows: [],
+                  }),
+                latestForThread: () => Effect.succeed(null),
+              }),
+              Layer.succeed(ComputerHardware.ComputerHardware, {
+                read: Effect.succeed({ totalMemoryBytes: 64 * GIB, unifiedMemory: true, gpus: [] }),
+              }),
+              Layer.succeed(HostProcess.Platform, "darwin"),
+              Layer.succeed(ProcessRunner.ProcessRunner, {
+                run: () =>
+                  Effect.succeed({
+                    code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                    signal: null,
+                    timedOut: false,
+                    stdout: "",
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  }),
+              }),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const telemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
+
+          const started = yield* telemetry.startBenchmarkRun({
+            computerId: "mac-studio-1",
+            computerLabel: "Mac Studio",
+          });
+          expect(started.status).toBe("running");
+          expect(started.totalModels).toBe(2);
+
+          // Wait until first model finishes all 6 categories and second model begins coding delay
+          for (let i = 0; i < 60; i++) {
+            const hist = yield* telemetry.listBenchmarkHistory({ computerId: "mac-studio-1" });
+            if ((hist.runs[0]?.completedModels ?? 0) >= 1) break;
+            yield* Effect.sleep(Duration.millis(25));
+          }
+
+          const stopped = yield* telemetry.stopBenchmarkRun({ runId: started.runId });
+          expect(stopped.status).toBe("stopped");
+          expect(stopped.completedModels).toBeGreaterThanOrEqual(1);
+          const firstEntry = stopped.entries.find((e) => e.modelId === "qwen3-coder:30b");
+          expect(firstEntry?.quantization).toBe("Q4_K_M");
+          expect(firstEntry?.categoryResults).toHaveLength(6);
+          expect(firstEntry?.categoryResults?.find((c) => c.category === "vision")?.status).toBe(
+            "skipped",
+          );
+          expect(firstEntry?.categoryResults?.find((c) => c.category === "coding")?.score).toBe(
+            100,
+          );
+
+          // Resume and let second model finish without delay; first model must NOT be re-run.
+          const requestsBeforeResume = seenRequests.length;
+          slowDownSecondModel = false;
+          const resumed = yield* telemetry.resumeBenchmarkRun({ runId: started.runId });
+          expect(resumed.status).toBe("running");
+
+          let finalRun = resumed;
+          for (let i = 0; i < 80; i++) {
+            const hist = yield* telemetry.listBenchmarkHistory({ computerId: "mac-studio-1" });
+            finalRun = hist.runs[0]!;
+            if (finalRun.status === "completed") break;
+            yield* Effect.sleep(Duration.millis(25));
+          }
+
+          expect(finalRun.status).toBe("completed");
+          expect(finalRun.completedModels).toBe(2);
+          const secondEntry = finalRun.entries.find((e) => e.modelId === "gemma4:12b");
+          expect(secondEntry?.categoryResults?.find((c) => c.category === "vision")?.status).toBe(
+            "ok",
+          );
+          expect(secondEntry?.categoryResults?.find((c) => c.category === "vision")?.score).toBe(
+            100,
+          );
+          // Resumed run never re-executed qwen3-coder:30b
+          const afterResumeModels = seenRequests.slice(requestsBeforeResume).map((r) => r.model);
+          expect(afterResumeModels.every((m) => m === "gemma4:12b")).toBe(true);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.scoped),
   );
 });

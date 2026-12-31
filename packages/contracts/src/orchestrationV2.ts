@@ -2948,6 +2948,10 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     /** Resolve untargeted delivery against the server's serialized thread state. */
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
+    /** Single-use Memory Hub consent ID authorizing outbound injection for cloud/web turns. */
+    approvedConsentId: Schema.optional(TrimmedNonEmptyString),
+    /** Explicit Memory Hub item IDs selected for this turn. */
+    includeMemoryIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
         parentRunId: RunId,
@@ -3055,6 +3059,8 @@ export const OrchestrationV2Command = Schema.Union([
     // Full replacement list. Absent = leave the message's attachments as-is,
     // so pre-attachment clients editing text keep the original attachments.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
+    approvedConsentId: Schema.optional(TrimmedNonEmptyString),
+    includeMemoryIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),
@@ -3292,6 +3298,10 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  /** Single-use Memory Hub consent ID authorizing outbound injection for cloud/web initial turns. */
+  approvedConsentId: Schema.optional(TrimmedNonEmptyString),
+  /** Explicit Memory Hub item IDs selected for the initial turn. */
+  includeMemoryIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   initialMessage: Schema.optional(
     Schema.Struct({
       messageId: Schema.optional(MessageId),

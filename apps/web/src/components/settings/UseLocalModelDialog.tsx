@@ -1,7 +1,9 @@
 import type {
+  ComputerHardware,
   EnvironmentId,
   InferenceDiscoveredServer,
   InferenceDiscoveryResult,
+  InferenceModelPullProgress,
   ModelSelection,
   ProviderDriverKind,
   ServerProvider,
@@ -9,13 +11,19 @@ import type {
 import { AuthSettingsWriteScope } from "@alstead/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  estimateTokensPerSecond,
+  LOCAL_MODEL_CATALOG,
+} from "@alstead/client-runtime/state/local-model-catalog";
+import {
   type AtomCommandResult,
   squashAtomCommandFailure,
 } from "@alstead/client-runtime/state/runtime";
-import { CheckIcon, SearchIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { CheckIcon, DownloadIcon, SearchIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { computerHardwareAtom } from "../../state/inference";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -32,10 +40,12 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
+import { Input } from "../ui/input";
 import { Radio, RadioGroup } from "../ui/radio-group";
 import { Spinner } from "../ui/spinner";
-import { LocalModelSuggestions } from "./LocalModelSuggestions";
+import { formatTokPerSecRange, LocalModelSuggestions } from "./LocalModelSuggestions";
 import { ModelFitBadge } from "./ModelFitBadge";
+import { formatDownloadSize } from "./modelFit.logic";
 import {
   describeInferenceModelContext,
   inferenceServerDisplayName,
@@ -49,6 +59,36 @@ import {
 } from "./localModelSetup.logic";
 
 const NO_PROVIDERS: ReadonlyArray<ServerProvider> = [];
+
+export const CLIENT_OLLAMA_TAG_REGEX =
+  /^(?!.{161})(?!.*\.\.)(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/){0,4}[A-Za-z0-9][A-Za-z0-9._-]{0,80}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,60})?$/;
+
+export function estimateTagThroughput(
+  tag: string,
+  hardware: Pick<ComputerHardware, "totalMemoryBytes" | "unifiedMemory" | "gpus"> | null,
+): string | null {
+  if (hardware === null) return null;
+  const trimmed = tag.trim();
+  if (!trimmed) return null;
+  const normalized = trimmed.replace(/:latest$/i, "");
+  const match = LOCAL_MODEL_CATALOG.find(
+    (entry) => entry.tag === trimmed || entry.tag === normalized,
+  );
+  if (match) {
+    return formatTokPerSecRange(estimateTokensPerSecond(match, hardware));
+  }
+  const paramMatch = /(?:^|[-_/:])(\d+(?:\.\d+)?)\s*[bB](?:$|[-_/:])/i.exec(trimmed);
+  if (!paramMatch) return null;
+  const paramsB = Number(paramMatch[1]);
+  if (!Number.isFinite(paramsB) || paramsB <= 0) return null;
+  const approxBytes = Math.round(paramsB * 0.62 * 1_000_000_000);
+  return formatTokPerSecRange(
+    estimateTokensPerSecond(
+      { downloadBytes: approxBytes, activeParamsB: paramsB, totalParamsB: paramsB },
+      hardware,
+    ),
+  );
+}
 
 type Search =
   | { readonly status: "searching" }
@@ -103,23 +143,42 @@ export function UseLocalModelDialog({
   computerLabel,
   onAddServer,
   onClose,
+  testDiscoverResult,
+  testPullTag,
 }: {
   readonly environmentId: EnvironmentId;
   readonly computerLabel: string;
   /** Opens Add server for an address, for a server that lists its models only with a key. */
   readonly onAddServer: (baseUrl: string) => void;
   readonly onClose: () => void;
+  /** Optional injected discovery result for unit testing. */
+  readonly testDiscoverResult?: InferenceDiscoveryResult;
+  /** Optional injected pull handler for unit testing custom/abliterated/trending pulls. */
+  readonly testPullTag?: (baseUrl: string, tag: string) => Promise<void>;
 }) {
   const settings = useEnvironmentSettings(environmentId);
+  const hardware = AsyncResult.getOrElse(
+    useAtomValue(computerHardwareAtom(environmentId)),
+    () => null,
+  );
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? NO_PROVIDERS;
   const canSetDefault = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const pullSupported =
+    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
+      .inferenceModelPull === true;
+  const mayPull = useAtomValue(serverEnvironment.pullInferenceModel.permissionAtom(environmentId));
   const discover = useAtomCommand(serverEnvironment.discoverInferenceServers, {
     reportFailure: false,
   });
+  const pullModel = useAtomCommand(serverEnvironment.pullInferenceModel, { reportFailure: false });
   const save = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
 
-  const [search, setSearch] = useState<Search>({ status: "searching" });
+  const [search, setSearch] = useState<Search>(
+    testDiscoverResult !== undefined
+      ? { status: "done", result: testDiscoverResult }
+      : { status: "searching" },
+  );
   const [chosen, setChosen] = useState<Selection | null>(null);
   const [driver, setDriver] = useState<ProviderDriverKind | null>(null);
   // Null until the user ticks or unticks the box; the offer decides until then.
@@ -127,13 +186,29 @@ export function UseLocalModelDialog({
   const [progress, setProgress] = useState<Progress>({ step: "choose" });
   // A model downloading through Ollama; searching again then would end the download.
   const [pulling, setPulling] = useState(false);
+  const [customTag, setCustomTag] = useState("");
+  const [customPullState, setCustomPullState] = useState<
+    | { readonly status: "idle" }
+    | { readonly status: "pulling"; readonly progress: InferenceModelPullProgress | null }
+    | { readonly status: "failed"; readonly message: string }
+  >({ status: "idle" });
+  const customPullController = useRef<AbortController | null>(null);
+  useEffect(() => () => customPullController.current?.abort(), []);
 
   const runSearch = async () => {
+    if (testDiscoverResult !== undefined) {
+      setSearch({ status: "done", result: testDiscoverResult });
+      return;
+    }
     setSearch({ status: "searching" });
     setSearch(searchFrom(await discover({ environmentId, input: {} })));
   };
   // Searches once when the dialog opens; "Look again" searches on request.
   useEffect(() => {
+    if (testDiscoverResult !== undefined) {
+      setSearch({ status: "done", result: testDiscoverResult });
+      return;
+    }
     let active = true;
     void discover({ environmentId, input: {} }).then((result) => {
       if (active) setSearch(searchFrom(result));
@@ -141,13 +216,72 @@ export function UseLocalModelDialog({
     return () => {
       active = false;
     };
-  }, [discover, environmentId]);
+  }, [discover, environmentId, testDiscoverResult]);
 
   const servers = search.status === "done" ? search.result.servers : [];
+  const installedTags = useMemo(
+    () => new Set(servers.flatMap((server) => server.models.map((m) => m.id))),
+    [servers],
+  );
   // Nothing serves a model yet: suggest some, and download one through Ollama if it runs here.
   const suggesting =
     search.status === "done" && !servers.some((server) => server.models.length > 0);
   const ollama = servers.find((server) => server.engine === "Ollama" && server.needsKey !== true);
+  const trimmedCustomTag = customTag.trim();
+  const customTagValid =
+    trimmedCustomTag.length > 0 && CLIENT_OLLAMA_TAG_REGEX.test(trimmedCustomTag);
+  const customTagTokEstimate = estimateTagThroughput(trimmedCustomTag, hardware);
+  const canCustomPull =
+    ollama !== undefined && (testPullTag !== undefined || (pullSupported && mayPull));
+
+  const handlePullCustomTag = async () => {
+    if (ollama === undefined || !customTagValid) return;
+    setPulling(true);
+    setCustomPullState({ status: "pulling", progress: null });
+    try {
+      if (testPullTag !== undefined) {
+        await testPullTag(ollama.baseUrl, trimmedCustomTag);
+        setCustomPullState({ status: "idle" });
+        setChosen({ baseUrl: ollama.baseUrl, modelId: trimmedCustomTag });
+        setCustomTag("");
+        return;
+      }
+      const controller = new AbortController();
+      customPullController.current = controller;
+      const result = await pullModel({
+        environmentId,
+        input: {
+          payload: { baseUrl: ollama.baseUrl, model: trimmedCustomTag },
+          onValue: (prog) =>
+            setCustomPullState((cur) =>
+              cur.status === "pulling" ? { status: "pulling", progress: prog } : cur,
+            ),
+          signal: controller.signal,
+        },
+      });
+      if (customPullController.current === controller) {
+        customPullController.current = null;
+      }
+      if (result._tag === "Failure") {
+        setCustomPullState({
+          status: "failed",
+          message: failureMessage(result, `Could not pull ${trimmedCustomTag}.`),
+        });
+        return;
+      }
+      setCustomPullState({ status: "idle" });
+      if (result.value === "done") {
+        const resolvedId = trimmedCustomTag.includes(":")
+          ? trimmedCustomTag
+          : `${trimmedCustomTag}:latest`;
+        setChosen({ baseUrl: ollama.baseUrl, modelId: resolvedId });
+        setCustomTag("");
+        void runSearch();
+      }
+    } finally {
+      setPulling(false);
+    }
+  };
   const selection =
     chosen !== null &&
     servers.some(
@@ -298,6 +432,7 @@ export function UseLocalModelDialog({
                       <DiscoveredServerOption
                         key={server.baseUrl}
                         environmentId={environmentId}
+                        hardware={hardware}
                         server={server}
                         registeredName={
                           server.registeredServerId === undefined
@@ -319,6 +454,7 @@ export function UseLocalModelDialog({
                   computerLabel={computerLabel}
                   ollama={ollama}
                   disabled={saving}
+                  installedTags={installedTags}
                   onPullingChange={setPulling}
                   onPulled={(baseUrl, modelId) => {
                     // Setup carries on as usual with the new model chosen once the search lists it.
@@ -326,6 +462,81 @@ export function UseLocalModelDialog({
                     void runSearch();
                   }}
                 />
+              ) : null}
+              {canCustomPull ? (
+                <section
+                  data-slot="custom-tag-pull-section"
+                  className="grid gap-2 rounded-lg border border-input bg-muted/20 p-3"
+                  aria-labelledby="custom-tag-pull-heading"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3
+                      id="custom-tag-pull-heading"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Pull a custom, trending, or abliterated tag
+                    </h3>
+                    {customTagTokEstimate ? (
+                      <Badge variant="outline" size="sm">
+                        <span className="tabular-nums">Est. {customTagTokEstimate}</span>
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      aria-label="Model tag to pull"
+                      placeholder="e.g. hf.co/Org/Model:Quant or owner/model:tag"
+                      value={customTag}
+                      disabled={saving || pulling}
+                      onChange={(e) => {
+                        setCustomTag(e.target.value);
+                        if (customPullState.status === "failed") {
+                          setCustomPullState({ status: "idle" });
+                        }
+                      }}
+                      size="compact"
+                      font="mono"
+                      className="min-w-0 flex-1"
+                    />
+                    {customPullState.status === "pulling" ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => customPullController.current?.abort()}
+                      >
+                        Cancel
+                      </Button>
+                    ) : (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={saving || pulling || !customTagValid}
+                        onClick={() => void handlePullCustomTag()}
+                      >
+                        <DownloadIcon className="size-3" aria-hidden />
+                        Pull tag
+                      </Button>
+                    )}
+                  </div>
+                  {trimmedCustomTag.length > 0 && !customTagValid ? (
+                    <p className="text-2xs text-destructive-foreground">
+                      Use a valid registry/owner/model:tag without spaces, URLs, or "..".
+                    </p>
+                  ) : null}
+                  {customPullState.status === "pulling" ? (
+                    <p className="text-2xs text-muted-foreground tabular-nums">
+                      {customPullState.progress?.totalBytes !== undefined &&
+                      customPullState.progress.completedBytes !== undefined
+                        ? `Downloading ${formatDownloadSize(customPullState.progress.completedBytes)} of ${formatDownloadSize(customPullState.progress.totalBytes)}`
+                        : (customPullState.progress?.status ?? "Starting download…")}
+                    </p>
+                  ) : null}
+                  {customPullState.status === "failed" ? (
+                    <p className="text-2xs text-destructive-foreground">
+                      {customPullState.message}
+                    </p>
+                  ) : null}
+                </section>
               ) : null}
               {selectedServer !== undefined ? (
                 <section className="grid gap-2" aria-labelledby="local-model-agent">
@@ -425,11 +636,13 @@ export function UseLocalModelDialog({
 
 function DiscoveredServerOption({
   environmentId,
+  hardware,
   server,
   registeredName,
   onAddServer,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly hardware: ComputerHardware | null;
   readonly server: InferenceDiscoveredServer;
   readonly registeredName: string | undefined;
   readonly onAddServer: () => void;
@@ -463,11 +676,17 @@ function DiscoveredServerOption({
       ) : (
         server.models.map((model) => {
           const context = describeInferenceModelContext(model);
+          const tokEstimate = estimateTagThroughput(model.id, hardware);
           return (
             <label key={model.id} className="flex cursor-pointer items-center gap-3 text-xs">
               <Radio value={JSON.stringify([server.baseUrl, model.id])} />
               <span className="min-w-0 wrap-anywhere font-mono text-foreground">{model.id}</span>
               {context ? <span className="text-muted-foreground">{context}</span> : null}
+              {tokEstimate ? (
+                <Badge variant="outline" size="sm">
+                  <span className="tabular-nums">{tokEstimate}</span>
+                </Badge>
+              ) : null}
               {/* Discovery only searches the computer's own loopback. */}
               <ModelFitBadge
                 environmentId={environmentId}

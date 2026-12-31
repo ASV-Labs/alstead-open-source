@@ -82,6 +82,8 @@ export interface ThreadLaunchInput {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
+  readonly approvedConsentId?: string;
+  readonly includeMemoryIds?: ReadonlyArray<string>;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
     readonly ref: {
@@ -926,6 +928,12 @@ const make = Effect.gen(function* () {
               ...(input.initialMessage.context ? { context: input.initialMessage.context } : {}),
               ...(input.generateTitle === true ? { titleSeed: input.title } : {}),
               modelSelection: input.modelSelection,
+              ...(input.approvedConsentId === undefined
+                ? {}
+                : { approvedConsentId: input.approvedConsentId }),
+              ...(input.includeMemoryIds === undefined
+                ? {}
+                : { includeMemoryIds: input.includeMemoryIds }),
               dispatchMode: { type: "defer_start", workspaceStrategy },
               createdBy: input.createdBy,
               creationSource: input.creationSource,

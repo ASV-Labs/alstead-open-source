@@ -1,89 +1,98 @@
 import {
+  ABLITERATED_ACCURACY_DISCLAIMER,
+  CATALOG_CONTEXT_TOKENS,
+  type AbliteratedModelProvenance,
   type ComputerHardware,
-  estimateModelFit,
-  kvCacheBytesPerToken,
+  estimateTokensPerSecond,
+  type LocalModelCatalogKind,
+  type LocalModelTierRecommendation,
   type ModelFitEstimate,
-  modelMemoryBudget,
+  suggestUnifiedLocalModels,
+  type TokenThroughputEstimate,
+  UNIFIED_LOCAL_MODEL_CATALOG,
+  type UnifiedLocalModelEntry,
+  type UnifiedLocalModelSuggestion,
 } from "@alstead/contracts";
 
-import catalog from "./localModelCatalog.json" with { type: "json" };
-
-/**
- * The context the catalog states memory for: room for an agent's instructions, its tools and the
- * files it reads. A model trained for less is counted at what it was trained for.
- */
-export const CATALOG_CONTEXT_TOKENS = 32_768;
+export {
+  ABLITERATED_ACCURACY_DISCLAIMER,
+  CATALOG_CONTEXT_TOKENS,
+  estimateTokensPerSecond,
+  suggestUnifiedLocalModels,
+  UNIFIED_LOCAL_MODEL_CATALOG,
+  type TokenThroughputEstimate,
+  type UnifiedLocalModelEntry,
+  type UnifiedLocalModelSuggestion,
+};
 
 export interface CatalogModel {
-  /** The Ollama tag to pull, such as `qwen3-coder:30b`. */
+  /** The Ollama pull tag, such as `qwen4:35b-a3b` or `qwen3-coder:30b`. */
   readonly tag: string;
   readonly name: string;
   readonly note: string;
-  /** As ollama.com shows it, rounded there. */
+  /** As ollama.com / Hugging Face shows it, rounded. */
   readonly downloadBytes: number;
   readonly contextWindow: number;
   readonly kvCacheBytesPerToken: number | undefined;
   readonly kvCacheWindowBytes: number;
+  readonly maker: string;
+  readonly goodFor: ReadonlyArray<string>;
+  readonly toolCalling: boolean;
+  readonly vision: boolean;
+  readonly catalogKind: LocalModelCatalogKind;
+  readonly tierRecommendation?: LocalModelTierRecommendation;
+  readonly provenance?: AbliteratedModelProvenance;
+  readonly activeParamsB?: number;
+  readonly totalParamsB?: number;
 }
 
-export const LOCAL_MODEL_CATALOG: ReadonlyArray<CatalogModel> = catalog.models.map((entry) => {
-  const { kvLayers, kvHeads, keyLength, valueLength } = entry.attention;
-  // Sliding-window layers keep only their window, whatever the context.
-  const sliding = {
-    layers: "slidingLayers" in entry.attention ? entry.attention.slidingLayers : 0,
-    window: "slidingWindow" in entry.attention ? entry.attention.slidingWindow : 0,
-  };
+function toCatalogModel(entry: UnifiedLocalModelEntry): CatalogModel {
   return {
     tag: entry.tag,
     name: entry.name,
-    note: entry.note,
+    note: entry.summary,
     downloadBytes: entry.downloadBytes,
-    contextWindow: entry.contextWindow,
-    kvCacheBytesPerToken: kvCacheBytesPerToken({
-      layers: kvLayers - sliding.layers,
-      kvHeads,
-      keyLength,
-      valueLength,
-    }),
-    kvCacheWindowBytes:
-      sliding.layers === 0
-        ? 0
-        : (kvCacheBytesPerToken({ layers: sliding.layers, kvHeads, keyLength, valueLength }) ?? 0) *
-          sliding.window,
+    contextWindow: entry.contextTokens,
+    kvCacheBytesPerToken: entry.kvCacheBytesPerToken,
+    kvCacheWindowBytes: entry.kvCacheWindowBytes,
+    maker: entry.maker,
+    goodFor: entry.goodFor,
+    toolCalling: entry.toolCalling,
+    vision: entry.vision,
+    catalogKind: entry.catalogKind,
+    ...(entry.tierRecommendation !== undefined
+      ? { tierRecommendation: entry.tierRecommendation }
+      : {}),
+    ...(entry.provenance !== undefined ? { provenance: entry.provenance } : {}),
+    ...(entry.activeParamsB !== undefined ? { activeParamsB: entry.activeParamsB } : {}),
+    ...(entry.totalParamsB !== undefined ? { totalParamsB: entry.totalParamsB } : {}),
   };
-});
+}
 
-interface LocalModelSuggestion {
+export const LOCAL_MODEL_CATALOG: ReadonlyArray<CatalogModel> =
+  UNIFIED_LOCAL_MODEL_CATALOG.map(toCatalogModel);
+
+export interface LocalModelSuggestion {
   readonly model: CatalogModel;
   readonly estimate: ModelFitEstimate;
+  readonly estimatedTokPerSec: TokenThroughputEstimate | null;
 }
 
 /**
  * Catalog models that fit this computer at the catalog's context, best fit first: the largest
  * that fits, then the ones that are tight, smallest first. Models too big are left out.
+ * Delegates to `@alstead/contracts` `suggestUnifiedLocalModels` as the single source of truth.
  */
 export function suggestLocalModels(
   hardware: Pick<ComputerHardware, "totalMemoryBytes" | "unifiedMemory" | "gpus">,
   limit = 4,
+  options?: { readonly includeAbliterated?: boolean },
 ): ReadonlyArray<LocalModelSuggestion> {
-  const budget = modelMemoryBudget(hardware);
-  const judged = LOCAL_MODEL_CATALOG.flatMap((model) => {
-    const estimate = estimateModelFit(
-      {
-        weightsBytes: model.downloadBytes,
-        kvCacheBytesPerToken: model.kvCacheBytesPerToken,
-        kvCacheWindowBytes: model.kvCacheWindowBytes,
-        contextTokens: Math.min(CATALOG_CONTEXT_TOKENS, model.contextWindow),
-      },
-      budget,
-    );
-    return estimate === undefined || estimate.verdict === "too-big" ? [] : [{ model, estimate }];
-  });
-  const fits = judged
-    .filter(({ estimate }) => estimate.verdict === "fits")
-    .sort((left, right) => right.estimate.neededBytes - left.estimate.neededBytes);
-  const tight = judged
-    .filter(({ estimate }) => estimate.verdict === "tight")
-    .sort((left, right) => left.estimate.neededBytes - right.estimate.neededBytes);
-  return [...fits, ...tight].slice(0, limit);
+  return suggestUnifiedLocalModels(hardware, limit, options).map(
+    ({ model, estimate, estimatedTokPerSec }) => ({
+      model: toCatalogModel(model),
+      estimate,
+      estimatedTokPerSec,
+    }),
+  );
 }

@@ -82,6 +82,10 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
     height: Schema.Int.annotate({
       description: `The frame height in CSS pixels, ${HTML_RENDER_MIN_HEIGHT}-${HTML_RENDER_MAX_HEIGHT}. Use html_preview's contentHeight, or less to make long content scroll inside the frame.`,
     }),
+    autoVerify: Schema.optional(Schema.Boolean).annotate({
+      description:
+        "Run automated headless browser checks before displaying the page (defaults to true). Set false only if console or runtime errors are intentional.",
+    }),
   }),
   success: Schema.Struct({
     htmlRender: Schema.Struct({
@@ -89,6 +93,24 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
       title: Schema.String,
       height: Schema.Number,
       heights: Schema.optional(Schema.Array(Schema.Tuple([Schema.Int, Schema.Int]))),
+      verification: Schema.optional(
+        Schema.Struct({
+          verifiedAt: Schema.String,
+          status: Schema.Literals(["passed", "failed", "unverified_browser_not_installed"]),
+          passed: Schema.Boolean,
+          consoleErrorCount: Schema.Int,
+          runtimeErrorCount: Schema.Int,
+          messages: Schema.Array(
+            Schema.Struct({
+              level: Schema.Literals(["log", "info", "warning", "error"]),
+              text: Schema.String,
+            }),
+          ),
+          contentHeight: Schema.Int,
+        }),
+      ),
+      appId: Schema.optional(Schema.String),
+      version: Schema.optional(Schema.Int),
     }),
     message: Schema.String,
   }),

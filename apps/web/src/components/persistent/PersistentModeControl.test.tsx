@@ -154,6 +154,7 @@ function TestComposerHarness(props: {
   readonly rpcClient: PersistentModeRpcClient;
   readonly inferenceServers: ReadonlyArray<InferenceServerSnapshot>;
   readonly gitCwd?: string | null;
+  readonly onOpenOvernight?: () => void;
   readonly onController: (controller: PersistentComposerController) => void;
 }) {
   const controller = usePersistentComposerController({
@@ -174,6 +175,12 @@ function TestComposerHarness(props: {
         currentIteration={controller.activeSession?.currentIteration}
         maxIterations={controller.activeSession?.config.budget.maxIterations}
         onToggle={() => controller.setEnabled((prev) => !prev)}
+        environmentId={envId}
+        projectId={projectId}
+        threadId={threadId}
+        gitCwd={props.gitCwd ?? null}
+        inferenceServers={props.inferenceServers}
+        {...(props.onOpenOvernight ? { onOpenOvernight: props.onOpenOvernight } : {})}
       />
       <PersistentComposerPanel controller={controller} />
     </div>
@@ -354,5 +361,91 @@ describe("Composer-integrated Persistent Mode controls", () => {
       relativePath: "REPORT.md",
     });
     expect(JSON.stringify(renderer!.toJSON())).toContain("Verified finding F-01.");
+  });
+
+  it("exposes Overnight Work launcher beside the toggle and tucks advanced Persistent knobs behind Advanced settings", async () => {
+    const active = makeSessionSummary();
+    const detail = makeDetail(active);
+    const rpcClient: PersistentModeRpcClient = {
+      listSessions: vi.fn(async () => []),
+      getSession: vi.fn(async () => detail),
+      createSession: vi.fn(async () => detail),
+      pauseSession: vi.fn(async () => active),
+      resumeSession: vi.fn(async () => active),
+      cancelSession: vi.fn(async () => active),
+      steerSession: vi.fn(async () => active),
+      extendDeadline: vi.fn(async () => active),
+    };
+    const onOpenOvernight = vi.fn();
+
+    await act(async () => {
+      renderer = create(
+        <RegistryProvider>
+          <TestComposerHarness
+            rpcClient={rpcClient}
+            inferenceServers={[mockLocalServer]}
+            gitCwd="/Users/test/my-project"
+            onOpenOvernight={onOpenOvernight}
+            onController={() => undefined}
+          />
+        </RegistryProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Overnight Work launcher sits beside the toggle
+    const overnightBtn = renderer!.root.find(
+      (n) => n.type === "button" && n.props["data-overnight-work-launcher"] === "true",
+    );
+    expect(
+      overnightBtn.findAllByType("span").some((s) => s.children.includes("Overnight Work")),
+    ).toBe(true);
+    await act(async () => {
+      overnightBtn.props.onClick();
+    });
+    expect(onOpenOvernight).toHaveBeenCalledTimes(1);
+
+    // Toggle Persistent panel ON -> advanced knobs stay tucked behind "Advanced settings"
+    const toggleBtn = renderer!.root.find(
+      (n) => n.type === "button" && n.props["data-persistent-mode-toggle"] === "true",
+    );
+    await act(async () => {
+      toggleBtn.props.onClick();
+      await Promise.resolve();
+    });
+
+    expect(
+      renderer!.root.findAll((n) => n.props["data-persistent-advanced-panel"] === "true"),
+    ).toHaveLength(0);
+    expect(
+      renderer!.root
+        .findAllByType("select")
+        .some((s) => s.props["aria-label"] === "Local evaluator model (optional)"),
+    ).toBe(false);
+
+    // Expand "Advanced settings" collapsible -> reveals evaluator, policy, time mode, profile, iters, dev inputs
+    const advBtn = renderer!.root.find(
+      (n) => n.type === "button" && n.props["data-persistent-advanced-toggle"] === "true",
+    );
+    await act(async () => {
+      advBtn.props.onClick();
+    });
+
+    expect(
+      renderer!.root.findAll((n) => n.props["data-persistent-advanced-panel"] === "true"),
+    ).toHaveLength(1);
+    expect(
+      renderer!.root
+        .findAllByType("select")
+        .some((s) => s.props["aria-label"] === "Local evaluator model (optional)"),
+    ).toBe(true);
+    expect(
+      renderer!.root
+        .findAllByType("select")
+        .some((s) => s.props["aria-label"] === "Execution policy"),
+    ).toBe(true);
   });
 });

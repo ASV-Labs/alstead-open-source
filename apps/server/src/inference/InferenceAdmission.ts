@@ -112,6 +112,37 @@ function estimateKvCacheGb(
 }
 
 /**
+ * Estimates model weights + KV cache memory footprint in GiB for a given context size.
+ */
+export function estimateModelMemoryFootprintGb(input: {
+  readonly model: MemoryFitCheckInput["model"];
+  readonly contextTokens?: number;
+  readonly alreadyResident?: boolean;
+}): {
+  readonly weightsGb: number;
+  readonly kvCacheGb: number;
+  readonly totalGb: number;
+} {
+  const round2 = (value: number) => Math.max(0, Number(value.toFixed(2)));
+  const fullWeightsGb = estimateWeightsGb(input.model);
+  const weightsGb = input.alreadyResident === true ? 0 : round2(fullWeightsGb);
+  const hasExactKvMetadata =
+    input.model.kvCacheBytesPerToken !== undefined &&
+    Number.isFinite(input.model.kvCacheBytesPerToken) &&
+    input.model.kvCacheBytesPerToken >= 0;
+  const defaultCtxTokens = hasExactKvMetadata
+    ? (input.model.servedContextWindow ?? DEFAULT_KV_CONTEXT_TOKENS)
+    : Math.min(input.model.servedContextWindow ?? DEFAULT_KV_CONTEXT_TOKENS, 32_768);
+  const ctxTokens = Math.max(1_024, Math.floor(input.contextTokens ?? defaultCtxTokens));
+  const kvCacheGb = round2(estimateKvCacheGb(input.model, fullWeightsGb, ctxTokens));
+  return {
+    weightsGb,
+    kvCacheGb,
+    totalGb: round2(weightsGb + kvCacheGb),
+  };
+}
+
+/**
  * Pre-flight VRAM / Unified-Memory pressure and KV headroom guardrail.
  * Checks available VRAM (discrete NVIDIA) or Unified/System RAM minus an OS reserve against
  * model weights + KV cache footprint, returning `"allow"`, `"warn"`, or `"downgrade"`.
@@ -129,18 +160,13 @@ export function evaluateMemoryFitGuardrail(input: MemoryFitCheckInput): MemoryFi
   const reserveGb = hasDiscreteVram ? DISCRETE_VRAM_RESERVE_GB : UNIFIED_RAM_RESERVE_GB;
   const availableHeadroomGb = round2(Math.max(0, rawAvailableGb - reserveGb));
 
-  const fullWeightsGb = estimateWeightsGb(input.model);
-  const weightsGb = input.alreadyResident === true ? 0 : fullWeightsGb;
-  const hasExactKvMetadata =
-    input.model.kvCacheBytesPerToken !== undefined &&
-    Number.isFinite(input.model.kvCacheBytesPerToken) &&
-    input.model.kvCacheBytesPerToken >= 0;
-  const defaultCtxTokens = hasExactKvMetadata
-    ? (input.model.servedContextWindow ?? DEFAULT_KV_CONTEXT_TOKENS)
-    : Math.min(input.model.servedContextWindow ?? DEFAULT_KV_CONTEXT_TOKENS, 32_768);
-  const ctxTokens = Math.max(1_024, Math.floor(input.contextTokens ?? defaultCtxTokens));
-  const kvCacheGb = round2(estimateKvCacheGb(input.model, fullWeightsGb, ctxTokens));
-  const estimatedRequiredGb = round2(weightsGb + kvCacheGb);
+  const footprint = estimateModelMemoryFootprintGb({
+    model: input.model,
+    ...(input.contextTokens !== undefined ? { contextTokens: input.contextTokens } : {}),
+    ...(input.alreadyResident !== undefined ? { alreadyResident: input.alreadyResident } : {}),
+  });
+  const kvCacheGb = footprint.kvCacheGb;
+  const estimatedRequiredGb = footprint.totalGb;
 
   if (input.alreadyResident !== true && estimatedRequiredGb > availableHeadroomGb) {
     return {
@@ -202,6 +228,10 @@ export class InferenceAdmission extends Context.Service<
     ) => Effect.Effect<void, InferenceAdmissionError, Scope.Scope>;
     /** Returns live active/waiting/interactive request counts (for safe background auto-unload). */
     readonly getQueueStats?: (serverId?: InferenceServerId) => Effect.Effect<AdmissionQueueStats>;
+    /** Returns per-server queue stats across all servers that have seen activity. */
+    readonly getAllQueueStats?: () => Effect.Effect<
+      ReadonlyMap<InferenceServerId, AdmissionQueueStats>
+    >;
   }
 >()("@alstead/server/inference/InferenceAdmission") {}
 
@@ -384,7 +414,29 @@ const makeWithOptions = Effect.fn("InferenceAdmission.make")(function* (
       }),
     );
 
-  return InferenceAdmission.of({ admit, getQueueStats });
+  const getAllQueueStats = (): Effect.Effect<ReadonlyMap<InferenceServerId, AdmissionQueueStats>> =>
+    Ref.get(queues).pipe(
+      Effect.map((all) => {
+        const statsMap = new Map<InferenceServerId, AdmissionQueueStats>();
+        for (const [id, queue] of all.entries()) {
+          let interactiveCount = 0;
+          for (const entry of queue.active) {
+            if (entry.ticket.purpose === "interactive") interactiveCount += 1;
+          }
+          for (const entry of queue.waiting) {
+            if (entry.ticket.purpose === "interactive") interactiveCount += 1;
+          }
+          statsMap.set(id, {
+            activeCount: queue.active.length,
+            waitingCount: queue.waiting.length,
+            interactiveCount,
+          });
+        }
+        return statsMap;
+      }),
+    );
+
+  return InferenceAdmission.of({ admit, getQueueStats, getAllQueueStats });
 });
 
 /**

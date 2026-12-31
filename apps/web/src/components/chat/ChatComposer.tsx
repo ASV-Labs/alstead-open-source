@@ -25,9 +25,14 @@ import type {
   AssistantCitation,
   ChatAttachment as ContractChatAttachment,
   ChatFileAttachment,
+  CompareTarget,
   EnvironmentId,
+  MemoryHubConsentDecision,
+  MemoryOutboundConsentRequest,
   ModelSelection,
   MorningBriefAction,
+  MorningBriefOvernightRunItem,
+  PersistentSessionRecord,
   ProjectId,
   PullRequestListInput,
   PreviewAnnotationPayload,
@@ -43,6 +48,7 @@ import type {
 } from "@alstead/contracts";
 import {
   AuthOrchestrationOperateScope,
+  isLocalProviderInstance,
   ProviderDriverKind,
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -51,7 +57,8 @@ import {
   PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
   ThreadId,
 } from "@alstead/contracts";
-import type { EnvironmentConnectionPresentation } from "@alstead/client-runtime/connection";
+import { type EnvironmentConnectionPresentation } from "@alstead/client-runtime/connection";
+import { squashAtomCommandFailure } from "@alstead/client-runtime/state/runtime";
 import {
   isPasteAsTextShortcut,
   nextPastedTextFileName,
@@ -1118,12 +1125,18 @@ import {
   FileIcon,
   BotIcon,
   CircleAlertIcon,
+  GitCompareArrowsIcon,
   PaperclipIcon,
   PencilRulerIcon,
   PlayIcon,
   ShieldIcon,
   XIcon,
 } from "lucide-react";
+import { useAtomValue } from "@effect/atom-react";
+import { MAX_COMPARE_TARGETS, canStartCompare } from "@alstead/client-runtime/state/compare-models";
+import { createMemoryHubAtoms } from "@alstead/client-runtime/state/memory-hub";
+import { connectionAtomRuntime } from "../../connection/runtime";
+import { OutboundMemoryConsentBanner } from "../memory/OutboundMemoryConsentBanner";
 import { proposedPlanTitle } from "@alstead/shared/proposedPlanText";
 import { hasProviderSetup } from "./ProviderStatusBanner";
 import {
@@ -1177,6 +1190,9 @@ import { serverEnvironment } from "../../state/server";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
 
 const WORKSPACE_SNAPSHOT_RETRY_COOLDOWN_MS = 10_000;
+const memoryHubComposerAtoms = createMemoryHubAtoms(connectionAtomRuntime);
+const WEB_SEARCH_PROMPT_HINT_PATTERN =
+  /\b(?:web[\s_-]?search|search\s+the\s+web|look\s+up\s+online)\b/i;
 
 const extendReplacementRangeForTrailingSpace = (
   text: string,
@@ -1628,6 +1644,10 @@ export interface ChatComposerHandle {
     selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
     interactionMode: ProviderInteractionMode;
     interactionModeEnabled: boolean;
+    outboundConsent?: {
+      readonly approvedConsentId?: string;
+      readonly includeMemoryIds?: ReadonlyArray<string>;
+    } | null;
   };
   /** Validate the fully composed text immediately before a provider turn starts. */
   validateProviderInput: (providerInput: string) => boolean;
@@ -1830,6 +1850,19 @@ export interface ChatComposerProps {
   setThreadError: (threadId: ThreadId | null, error: string | null) => void;
   onExpandImage: (preview: ExpandedImagePreview) => void;
   onFileOpen: (attachment: ChatFileAttachment) => void;
+
+  // Compare models, Swarm Mode, Overnight Work, and Morning Brief overnight callbacks
+  compareMode?: boolean;
+  compareTargets?: ReadonlyArray<CompareTarget>;
+  compareDisabledReason?: string | null;
+  onToggleCompareMode?: (enabled: boolean) => void;
+  onToggleCompareTarget?: (target: CompareTarget) => void;
+  onStartCompare?: (prompt: string) => void | Promise<void>;
+  onOpenSwarmMode?: () => void;
+  onOpenOvernightThread?: (run: MorningBriefOvernightRunItem) => void;
+  onReviewOvernightDiff?: (run: MorningBriefOvernightRunItem) => void;
+  onResumeOvernightRun?: (run: MorningBriefOvernightRunItem) => void | Promise<void>;
+  onOvernightLaunched?: (record: PersistentSessionRecord) => void;
 }
 
 // --------------------------------------------------------------------------
@@ -1941,6 +1974,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onFileOpen,
     editingQueuedAttachments,
     onRemoveEditingQueuedAttachment,
+    compareMode = false,
+    compareTargets,
+    compareDisabledReason,
+    onToggleCompareMode,
+    onToggleCompareTarget,
+    onStartCompare,
+    onOpenSwarmMode,
+    onOpenOvernightThread,
+    onReviewOvernightDiff,
+    onResumeOvernightRun,
+    onOvernightLaunched,
   } = props;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
@@ -2544,6 +2588,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? selectedModelForPicker
       : (normalizeModelSlug(selectedModelForPicker, selectedProvider) ?? selectedModelForPicker);
   }, [modelOptionsByInstance, selectedInstanceId, selectedModelForPicker, selectedProvider]);
+  const serverConfigForConsent = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const runCheckOutboundPrompt = useAtomCommand(memoryHubComposerAtoms.checkOutboundPrompt, {
+    reportFailure: false,
+  });
+  const runResolveConsent = useAtomCommand(memoryHubComposerAtoms.resolveConsent, {
+    reportFailure: false,
+  });
+  const outboundConsentForNextSendRef = useRef<{
+    readonly approvedConsentId?: string;
+    readonly includeMemoryIds?: ReadonlyArray<string>;
+  } | null>(null);
+  const [pendingOutboundConsent, setPendingOutboundConsent] = useState<{
+    readonly request: MemoryOutboundConsentRequest;
+    readonly dispatchMode?: ComposerDispatchMode | undefined;
+    readonly submissionIntent?: ComposerSubmissionIntent | undefined;
+  } | null>(null);
+  const [resolvingOutboundConsent, setResolvingOutboundConsent] = useState(false);
+  const [outboundConsentError, setOutboundConsentError] = useState<string | null>(null);
+  const consentCheckInFlightRef = useRef(false);
+
   const persistent = usePersistentComposerController({
     environmentId,
     threadId: activeThreadId ?? (draftId ? ThreadId.make(draftId) : null),
@@ -4606,6 +4670,107 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     showPlanFollowUpPrompt,
   ]);
 
+  const dispatchSingleTurn = useCallback(
+    (
+      event?: { preventDefault: () => void },
+      dispatchMode?: ComposerDispatchMode,
+      submissionIntent?: ComposerSubmissionIntent,
+    ) => {
+      const submission = submitComposerDraft({
+        prompt: promptRef.current,
+        submissionTarget: activePendingProgress ? "pending-user-input" : "provider-turn",
+        event,
+        onSend: (sendEvent) => {
+          // ChatView reports its final composed-input preflight through the
+          // composer handle before its first asynchronous send step.
+          providerInputRejectedRef.current = false;
+          onSend(
+            sendEvent,
+            dispatchMode ??
+              resolveComposerDispatchMode({
+                running: phase === "running",
+                alternateModifier: false,
+                activeTurnDefault: settings.followUpBehavior,
+              }),
+            submissionIntent,
+          );
+          return !providerInputRejectedRef.current;
+        },
+      });
+      outboundConsentForNextSendRef.current = null;
+      setComposerSubmissionError(submission.validationMessage);
+      if (!submission.didDispatch) return;
+      onTypingGuardSend();
+      if (shouldBlurMobileComposerOnSubmit()) {
+        blurMobileComposerAfterSend();
+      }
+    },
+    [
+      activePendingProgress,
+      blurMobileComposerAfterSend,
+      onSend,
+      onTypingGuardSend,
+      phase,
+      promptRef,
+      settings.followUpBehavior,
+      shouldBlurMobileComposerOnSubmit,
+    ],
+  );
+
+  const handleResolveOutboundConsent = useCallback(
+    async (decision: MemoryHubConsentDecision) => {
+      const pending = pendingOutboundConsent;
+      if (!pending || resolvingOutboundConsent) return;
+      if (decision === "cancel") {
+        setPendingOutboundConsent(null);
+        setOutboundConsentError(null);
+        return;
+      }
+      setResolvingOutboundConsent(true);
+      setOutboundConsentError(null);
+      try {
+        const resolved = await runResolveConsent({
+          environmentId,
+          input: {
+            consentId: pending.request.consentId,
+            decision,
+            destination: pending.request.destination,
+            providerLabel: pending.request.providerLabel,
+            memoryIds: pending.request.memoryIds,
+          },
+        });
+        if (resolved._tag === "Failure") {
+          const err = squashAtomCommandFailure(resolved);
+          setOutboundConsentError(
+            err instanceof Error ? err.message : "Failed to record memory consent decision.",
+          );
+          return;
+        }
+        if (decision === "send_without_memories" || !resolved.value.includeMemories) {
+          outboundConsentForNextSendRef.current = { includeMemoryIds: [] };
+        } else {
+          outboundConsentForNextSendRef.current = {
+            ...(resolved.value.approvedConsentId !== undefined
+              ? { approvedConsentId: resolved.value.approvedConsentId }
+              : {}),
+            includeMemoryIds: pending.request.memoryIds,
+          };
+        }
+        setPendingOutboundConsent(null);
+        dispatchSingleTurn(undefined, pending.dispatchMode, pending.submissionIntent);
+      } finally {
+        setResolvingOutboundConsent(false);
+      }
+    },
+    [
+      dispatchSingleTurn,
+      environmentId,
+      pendingOutboundConsent,
+      resolvingOutboundConsent,
+      runResolveConsent,
+    ],
+  );
+
   const submitComposerRef = useRef<
     (dispatchMode?: ComposerDispatchMode, submissionIntent?: ComposerSubmissionIntent) => void
   >(() => {});
@@ -4618,6 +4783,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (voiceInputActive) {
         event?.preventDefault();
         submitAfterDictation(() => submitComposerRef.current(dispatchMode, submissionIntent));
+        return;
+      }
+      if (compareMode && onStartCompare && !activePendingProgress && !activePendingApproval) {
+        event?.preventDefault();
+        const currentTargets = compareTargets ?? [];
+        if (!canStartCompare(currentTargets)) {
+          toastManager.add({
+            type: "warning",
+            title: "Select 2 to 4 models to compare",
+            description: "Pick at least 2 models in Compare mode before sending.",
+          });
+          return;
+        }
+        if (!promptRef.current.trim()) {
+          return;
+        }
+        void onStartCompare(promptRef.current);
+        onTypingGuardSend();
+        if (shouldBlurMobileComposerOnSubmit()) {
+          blurMobileComposerAfterSend();
+        }
         return;
       }
       if (persistent.enabled && !activePendingProgress && !activePendingApproval) {
@@ -4671,50 +4857,88 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         });
         return;
       }
-      const submission = submitComposerDraft({
-        prompt: promptRef.current,
-        submissionTarget: activePendingProgress ? "pending-user-input" : "provider-turn",
-        event,
-        onSend: (sendEvent) => {
-          // ChatView reports its final composed-input preflight through the
-          // composer handle before its first asynchronous send step.
-          providerInputRejectedRef.current = false;
-          onSend(
-            sendEvent,
-            dispatchMode ??
-              resolveComposerDispatchMode({
-                running: phase === "running",
-                alternateModifier: false,
-                activeTurnDefault: settings.followUpBehavior,
-              }),
-            submissionIntent,
-          );
-          return !providerInputRejectedRef.current;
-        },
-      });
-      setComposerSubmissionError(submission.validationMessage);
-      if (!submission.didDispatch) return;
-      onTypingGuardSend();
-      if (shouldBlurMobileComposerOnSubmit()) {
-        blurMobileComposerAfterSend();
+
+      const isSelectedProviderLocal =
+        selectedProviderEntry !== undefined &&
+        isLocalProviderInstance(
+          selectedProviderEntry.snapshot,
+          serverConfigForConsent?.settings.inferenceServers,
+        );
+      const promptRequestsWebSearch = WEB_SEARCH_PROMPT_HINT_PATTERN.test(promptRef.current);
+      const shouldCheckOutboundConsent =
+        !activePendingProgress &&
+        !activePendingApproval &&
+        outboundConsentForNextSendRef.current === null &&
+        promptRef.current.trim().length > 0 &&
+        (!isSelectedProviderLocal || promptRequestsWebSearch) &&
+        readPreparedConnection(environmentId) !== null;
+
+      if (shouldCheckOutboundConsent) {
+        event?.preventDefault();
+        if (consentCheckInFlightRef.current) return;
+        consentCheckInFlightRef.current = true;
+        const promptSnapshot = promptRef.current;
+        void runCheckOutboundPrompt({
+          environmentId,
+          input: {
+            prompt: promptSnapshot,
+            destination: promptRequestsWebSearch ? "web_search" : "cloud_provider",
+            providerLabel: selectedProviderEntry?.displayName ?? String(selectedProvider),
+          },
+        })
+          .then((result) => {
+            if (result._tag === "Success") {
+              if (result.value.status === "needs_consent" && result.value.consentRequest) {
+                setOutboundConsentError(null);
+                setPendingOutboundConsent({
+                  request: result.value.consentRequest,
+                  dispatchMode,
+                  submissionIntent,
+                });
+                return;
+              }
+              if (result.value.status === "stripped") {
+                outboundConsentForNextSendRef.current = { includeMemoryIds: [] };
+              } else if (result.value.selectedMemoryIds.length > 0) {
+                outboundConsentForNextSendRef.current = {
+                  includeMemoryIds: result.value.selectedMemoryIds,
+                };
+              }
+            }
+            dispatchSingleTurn(undefined, dispatchMode, submissionIntent);
+          })
+          .catch(() => {
+            dispatchSingleTurn(undefined, dispatchMode, submissionIntent);
+          })
+          .finally(() => {
+            consentCheckInFlightRef.current = false;
+          });
+        return;
       }
+
+      dispatchSingleTurn(event, dispatchMode, submissionIntent);
     },
     [
       activePendingApproval,
-      activeThreadId,
       activePendingProgress,
+      activeThreadId,
       attachmentTargetKey,
-      composerDraftTarget,
-      onTypingGuardSend,
       blurMobileComposerAfterSend,
+      compareMode,
+      compareTargets,
+      composerDraftTarget,
+      dispatchSingleTurn,
       environmentId,
       isSendDisabled,
       noProviderAvailable,
-      onSend,
+      onStartCompare,
+      onTypingGuardSend,
       persistent,
-      settings.followUpBehavior,
-      phase,
       promptRef,
+      runCheckOutboundPrompt,
+      selectedProvider,
+      selectedProviderEntry,
+      serverConfigForConsent?.settings.inferenceServers,
       setComposerDraftPrompt,
       shouldBlurMobileComposerOnSubmit,
       submitAfterDictation,
@@ -5962,41 +6186,67 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         compact={false}
         isComposerOwned
         disabled={providerCatalogPending || isSendBusy}
-        {...(routeKind === "draft" && supportsMultipleModels
+        {...(onToggleCompareMode !== undefined
           ? {
-              ...(multipleModelSelections !== null
-                ? { selectedModels: multipleModelSelections }
-                : {}),
-              onToggleModel: (instanceId: ProviderInstanceId, model: string) => {
-                const current = multipleModelSelections ?? [selectedModelSelection];
-                const matchesModel = (selection: ModelSelection) => {
-                  if (selection.instanceId !== instanceId) return false;
-                  const entry = providerInstanceEntries.find(
-                    (entry) => entry.instanceId === selection.instanceId,
-                  );
-                  const resolvedModel = resolveModelPickerSelectedModel({
-                    driverKind: entry?.driverKind,
-                    model: selection.model,
-                    options: modelOptionsByInstance.get(selection.instanceId) ?? [],
-                  });
-                  return (resolvedModel?.slug ?? selection.model) === model;
-                };
-                const exists = current.some(matchesModel);
-                const next = exists
-                  ? current.filter((selection) => !matchesModel(selection))
-                  : [...current, createModelSelection(instanceId, model)];
-                if (next.length > 1) {
-                  setMultipleModelSelections(next);
-                } else {
-                  setMultipleModelSelections(null);
-                  const remaining = next[0] ?? selectedModelSelection;
-                  onProviderModelSelect(remaining.instanceId, remaining.model, {
-                    focusComposer: false,
-                  });
-                }
-              },
+              compareMode,
+              onToggleCompareMode,
+              maxCompareTargets: MAX_COMPARE_TARGETS,
+              compareDisabledReason: compareDisabledReason ?? null,
             }
           : {})}
+        {...(compareMode
+          ? {
+              selectedModels: compareTargets ?? [],
+              onToggleModel: (instanceId: ProviderInstanceId, model: string) => {
+                const entry = providerInstanceEntries.find(
+                  (candidate) => candidate.instanceId === instanceId,
+                );
+                const modelOpt = (modelOptionsByInstance.get(instanceId) ?? []).find(
+                  (candidate) => candidate.slug === model,
+                );
+                onToggleCompareTarget?.({
+                  instanceId,
+                  model,
+                  ...(modelOpt?.name ? { displayName: modelOpt.name } : {}),
+                  ...(entry ? { driverKind: entry.driverKind } : {}),
+                });
+              },
+            }
+          : routeKind === "draft" && supportsMultipleModels
+            ? {
+                ...(multipleModelSelections !== null
+                  ? { selectedModels: multipleModelSelections }
+                  : {}),
+                onToggleModel: (instanceId: ProviderInstanceId, model: string) => {
+                  const current = multipleModelSelections ?? [selectedModelSelection];
+                  const matchesModel = (selection: ModelSelection) => {
+                    if (selection.instanceId !== instanceId) return false;
+                    const entry = providerInstanceEntries.find(
+                      (entry) => entry.instanceId === selection.instanceId,
+                    );
+                    const resolvedModel = resolveModelPickerSelectedModel({
+                      driverKind: entry?.driverKind,
+                      model: selection.model,
+                      options: modelOptionsByInstance.get(selection.instanceId) ?? [],
+                    });
+                    return (resolvedModel?.slug ?? selection.model) === model;
+                  };
+                  const exists = current.some(matchesModel);
+                  const next = exists
+                    ? current.filter((selection) => !matchesModel(selection))
+                    : [...current, createModelSelection(instanceId, model)];
+                  if (next.length > 1) {
+                    setMultipleModelSelections(next);
+                  } else {
+                    setMultipleModelSelections(null);
+                    const remaining = next[0] ?? selectedModelSelection;
+                    onProviderModelSelect(remaining.instanceId, remaining.model, {
+                      focusComposer: false,
+                    });
+                  }
+                },
+              }
+            : {})}
         activeInstanceId={
           providerCatalogPending
             ? (activeThreadModelSelection?.instanceId ?? selectedInstanceId)
@@ -6057,8 +6307,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             currentIteration={persistent.activeSession?.currentIteration}
             maxIterations={persistent.activeSession?.config.budget.maxIterations}
             disabled={isSendBusy || persistent.busy}
+            environmentId={environmentId}
+            projectId={activeProjectId}
+            threadId={activeThreadId}
+            gitCwd={gitCwd}
+            onOvernightLaunched={(record) => {
+              void persistent.refresh();
+              onOvernightLaunched?.(record);
+            }}
             onToggle={() => persistent.setEnabled((prev) => !prev)}
           />
+          {onOpenSwarmMode ? (
+            <button
+              type="button"
+              disabled={isSendBusy}
+              onClick={onOpenSwarmMode}
+              data-swarm-mode-launcher="true"
+              aria-label="Open Swarm Mode"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+            >
+              <GitCompareArrowsIcon className="size-3.5 text-primary" aria-hidden="true" />
+              <span>Swarm</span>
+            </button>
+          ) : null}
         </>
       ) : null}
 
@@ -7035,6 +7306,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         selectedProviderModels,
         interactionMode,
         interactionModeEnabled: planModeUiEnabled,
+        outboundConsent: outboundConsentForNextSendRef.current,
       }),
       setMultipleModelSelections,
       validateProviderInput: (providerInput: string) => {
@@ -8030,6 +8302,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </div>
             ) : null}
 
+            {!isComposerCollapsedMobile &&
+            !isComposerApprovalState &&
+            pendingOutboundConsent !== null ? (
+              <div className="mx-3 mb-3 sm:mx-4">
+                <OutboundMemoryConsentBanner
+                  request={pendingOutboundConsent.request}
+                  pending={resolvingOutboundConsent}
+                  errorMessage={outboundConsentError}
+                  onResolve={handleResolveOutboundConsent}
+                />
+              </div>
+            ) : null}
+
             {!isComposerCollapsedMobile && !isComposerApprovalState ? (
               <PersistentComposerPanel controller={persistent} />
             ) : null}
@@ -8256,6 +8541,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             visible
             disabled={isSendBusy || projectSelectionRequired}
             onSelectAction={handleSelectMorningBriefAction}
+            {...(onOpenOvernightThread !== undefined ? { onOpenOvernightThread } : {})}
+            {...(onReviewOvernightDiff !== undefined ? { onReviewOvernightDiff } : {})}
+            {...(onResumeOvernightRun !== undefined ? { onResumeOvernightRun } : {})}
           />
           <QuickRunsDeck
             visible

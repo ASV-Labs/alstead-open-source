@@ -330,9 +330,59 @@ import {
   LocalModelCheckResult,
   LocalModelPullList,
   LocalModelPullState,
+  LocalModelsCancelPullResult,
   LocalModelsScanResult,
+  LocalModelsTrendingInput,
+  LocalModelsTrendingResult,
   LocalModelTagInput,
 } from "./localModels.ts";
+import {
+  LOCAL_MODELS_LAN_SYNC_WS_METHODS,
+  WsLocalComputeGetCapacitySnapshotRpc,
+  WsLocalModelsGetPeerPullStatusRpc,
+  WsLocalModelsIssueLanSyncTokenRpc,
+  WsLocalModelsPullFromPeerRpc,
+} from "./computeCluster.ts";
+import {
+  WsAppStudioGetAppRpc,
+  WsAppStudioListAppsRpc,
+  WsAppStudioRestoreVersionRpc,
+  WsAppStudioSaveAppRpc,
+  WsAppStudioUpdateAppTextRpc,
+  WsAppStudioUpdateAppThemeRpc,
+  WsAppStudioVerifyAndPublishRpc,
+} from "./appStudio.ts";
+import {
+  WsCompareGetSessionRpc,
+  WsCompareSelectWinnerRpc,
+  WsCompareSendFollowUpRpc,
+  WsCompareStartRpc,
+} from "./compareModels.ts";
+import {
+  WsSwarmCancelRpc,
+  WsSwarmDeletePresetRpc,
+  WsSwarmGetRunRpc,
+  WsSwarmListSavedRpc,
+  WsSwarmRunRpc,
+  WsSwarmSavePresetRpc,
+} from "./swarm.ts";
+import {
+  WsMemoryHubCheckOutboundPromptRpc,
+  WsMemoryHubCommitImportRpc,
+  WsMemoryHubConnectFolderRpc,
+  WsMemoryHubDeleteItemRpc,
+  WsMemoryHubGetConsentPolicyRpc,
+  WsMemoryHubGetOverviewRpc,
+  WsMemoryHubListEditProposalsRpc,
+  WsMemoryHubListItemsRpc,
+  WsMemoryHubPreviewImportRpc,
+  WsMemoryHubRecordEditSignalRpc,
+  WsMemoryHubRemoveFolderRpc,
+  WsMemoryHubResolveConsentRpc,
+  WsMemoryHubResolveEditProposalRpc,
+  WsMemoryHubSetConsentPolicyRpc,
+  WsMemoryHubUpsertItemRpc,
+} from "./memoryHub.ts";
 import {
   HostResourcesSnapshot,
   ResourceTelemetryHistory,
@@ -405,7 +455,14 @@ import {
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
-import { WsLocalComputeBenchmarkModelsRpc, WsTaskRoutingRpcGroup } from "./taskRouting.ts";
+import {
+  WsLocalComputeBenchmarkModelsRpc,
+  WsLocalComputeListBenchmarkHistoryRpc,
+  WsLocalComputeResumeBenchmarkRunRpc,
+  WsLocalComputeStartBenchmarkRunRpc,
+  WsLocalComputeStopBenchmarkRunRpc,
+  WsTaskRoutingRpcGroup,
+} from "./taskRouting.ts";
 import {
   WsMorningBriefDismissRpc,
   WsMorningBriefGenerateNowRpc,
@@ -423,6 +480,7 @@ import {
   WsPersistentReadArtifactRpc,
   WsPersistentResumeSessionRpc,
   WsPersistentSteerSessionRpc,
+  WsPersistentLaunchOvernightRpc,
 } from "./persistentMode.ts";
 import {
   WsSecurityScanAllowlistFindingRpc,
@@ -602,8 +660,11 @@ export const WS_METHODS = {
   serverGetHostResources: "server.getHostResources",
   localModelsScan: "localModels.scan",
   localModelsPull: "localModels.pull",
+  localModelsCancelPull: "localModels.cancelPull",
   localModelsPullStatus: "localModels.pullStatus",
   localModelsCheck: "localModels.check",
+  localModelsTrending: "localModels.trending",
+  ...LOCAL_MODELS_LAN_SYNC_WS_METHODS,
   serverGetProcessResourceHistory: "server.getProcessResourceHistory",
   serverGetResourceTelemetryHistory: "server.getResourceTelemetryHistory",
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
@@ -1070,6 +1131,18 @@ const WsLocalModelsPullStatusRpc = Rpc.make(WS_METHODS.localModelsPullStatus, {
 const WsLocalModelsCheckRpc = Rpc.make(WS_METHODS.localModelsCheck, {
   payload: LocalModelTagInput,
   success: LocalModelCheckResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsLocalModelsCancelPullRpc = Rpc.make(WS_METHODS.localModelsCancelPull, {
+  payload: LocalModelTagInput,
+  success: LocalModelsCancelPullResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsLocalModelsTrendingRpc = Rpc.make(WS_METHODS.localModelsTrending, {
+  payload: LocalModelsTrendingInput,
+  success: LocalModelsTrendingResult,
   error: EnvironmentAuthorizationError,
 });
 
@@ -2339,8 +2412,13 @@ export const WsWorkspaceRpcGroup = RpcGroup.make(
 export const WsWorkshopRpcGroup = RpcGroup.make(
   WsLocalModelsScanRpc,
   WsLocalModelsPullRpc,
+  WsLocalModelsCancelPullRpc,
   WsLocalModelsPullStatusRpc,
   WsLocalModelsCheckRpc,
+  WsLocalModelsTrendingRpc,
+  WsLocalModelsIssueLanSyncTokenRpc,
+  WsLocalModelsPullFromPeerRpc,
+  WsLocalModelsGetPeerPullStatusRpc,
   WsAgentBoardSubscribeRpc,
   WsAgentBoardMutateRpc,
   WsAlsteadBoardSyncStatusRpc,
@@ -2361,6 +2439,7 @@ export const WsWorkshopRpcGroup = RpcGroup.make(
   WsPersistentSteerSessionRpc,
   WsPersistentExtendDeadlineRpc,
   WsPersistentGetCapabilitiesRpc,
+  WsPersistentLaunchOvernightRpc,
   WsSecurityScanRunRpc,
   WsSecurityScanUnstageAndIgnoreRpc,
   WsSecurityScanAllowlistFindingRpc,
@@ -2392,6 +2471,43 @@ export const WsWorkshopRpcGroup = RpcGroup.make(
   WsHaloSubscribeStateRpc,
   WsHaloSubscribeOverlayRpc,
   WsLocalComputeBenchmarkModelsRpc,
+  WsLocalComputeGetCapacitySnapshotRpc,
+  WsLocalComputeStartBenchmarkRunRpc,
+  WsLocalComputeStopBenchmarkRunRpc,
+  WsLocalComputeResumeBenchmarkRunRpc,
+  WsLocalComputeListBenchmarkHistoryRpc,
+  WsAppStudioVerifyAndPublishRpc,
+  WsAppStudioSaveAppRpc,
+  WsAppStudioListAppsRpc,
+  WsAppStudioGetAppRpc,
+  WsAppStudioUpdateAppTextRpc,
+  WsAppStudioUpdateAppThemeRpc,
+  WsAppStudioRestoreVersionRpc,
+  WsCompareStartRpc,
+  WsCompareSendFollowUpRpc,
+  WsCompareSelectWinnerRpc,
+  WsCompareGetSessionRpc,
+  WsSwarmRunRpc,
+  WsSwarmCancelRpc,
+  WsSwarmGetRunRpc,
+  WsSwarmListSavedRpc,
+  WsSwarmSavePresetRpc,
+  WsSwarmDeletePresetRpc,
+  WsMemoryHubGetOverviewRpc,
+  WsMemoryHubListItemsRpc,
+  WsMemoryHubUpsertItemRpc,
+  WsMemoryHubDeleteItemRpc,
+  WsMemoryHubConnectFolderRpc,
+  WsMemoryHubRemoveFolderRpc,
+  WsMemoryHubPreviewImportRpc,
+  WsMemoryHubCommitImportRpc,
+  WsMemoryHubGetConsentPolicyRpc,
+  WsMemoryHubSetConsentPolicyRpc,
+  WsMemoryHubCheckOutboundPromptRpc,
+  WsMemoryHubResolveConsentRpc,
+  WsMemoryHubListEditProposalsRpc,
+  WsMemoryHubRecordEditSignalRpc,
+  WsMemoryHubResolveEditProposalRpc,
 ).middleware(RpcScopeAuthorization);
 
 /** Every core, workspace, and workshop RPC authorized via `RpcScopeAuthorization`. */

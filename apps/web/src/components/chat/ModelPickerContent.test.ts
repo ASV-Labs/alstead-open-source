@@ -9,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
   adjacentModelPickerProvider,
+  resolveCompareModelDisabledReason,
   resolveModelPickerSelectedModel,
   shouldIncludeModelPickerOption,
   shouldOfferModelPickerSetup,
@@ -283,5 +284,33 @@ describe("adjacentModelPickerProvider", () => {
         direction: -1,
       }),
     ).toBe(claude.instanceId);
+  });
+});
+
+describe("resolveCompareModelDisabledReason", () => {
+  it("disables unselected models once 4 compare targets are selected while keeping selected ones removable", () => {
+    expect(
+      resolveCompareModelDisabledReason({
+        compareMode: true,
+        isSelected: false,
+        selectedCount: 4,
+      }),
+    ).toContain("Up to 4 models");
+
+    expect(
+      resolveCompareModelDisabledReason({
+        compareMode: true,
+        isSelected: true,
+        selectedCount: 4,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveCompareModelDisabledReason({
+        compareMode: false,
+        isSelected: false,
+        selectedCount: 4,
+      }),
+    ).toBeNull();
   });
 });
