@@ -90,11 +90,10 @@ function isProviderTrusted(
   if (settings.policy !== "allow_trusted_search") return false;
   const normalizedTarget = providerLabel.trim().toLowerCase();
   const trustedSet = new Set(settings.trustedProviders.map((p) => p.trim().toLowerCase()));
-  if (trustedSet.has(normalizedTarget)) return true;
-  if (destination === "web_search") {
+  if (destination === "web_search" && normalizedTarget === "web_search") {
     return settings.trustedProviders.length === 0 || trustedSet.has("web_search");
   }
-  return false;
+  return trustedSet.has(normalizedTarget);
 }
 
 export interface OutboundTurnEnforcementResult {
@@ -215,24 +214,28 @@ export const makeOutboundConsentGate = Effect.gen(function* () {
       const now = yield* DateTime.now;
       const nowMs = DateTime.toEpochMillis(now);
 
-      if (existing !== null) {
-        if (existing.consumedAt !== null) {
-          return yield* new MemoryHubError({
-            code: "consent_already_consumed",
-            message: "This outbound memory consent request has already been used.",
-          });
-        }
-        if (Date.parse(existing.expiresAt) <= nowMs) {
-          return yield* new MemoryHubError({
-            code: "consent_expired",
-            message: "This outbound memory consent request has expired.",
-          });
-        }
+      if (existing === null) {
+        return yield* new MemoryHubError({
+          code: "consent_invalid",
+          message: "Unknown or expired outbound memory consent request.",
+        });
+      }
+      if (existing.consumedAt !== null) {
+        return yield* new MemoryHubError({
+          code: "consent_already_consumed",
+          message: "This outbound memory consent request has already been used.",
+        });
+      }
+      if (Date.parse(existing.expiresAt) <= nowMs) {
+        return yield* new MemoryHubError({
+          code: "consent_expired",
+          message: "This outbound memory consent request has expired.",
+        });
       }
 
-      const destination = existing?.destination ?? input.destination ?? "cloud_provider";
-      const providerLabel = existing?.providerLabel ?? input.providerLabel ?? "Cloud Provider";
-      const memoryIds = existing?.memoryIds ?? input.memoryIds ?? [];
+      const destination = existing.destination;
+      const providerLabel = existing.providerLabel;
+      const memoryIds = existing.memoryIds;
 
       if (input.decision === "cancel") {
         return {
@@ -250,21 +253,15 @@ export const makeOutboundConsentGate = Effect.gen(function* () {
         } satisfies MemoryHubResolveConsentResult;
       }
 
-      const expiresAt = DateTime.formatIso(
-        DateTime.addDuration(now, Duration.millis(CONSENT_GRANT_TTL_MS)),
-      );
-      const approvedGrant = yield* store.upsertConsentGrant({
-        consentId: input.consentId,
-        destination,
-        providerLabel,
-        memoryIds,
-        approved: true,
-        singleUse: true,
-        expiresAt,
-      });
-
       if (input.decision === "always_allow_provider") {
         const currentSettings = yield* store.getConsentSettings();
+        if (currentSettings.policy === "never_send_memories") {
+          return yield* new MemoryHubError({
+            code: "consent_policy_locked",
+            message:
+              "Cannot permanently trust a provider while policy is set to never send memories.",
+          });
+        }
         const nextTrusted = [
           ...new Set(
             [
@@ -279,6 +276,19 @@ export const makeOutboundConsentGate = Effect.gen(function* () {
           trustedProviders: nextTrusted,
         });
       }
+
+      const expiresAt = DateTime.formatIso(
+        DateTime.addDuration(now, Duration.millis(CONSENT_GRANT_TTL_MS)),
+      );
+      const approvedGrant = yield* store.upsertConsentGrant({
+        consentId: input.consentId,
+        destination,
+        providerLabel,
+        memoryIds,
+        approved: true,
+        singleUse: true,
+        expiresAt,
+      });
 
       return {
         consentId: input.consentId,

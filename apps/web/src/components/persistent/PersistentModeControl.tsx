@@ -749,14 +749,15 @@ export const PersistentModeToggle = memo(function PersistentModeToggle({
             : "border-border/70 bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground",
         )}
       >
-        <RepeatIcon className={cn("size-3.5", isRunning && "animate-spin")} />
-        <span>
+        <RepeatIcon className={cn("size-3.5 shrink-0", isRunning && "animate-spin")} />
+        <span data-composer-control-label="">
           {isRunning && currentIteration !== undefined && maxIterations !== undefined
             ? `Persistent · ${currentIteration}/${maxIterations}`
             : "Persistent"}
         </span>
         <span
           data-persistent-alpha-badge="true"
+          data-composer-control-label=""
           className="rounded border border-primary/30 bg-primary/10 px-1 py-px text-5xs font-semibold tracking-wide text-primary uppercase"
         >
           ALPHA
@@ -771,8 +772,8 @@ export const PersistentModeToggle = memo(function PersistentModeToggle({
         aria-label="Open Overnight Work launcher"
         className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
       >
-        <MoonStarIcon className="size-3.5 text-primary" aria-hidden="true" />
-        <span>Overnight Work</span>
+        <MoonStarIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+        <span data-composer-control-label="">Overnight Work</span>
       </button>
 
       {environmentId && !onOpenOvernight ? (

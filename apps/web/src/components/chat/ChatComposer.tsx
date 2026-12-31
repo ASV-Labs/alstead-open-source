@@ -6151,6 +6151,57 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         />
       ),
     },
+    ...(!composerControlsCollapsed
+      ? [
+          {
+            id: "persistent",
+            content: (
+              <>
+                <ComposerControlSeparator size="sm" />
+                <PersistentModeToggle
+                  enabled={persistent.enabled}
+                  isRunning={persistent.isRunning}
+                  currentIteration={persistent.activeSession?.currentIteration}
+                  maxIterations={persistent.activeSession?.config.budget.maxIterations}
+                  disabled={isSendBusy || persistent.busy}
+                  environmentId={environmentId}
+                  projectId={activeProjectId}
+                  threadId={activeThreadId}
+                  gitCwd={gitCwd}
+                  onOvernightLaunched={(record) => {
+                    void persistent.refresh();
+                    onOvernightLaunched?.(record);
+                  }}
+                  onToggle={() => persistent.setEnabled((prev) => !prev)}
+                />
+              </>
+            ),
+          },
+          ...(onOpenSwarmMode
+            ? [
+                {
+                  id: "swarm",
+                  content: (
+                    <button
+                      type="button"
+                      disabled={isSendBusy}
+                      onClick={onOpenSwarmMode}
+                      data-swarm-mode-launcher="true"
+                      aria-label="Open Swarm Mode"
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                    >
+                      <GitCompareArrowsIcon
+                        className="size-3.5 shrink-0 text-primary"
+                        aria-hidden="true"
+                      />
+                      <span data-composer-control-label="">Swarm</span>
+                    </button>
+                  ),
+                },
+              ]
+            : []),
+        ]
+      : []),
   ];
   const hiddenRestingBlockIds = restingBlockDefs
     .slice(restingBlockDefs.length - restingHiddenBlockCount)
@@ -6297,41 +6348,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onOpenProviderSetup={onOpenProviderSetup}
         offerLocalModelSetup
       />
-
-      {!composerControlsCollapsed ? (
-        <>
-          <ComposerControlSeparator size="sm" />
-          <PersistentModeToggle
-            enabled={persistent.enabled}
-            isRunning={persistent.isRunning}
-            currentIteration={persistent.activeSession?.currentIteration}
-            maxIterations={persistent.activeSession?.config.budget.maxIterations}
-            disabled={isSendBusy || persistent.busy}
-            environmentId={environmentId}
-            projectId={activeProjectId}
-            threadId={activeThreadId}
-            gitCwd={gitCwd}
-            onOvernightLaunched={(record) => {
-              void persistent.refresh();
-              onOvernightLaunched?.(record);
-            }}
-            onToggle={() => persistent.setEnabled((prev) => !prev)}
-          />
-          {onOpenSwarmMode ? (
-            <button
-              type="button"
-              disabled={isSendBusy}
-              onClick={onOpenSwarmMode}
-              data-swarm-mode-launcher="true"
-              aria-label="Open Swarm Mode"
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-            >
-              <GitCompareArrowsIcon className="size-3.5 text-primary" aria-hidden="true" />
-              <span>Swarm</span>
-            </button>
-          ) : null}
-        </>
-      ) : null}
 
       <>
         {restingBlockDefs.map((def, index) => {

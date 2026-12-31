@@ -20,7 +20,7 @@ import {
   Trash2Icon,
   WrenchIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { OutboundMemoryConsentBanner } from "../memory/OutboundMemoryConsentBanner";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
@@ -110,10 +110,11 @@ function createInitialSlots(
 }
 
 export function SwarmModeDialog(props: SwarmModeDialogProps) {
-  const formKey = `${props.open ? "open" : "closed"}:${props.initialPreset?.id ?? "custom"}:${props.initialPrompt ?? ""}`;
+  // Keep DialogPopup stably mounted inside Dialog so Base UI cleans up its forceRender backdrop
+  // cleanly on close (never remounting DialogPopup via a key tied to `props.open`).
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <SwarmModeDialogInner key={formKey} {...props} />
+      <SwarmModeDialogInner {...props} />
     </Dialog>
   );
 }
@@ -132,6 +133,23 @@ function SwarmModeDialogInner(props: SwarmModeDialogProps) {
   const nextSlotSeqRef = useRef(slots.length + 1);
   const [presetName, setPresetName] = useState("");
   const [showSaveInput, setShowSaveInput] = useState(false);
+
+  const wasOpenRef = useRef(props.open);
+  useEffect(() => {
+    const justOpened = props.open && !wasOpenRef.current;
+    wasOpenRef.current = props.open;
+    if (!justOpened) return;
+    setPrompt(props.initialPrompt ?? "");
+    setPattern(props.initialPreset?.pattern ?? "review");
+    setContextPolicy(props.initialPreset?.contextPolicy ?? "isolated");
+    const nextSlots = props.initialPreset?.agents
+      ? [...props.initialPreset.agents]
+      : createInitialSlots(props.environments, props.providers);
+    setSlots(nextSlots);
+    nextSlotSeqRef.current = nextSlots.length + 1;
+    setPresetName("");
+    setShowSaveInput(false);
+  }, [props.environments, props.initialPreset, props.initialPrompt, props.open, props.providers]);
 
   const limits = slotLimits(pattern);
   const canAddSlot = slots.length < limits.max;

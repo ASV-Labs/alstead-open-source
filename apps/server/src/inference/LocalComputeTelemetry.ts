@@ -1008,6 +1008,51 @@ export function extractCodeFence(text: string): string {
  * (`--permission` with zero allow flags, `env: {}`, `--max-old-space-size=64`, empty temp `cwd`,
  * locked-down `globalThis.process`, and 1s SIGKILL).
  */
+async function resolveIsolatedNodeRunner(): Promise<{
+  readonly executable: string;
+  readonly env: NodeJS.ProcessEnv;
+} | null> {
+  const isWindows = NodePath.sep === "\\";
+  const baseEnv: NodeJS.ProcessEnv =
+    isWindows && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {};
+
+  // Packaged Electron backend runs inside the Electron binary; without ELECTRON_RUN_AS_NODE=1,
+  // spawning process.execPath launches a duplicate Electron GUI instance instead of Node.js.
+  if (typeof process.versions.electron === "string" && process.versions.electron.length > 0) {
+    return {
+      executable: process.execPath,
+      env: { ...baseEnv, ELECTRON_RUN_AS_NODE: "1" },
+    };
+  }
+
+  // Single-Executable Application (SEA) binaries ignore `-e` and re-launch the Alstead server CLI.
+  let runningAsSea = false;
+  try {
+    const sea = (await import("node:sea")) as { readonly isSea?: () => boolean };
+    runningAsSea = typeof sea.isSea === "function" && sea.isSea();
+  } catch {
+    runningAsSea = false;
+  }
+
+  if (runningAsSea) {
+    const pathEntries = (process.env.PATH ?? "").split(NodePath.delimiter).filter(Boolean);
+    const candidateName = isWindows ? "node.exe" : "node";
+    for (const dir of pathEntries) {
+      const candidate = NodePath.join(dir, candidateName);
+      if (candidate === process.execPath) continue;
+      try {
+        await NodeFSP.access(candidate);
+        return { executable: candidate, env: baseEnv };
+      } catch {
+        // continue scanning PATH
+      }
+    }
+    return null;
+  }
+
+  return { executable: process.execPath, env: baseEnv };
+}
+
 export async function runCodingTestsInIsolatedProcess(
   modelOutput: string,
   options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
@@ -1025,17 +1070,27 @@ export async function runCodingTestsInIsolatedProcess(
     return { passed: 0, total: 4, timedOut: false, error: "Generated code exceeded 16 KB limit." };
   }
 
+  const runner = await resolveIsolatedNodeRunner();
+  if (runner === null) {
+    return {
+      passed: 0,
+      total: 4,
+      timedOut: false,
+      error: "Isolated coding benchmark requires a standalone Node.js runtime.",
+    };
+  }
+
   const timeoutMs = Math.max(100, Math.min(2_000, options?.timeoutMs ?? 1_000));
   const emptyCwd = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "alstead-bench-"));
 
   try {
     return await new Promise((resolve) => {
       const child = NodeChildProcess.spawn(
-        process.execPath,
+        runner.executable,
         ["--permission", "--max-old-space-size=64", "-e", ISOLATED_CODING_RUNNER],
         {
           cwd: emptyCwd,
-          env: {},
+          env: runner.env,
           stdio: ["pipe", "pipe", "pipe"],
         },
       );

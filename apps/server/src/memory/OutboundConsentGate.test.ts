@@ -370,3 +370,68 @@ it.effect(
       assert.strictEqual(trustedPlusConsented.status, "allowed");
     }).pipe(Effect.provide(makeTestLayer())),
 );
+
+it.effect(
+  "blocks untrusted cloud providers on web_search under allow_trusted_search and rejects forged or policy-downgrading resolveConsent",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* MemoryHubStore.MemoryHubStore;
+      const gate = yield* OutboundConsentGate.OutboundConsentGate;
+      const item = yield* store.upsertItem({
+        category: "identity",
+        title: "Secret",
+        content: "Private API design",
+        sourceKind: "manual",
+        approved: true,
+      });
+
+      // Under allow_trusted_search with empty trustedProviders or only ["web_search"],
+      // local web_search is allowed, but untrusted cloud providers on web_search still need consent.
+      yield* gate.setPolicy({ policy: "allow_trusted_search", trustedProviders: ["web_search"] });
+      const localWeb = yield* gate.checkOutboundPrompt({
+        prompt: "Search the web",
+        destination: "web_search",
+        providerLabel: "web_search",
+        selectedItems: [item],
+      });
+      assert.strictEqual(localWeb.status, "allowed");
+
+      const untrustedCloudWeb = yield* gate.checkOutboundPrompt({
+        prompt: "Search the web",
+        destination: "web_search",
+        providerLabel: "UntrustedCloud",
+        selectedItems: [item],
+      });
+      assert.strictEqual(untrustedCloudWeb.status, "needs_consent");
+
+      // Forged unknown consentId must fail closed.
+      const forged = yield* gate
+        .resolveConsent({
+          consentId: "forged-consent-id",
+          decision: "send_once",
+          destination: "cloud_provider",
+          providerLabel: "UntrustedCloud",
+          memoryIds: [item.id],
+        })
+        .pipe(Effect.result);
+      assert.strictEqual(forged._tag, "Failure");
+      if (forged._tag === "Failure") {
+        assert.strictEqual(forged.failure.code, "consent_invalid");
+      }
+
+      // always_allow_provider cannot downgrade never_send_memories.
+      yield* gate.setPolicy({ policy: "never_send_memories" });
+      const downgrade = yield* gate
+        .resolveConsent({
+          consentId: untrustedCloudWeb.consentRequest!.consentId,
+          decision: "always_allow_provider",
+        })
+        .pipe(Effect.result);
+      assert.strictEqual(downgrade._tag, "Failure");
+      if (downgrade._tag === "Failure") {
+        assert.strictEqual(downgrade.failure.code, "consent_policy_locked");
+      }
+      const afterPolicy = yield* gate.getPolicy();
+      assert.strictEqual(afterPolicy.policy, "never_send_memories");
+    }).pipe(Effect.provide(makeTestLayer())),
+);

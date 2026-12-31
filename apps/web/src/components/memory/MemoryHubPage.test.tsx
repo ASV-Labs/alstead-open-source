@@ -11,6 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 vi.mock("../../state/environments", () => ({
   usePrimaryEnvironmentId: () => "env-1",
+  usePrimaryEnvironment: () => ({
+    environmentId: "env-1",
+    connection: { phase: "connected" },
+  }),
 }));
 vi.mock("../ui/sidebar", () => ({
   SidebarInset: ({ children, className }: { children: React.ReactNode; className?: string }) => (

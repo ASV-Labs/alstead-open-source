@@ -23,7 +23,11 @@ import {
   type MemoryImportPreview,
   type MemoryItem,
 } from "@alstead/contracts";
-import { createEnvironmentRpcCommand } from "@alstead/client-runtime/state/runtime";
+import {
+  createEnvironmentRpcCommand,
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@alstead/client-runtime/state/runtime";
 import {
   BrainIcon,
   FolderIcon,
@@ -40,7 +44,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { connectionAtomRuntime } from "~/connection/runtime";
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
-import { usePrimaryEnvironmentId } from "~/state/environments";
+import { usePrimaryEnvironment } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { WorkspaceBackButton } from "../WorkspaceBackButton";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadcrumb";
@@ -167,16 +171,23 @@ const CONSENT_POLICIES: ReadonlyArray<{
   },
 ];
 
-function unwrapAtomResult<A, E>(result: {
-  readonly _tag: "Success" | "Failure";
-  readonly value?: A;
-  readonly cause?: E;
-}): A {
+function unwrapAtomResult<A>(
+  result:
+    | { readonly _tag: "Success"; readonly value: A }
+    | Parameters<typeof isAtomCommandInterrupted>[0],
+): A {
   if (result._tag === "Success") {
     return result.value as A;
   }
-  const cause = result.cause as { readonly message?: string } | undefined;
-  throw new Error(cause?.message ?? "Memory Hub request failed.");
+  if (isAtomCommandInterrupted(result)) {
+    throw new Error("Memory Hub request was interrupted.");
+  }
+  const error = squashAtomCommandFailure(result);
+  throw new Error(
+    error instanceof Error && error.message.trim().length > 0
+      ? error.message
+      : "Memory Hub request failed.",
+  );
 }
 
 function useLiveMemoryHubRpcClient(environmentId: EnvironmentId | null): MemoryHubRpcClient | null {
@@ -252,7 +263,9 @@ export interface MemoryHubPageProps {
 }
 
 export function MemoryHubPage({ rpcClient: injectedClient }: MemoryHubPageProps = {}) {
-  const environmentId = usePrimaryEnvironmentId();
+  const primaryEnvironment = usePrimaryEnvironment();
+  const environmentId =
+    primaryEnvironment?.connection.phase === "connected" ? primaryEnvironment.environmentId : null;
   const liveClient = useLiveMemoryHubRpcClient(injectedClient === undefined ? environmentId : null);
   const client = injectedClient !== undefined ? injectedClient : liveClient;
 

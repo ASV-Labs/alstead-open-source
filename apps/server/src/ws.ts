@@ -32,6 +32,7 @@ import {
   AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
   type AuthEnvironmentScope,
   type ScheduledTaskListResult,
   AuthSessionId,
@@ -4314,7 +4315,10 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
         [MEMORY_HUB_WS_METHODS.memoryHubCheckOutboundPrompt]: (input) =>
           requireMemoryHub.pipe(Effect.flatMap((svc) => svc.checkOutboundPrompt(input))),
         [MEMORY_HUB_WS_METHODS.memoryHubResolveConsent]: (input) =>
-          requireMemoryHub.pipe(Effect.flatMap((svc) => svc.resolveConsent(input))),
+          input.decision === "always_allow_provider" &&
+          !session.scopes.includes(AuthSettingsWriteScope)
+            ? Effect.fail(rpcAuthorizationError(AuthSettingsWriteScope))
+            : requireMemoryHub.pipe(Effect.flatMap((svc) => svc.resolveConsent(input))),
         [MEMORY_HUB_WS_METHODS.memoryHubListEditProposals]: (input) =>
           requireMemoryHub.pipe(Effect.flatMap((svc) => svc.listEditProposals(input))),
         [MEMORY_HUB_WS_METHODS.memoryHubRecordEditSignal]: (input) =>
