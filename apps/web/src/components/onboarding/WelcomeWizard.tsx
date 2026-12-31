@@ -76,6 +76,7 @@ import { connectPairing } from "../../connection/onboarding";
 import { getProviderSummary } from "../settings/providerStatus";
 import { providerClients } from "../settings/providerDriverMeta";
 import { ChatGptWelcomeCoordinator } from "../settings/ChatGptWelcomeCoordinator";
+import { OnboardingLocalModelsCard } from "./OnboardingLocalModelsCard";
 import { ProviderAuthenticationSection } from "../settings/ProviderAuthenticationSection";
 import { ProviderSetupSection, readAntigravityAuthMethod } from "../settings/ProviderSetupSection";
 import { AddManagedCodexAccountDialog, CodexSetupSection } from "../settings/CodexSetupSection";
@@ -723,9 +724,9 @@ function AgentsStep({
   return (
     <StepShell
       title="Connect your providers"
-      description="Choose a provider to start coding. You can add more later."
+      description="Run private local models at $0, connect cloud coding subscriptions, or mix both. You can change these anytime."
     >
-      <ScrollArea scrollFade className="mt-5 h-auto max-h-[min(32rem,55dvh)]">
+      <ScrollArea scrollFade className="mt-5 h-auto max-h-[min(26rem,46dvh)]">
         <div className="space-y-5 pr-3">
           {environmentIds.map((environmentId) => (
             <ConnectedAgentsStep
@@ -812,6 +813,7 @@ function ConnectedAgentsStep({
         </p>
       ) : null}
       <div className="space-y-1.5">
+        <OnboardingLocalModelsCard environmentId={environmentId} />
         {primaryAgents.map(({ driver, provider, instanceId }) =>
           driver === "codex" && serverConfig !== null ? (
             <OnboardingCodexSetup

@@ -254,6 +254,7 @@ it("populates Codex, Claude Code, Grok, and Gemini (Antigravity) in initial setu
   await click("Continue");
 
   const bodyText = document.body.textContent ?? "";
+  expect(bodyText).toContain("Local Models");
   expect(bodyText).toContain("Codex");
   expect(bodyText).toContain("Claude Code");
   expect(bodyText).toContain("Grok");
@@ -294,6 +295,7 @@ it("populates Codex, Claude Code, Grok, and Gemini (Antigravity) in initial setu
   await click("Continue");
 
   const bodyText = document.body.textContent ?? "";
+  expect(bodyText).toContain("Local Models");
   expect(bodyText).toContain("Codex");
   expect(bodyText).toContain("Claude Code");
   expect(bodyText).toContain("Grok");
