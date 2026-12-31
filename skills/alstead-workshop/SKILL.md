@@ -49,10 +49,10 @@ In Alstead Workshop:
 2. Paste `https://<workshop-host>/mcp` and click **Continue** — Claude auto-detects **Alstead Workshop** with **OAuth Detected** (**Automatic registration (DCR)**).
 3. Click **Add** and approve in your browser on `/connect-agent`. Once connected, **Alstead Workshop** syncs automatically into **Claude Duet → Settings → Connections → Your plugins → Connectors**.
 
-#### ChatGPT (Desktop & Web over OAuth 2.1)
+#### ChatGPT (Web + Android/iOS & Desktop over OAuth 2.1)
 
-- **ChatGPT Desktop:** Open **Settings → Manage extensions → MCPs → Add server** → switch **Type** from `STDIO` to **Streamable HTTP** → enter **Name** (`alstead_workshop`) and **URL** (`https://<workshop-host>/mcp`) → keep **OAuth client registration: Automatic** → click **Save**, then click **Authenticate** and approve in your browser on `/connect-agent`.
-- **ChatGPT Web:** Open **Settings → Apps & Connectors → Create custom MCP app** → enter `https://<workshop-host>/mcp` → choose **OAuth** (auto-discovered) and approve on `/connect-agent`.
+- **ChatGPT Web & Phone (Android / iOS — recommended for mobile sync):** Open **`chatgpt.com/plugins` → Add → Add custom MCP server** → enter **Name** (`Alstead Workshop`), **MCP Server URL** (`https://<workshop-host>/mcp`), and **Authentication: OAuth** → check the confirmation box and click **Create as a plugin**, then approve in your browser on `/connect-agent`. Syncs automatically to `chatgpt.com` and the ChatGPT mobile app (Android/iOS).
+- **ChatGPT Desktop (Mac/Windows — local to desktop only):** Open **Settings → Manage extensions → MCPs → Add server** → switch **Type** from `STDIO` to **Streamable HTTP** → enter **Name** (`alstead_workshop`) and **URL** (`https://<workshop-host>/mcp`) → keep **OAuth client registration: Automatic** → click **Save**, then click **Authenticate** and approve on `/connect-agent`. _(Desktop extensions do not sync to mobile apps; add the plugin on `chatgpt.com/plugins` for phone access.)_
 
 #### Dot (`getdot.ai`)
 

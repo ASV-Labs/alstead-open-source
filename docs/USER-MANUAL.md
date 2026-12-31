@@ -19,7 +19,8 @@
 8. [Advanced Track: Pro IDE Engine, 6 Git Hosts, Worktrees & Checkpoints](#8-advanced-track-pro-ide-engine-6-git-hosts-worktrees--checkpoints)
 9. [Advanced Track: Scheduled Tasks, Live Preview Bridge & Ghostty Terminal](#9-advanced-track-scheduled-tasks-live-preview-bridge--ghostty-terminal)
 10. [Power-User Track: Multi-Device, Foldables, Galaxy Watch & Alstead Anywhere](#10-power-user-track-multi-device-foldables-galaxy-watch--alstead-anywhere)
-11. [Operations Reference: CLI, Storage, Backups & Troubleshooting](#11-operations-reference-cli-storage-backups--troubleshooting)
+11. [External Agent Systems: Connect Grokbot, Claude Duet, ChatGPT, Dot & MCP](#11-external-agent-systems-connect-grokbot-claude-duet-chatgpt-dot--mcp)
+12. [Operations Reference: CLI, Storage, Backups & Troubleshooting](#12-operations-reference-cli-storage-backups--troubleshooting)
 
 ---
 
@@ -365,16 +366,61 @@ Open **Settings → Connections** to inspect your host address, permissions, pai
 
 ---
 
-## 11. Operations Reference: CLI, Storage, Backups & Troubleshooting
+## 11. External Agent Systems: Connect Grokbot, Claude Duet, ChatGPT, Dot & MCP
+
+Alstead Workshop exposes an authenticated, owner-approved Streamable HTTP MCP endpoint (`/mcp`) so outside AI assistants — **Grokbot**, **Claude & Claude Duet**, **ChatGPT (Web, Android/iOS, Desktop)**, **Dot**, **Claude Code**, **Codex**, **Cursor**, or custom shell bots — can inspect your local projects and threads, check diffs/PRs, and (when permitted) launch or steer coding runs right on your machine.
+
+### Step 1 — Open **Settings → Connections → External agent systems**
+
+![Settings — External agent systems hub showing Workshop MCP URL, Public HTTPS origin, Test reachability, and connected external agents](./images/19-settings-external-agent-systems.png)
+
+1. **Local agents on the same computer** (`Claude Code`, `Codex`, `Cursor`, stdio bridges) can connect straight to the local `/mcp` URL (`http://127.0.0.1:3773/mcp`) with zero tunnel setup.
+2. **Cloud-hosted agents** (`Grokbot`, `Claude / Claude Duet`, `ChatGPT`, `Dot`) need a public HTTPS route:
+   - Using **Alstead Connect** or **Tailscale Funnel** provides a public HTTPS origin automatically without manual Cloudflare or DNS work.
+   - Using your own reverse proxy or **Cloudflare Tunnel**? Enter your **Public HTTPS origin** (for example, `https://workshop.yourdomain.com`) and click **Save** — OAuth 2.1 discovery updates immediately with **zero environment variables and zero restart**.
+3. Click **Test reachability** to run Workshop's SSRF-hardened probe against `/.well-known/oauth-protected-resource/mcp`:
+   - **Ready:** confirms cloud agents can discover your OAuth 2.1 metadata.
+   - **Blocked by proxy (`302` / SSO / Cloudflare Access):** add a Bypass policy for `/mcp`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, and `/oauth/mcp/*` (Cloudflare Access's `/.well-known/*` wildcard matches only one path segment), leaving `/`, `/api/*`, and `/connect-agent` behind your normal login gate.
+
+### Step 2 — Click **Connect agent…** (Presets, Scoped Tokens & Portable `SKILL.md`)
+
+![Connect external agent dialog showing 7 client presets, access ceiling, token generator, and Copy/Download SKILL.md](./images/20-connect-external-agent-dialog.png)
+
+Pick your target client (**Grokbot**, **Duet**, **Dot**, **Claude Code**, **Codex**, **ChatGPT**, or **Generic / Stdio**), choose the lowest permission ceiling the agent needs (defaults to **Read only**), and copy or download `alstead-workshop-SKILL.md`:
+
+- **Grokbot (`grok.com/bot`):** Generate a scoped bearer token → open **Settings → Connect Apps → Add a custom connector → Add MCP Server** → enter Name, HTTPS `/mcp` URL, and Header `Authorization` = `Bearer <token>` → upload `alstead-workshop-SKILL.md` under **Settings → Skills → New Skill → Upload skill file**.
+- **Claude & Claude Duet (OAuth 2.1 DCR):** Open **Claude** (`Claude` desktop app or `claude.ai`) → **Plugins → Add → Add custom connector** → paste your HTTPS `/mcp` URL → click **Continue** → **Add** → approve on `/connect-agent`. **Alstead Workshop** syncs automatically into **Claude Duet → Settings → Connections → Your plugins → Connectors**.
+- **ChatGPT Web & Phone (Android / iOS — OAuth 2.1):** Open **`chatgpt.com/plugins` → Add → Add custom MCP server** → enter Name, HTTPS `/mcp` URL, and **Authentication: OAuth** → click **Create as a plugin** → approve on `/connect-agent`. Syncs automatically across `chatgpt.com` and the ChatGPT mobile app.
+  - _ChatGPT Desktop (Mac / Windows):_ **Settings → Manage extensions → MCPs → Add server → Type: Streamable HTTP → Save → Authenticate**. Desktop extensions remain local to that computer and do not sync to phones.
+- **Dot (`getdot.ai`):** **Settings → Connections → Add MCP Server** with Name `Alstead Workshop`, Slug `alstead-workshop`, HTTPS `/mcp` URL, and `Authorization: Bearer <token>`.
+- **Stdio-only hosts & shell bots:** Use `alstead mcp-bridge --url <url> --token-env WORKSHOP_MCP_TOKEN` or one-shot `alstead mcp-call alstead_project_list '{}'`.
+
+### Step 3 — Approve OAuth Sign-In (`/connect-agent`) & Revoke Anytime
+
+![Scrollable /connect-agent OAuth 2.1 approval page with 5 permission ceilings and pairing code](./images/21-connect-agent-oauth-approval.png)
+
+When an OAuth client connects for the first time, your browser opens `/connect-agent`:
+
+1. Confirm the agent name and callback host match the sign-in you just started.
+2. Pick the maximum permission ceiling (`Read only`, `Supervised`, `Auto-accept edits`, `Auto`, or `Full access`).
+3. Paste a one-time pairing code (from **Settings → Connections** or `alstead auth pairing create`) and click **Approve**.
+4. Audit or cut off access anytime under **Settings → Connections → External agent systems → Connected external agents → Revoke** (or `alstead auth session revoke <id>`). See the full [Outside agents guide](./user/outside-agents.md).
+
+---
+
+## 12. Operations Reference: CLI, Storage, Backups & Troubleshooting
 
 ### Essential CLI Commands
 
-| Command                                              | Purpose                                                                                         |
-| :--------------------------------------------------- | :---------------------------------------------------------------------------------------------- |
-| `node apps/server/dist/bin.mjs serve`                | Start the local Workshop server (`127.0.0.1:3773` by default).                                  |
-| `node apps/server/dist/bin.mjs pair --label "phone"` | Mint a short-lived pairing link/code for another browser or device.                             |
-| `node scripts/benchmark-local-models.ts --json`      | Run the `$0` sequential loopback Ollama benchmark directly from the CLI and print JSON metrics. |
-| `alstead import-t3-state`                            | One-time migration of conversations and settings from T3 Code.                                  |
+| Command                                                                                     | Purpose                                                                                             |
+| :------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------- |
+| `node apps/server/dist/bin.mjs serve`                                                       | Start the local Workshop server (`127.0.0.1:3773` by default).                                      |
+| `node apps/server/dist/bin.mjs pair --label "phone"`                                        | Mint a short-lived pairing link/code for another browser or device.                                 |
+| `alstead auth mcp-client issue --label "Grokbot" --access read-only --ttl 90d --token-only` | Mint a scoped `/mcp`-only bearer token for an external agent (defaults to `read-only`).             |
+| `alstead mcp-bridge --url https://<host>/mcp --token-env WORKSHOP_MCP_TOKEN`                | Bridge stdio-only MCP clients (Cursor, Claude Desktop, Windsurf) to Workshop `/mcp` safely via env. |
+| `alstead mcp-call alstead_project_list '{}'`                                                | One-shot CLI tool call against Workshop `/mcp` for shell-only agents and scripts.                   |
+| `node scripts/benchmark-local-models.ts --json`                                             | Run the `$0` sequential loopback Ollama benchmark directly from the CLI and print JSON metrics.     |
+| `alstead import-t3-state`                                                                   | One-time migration of conversations and settings from T3 Code.                                      |
 
 ### Key Local Files (`~/.alstead/workshop/userdata/`)
 

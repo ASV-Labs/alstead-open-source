@@ -15,7 +15,8 @@
 6. [Security, Privacy, Approvals & Zero Telemetry](#6-security-privacy-approvals--zero-telemetry)
 7. [IDE Features: Git, Worktrees, Checkpoints, Ghostty & Preview](#7-ide-features-git-worktrees-checkpoints-ghostty--preview)
 8. [Remote Control, Foldables, Galaxy Watch & Alstead Anywhere](#8-remote-control-foldables-galaxy-watch--alstead-anywhere)
-9. [Licensing, Attribution, Sponsorship & Troubleshooting](#9-licensing-attribution-sponsorship--troubleshooting)
+9. [External Agent Systems (Grokbot, Claude Duet, ChatGPT, Dot & MCP)](#9-external-agent-systems-grokbot-claude-duet-chatgpt-dot--mcp)
+10. [Licensing, Attribution, Sponsorship & Troubleshooting](#10-licensing-attribution-sponsorship--troubleshooting)
 
 ---
 
@@ -280,24 +281,62 @@ When previewing a local web app inside Workshop, runtime console/page errors are
 
 ---
 
-## 9. Licensing, Attribution, Sponsorship & Troubleshooting
+## 9. External Agent Systems (Grokbot, Claude Duet, ChatGPT, Dot & MCP)
 
-### Q36. What license is Alstead Workshop released under?
+### Q36. Can external AI agents (Grokbot, Claude Duet, ChatGPT, Dot, Claude Code, Codex) talk directly to my local Alstead Workshop?
+
+**Yes.** Every Alstead Workshop installation includes a built-in authenticated Streamable HTTP MCP server (`/mcp`) with RFC 9728 / RFC 8414 OAuth 2.1 discovery (PKCE + Dynamic Client Registration) and scoped bearer tokens, managed directly in **Settings → Connections → External agent systems**.
+
+External agents can inspect your projects, read/search threads, check worktrees and pull requests, review pending approvals, and (if you grant write access) launch or steer coding threads inside your local Workshop — always capped at the permission ceiling you choose (`Read only`, `Supervised`, `Auto-accept edits`, `Auto`, or `Full access`).
+
+### Q37. Do new users have to configure Cloudflare DNS or reverse proxies to connect external agents?
+
+**No — only if you choose to self-host your own Cloudflare Tunnel / reverse proxy.**
+
+- **Local agents on the same computer** (`Claude Code`, `Codex`, `Cursor`, stdio bridges) connect straight to `http://127.0.0.1:3773/mcp` with zero tunnel setup.
+- **Cloud-hosted agents** (`Grokbot`, `Claude / Claude Duet`, `ChatGPT Web & Android/iOS`, `Dot`) need a public HTTPS `/mcp` address. Using **Alstead Connect** (managed remote access) or **Tailscale Funnel** provides that HTTPS origin automatically without touching Cloudflare DNS or Access policies.
+- **Self-hosted reverse proxy / Cloudflare Access:** Save your **Public HTTPS origin** in **Settings → Connections → External agent systems** (takes effect immediately with zero env vars and zero restart) and click **Test reachability**. If Cloudflare Access or SSO intercepts discovery, add a Bypass policy for `/mcp`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, and `/oauth/mcp/*` (Cloudflare Access's `/.well-known/*` wildcard matches only one path segment) while keeping `/`, `/api/*`, and `/connect-agent` behind your normal login gate.
+
+### Q38. What is the one-time setup per external app (Grokbot, Claude Duet, ChatGPT, Dot)?
+
+Because each external vendor controls its own app and Workshop stays strictly owner-approved, you add your Workshop `/mcp` URL once per platform:
+
+- **Grokbot (`grok.com/bot`):** **Settings → Connect Apps → Add a custom connector → Add MCP Server** → enter your HTTPS `/mcp` URL and `Authorization: Bearer <token>` (minted in **Connect agent…**). Optional: click **Download `SKILL.md`** in Workshop and upload `alstead-workshop-SKILL.md` under **Settings → Skills → New Skill → Upload skill file**.
+- **Claude & Claude Duet:** In **Claude** (`Claude` desktop app or `claude.ai`), open **Plugins → Add → Add custom connector** → paste your HTTPS `/mcp` URL → click **Continue** (OAuth 2.1 DCR is auto-detected) → **Add** → approve on `/connect-agent`. Once connected, **Alstead Workshop** syncs automatically into **Claude Duet → Settings → Connections → Your plugins → Connectors**.
+- **ChatGPT Web & Phone (Android / iOS):** Open **`chatgpt.com/plugins` → Add → Add custom MCP server** → enter your HTTPS `/mcp` URL with **Authentication: OAuth** → **Create as a plugin** → approve on `/connect-agent`. Syncs automatically across `chatgpt.com` and the ChatGPT mobile app. _(Note: ChatGPT Desktop's **Settings → Manage extensions → MCPs → Add server → Type: Streamable HTTP** is local to that desktop app and does not sync to phones.)_
+- **Dot (`getdot.ai`):** **Settings → Connections → Add MCP Server** with your HTTPS `/mcp` URL and scoped `Authorization: Bearer <token>` header.
+- **Stdio-only hosts & shell bots:** Use `alstead mcp-bridge --url <url> --token-env WORKSHOP_MCP_TOKEN` or one-shot `alstead mcp-call <tool> '<json>'`.
+
+### Q39. What is the portable `SKILL.md` file and where do I get it?
+
+`skills/alstead-workshop/SKILL.md` (downloadable in one click as `alstead-workshop-SKILL.md` or copyable to clipboard from **Settings → Connections → External agent systems → Connect agent…**) teaches any external agent how to orient itself in Workshop (`alstead_project_list` → `orchestrator_capabilities` → `alstead_thread_list`), respect permission ceilings, prefer local `$0` models for triage, avoid tight polling, and report clean summaries with commit SHAs and pending approvals.
+
+### Q40. How does Workshop keep external agents safe, and how do I revoke one?
+
+- **Separate audience (`mcp-client`):** External tokens work **strictly on `/mcp`** and can never access your Workshop UI or host desktop (`halo_*` host GUI tools are intentionally blocked for external clients).
+- **Hard permission ceiling:** Defaults to **Read only**; even when granted **Supervised**, **Auto-accept edits**, **Auto**, or **Full access**, no thread launched or steered by that agent can exceed its granted ceiling.
+- **1-click revocation:** Every connected agent (`Grokbot`, `Claude Duet`, `ChatGPT`, `Dot`, etc.) is listed with its access badge, last active time, and expiry under **Settings → Connections → External agent systems → Connected external agents**. Click **Revoke** (or run `alstead auth session revoke <id>`) to cut off access immediately.
+
+---
+
+## 10. Licensing, Attribution, Sponsorship & Troubleshooting
+
+### Q41. What license is Alstead Workshop released under?
 
 **Apache License 2.0 (`Apache-2.0`).** You can inspect, fork, self-host, modify, and use Alstead Workshop and `infra/relay` commercially under the permissive Apache-2.0 license (including explicit patent grant), preserving the Apache-2.0 notice and upstream MIT License attribution to `T3 Tools Inc.`.
 
-### Q37. How can individuals or companies sponsor Alstead Workshop?
+### Q42. How can individuals or companies sponsor Alstead Workshop?
 
 Visit `https://alstead.asv-labs.com/sponsors` (or reach out directly via the contact link listed there) to support independent, local-first open-source engineering. Sponsors never get backdoors or telemetry — sponsorship keeps the Apache-2.0 core fast, independent, and vendor-neutral.
 
-### Q38. Why did a cloud request or MCP provider hang? Does Workshop prevent zombie runs?
+### Q43. Why did a cloud request or MCP provider hang? Does Workshop prevent zombie runs?
 
 Workshop enforces **ACP fast-fail** (immediately surfacing non-retryable auth/binary/connection errors instead of hanging silently) and a **2-hour `max-duration` inference gateway watchdog** that terminates runaway runs cleanly and frees slots.
 
-### Q39. How do I report a security vulnerability?
+### Q44. How do I report a security vulnerability?
 
 Follow `.github/SECURITY.md` in `ASV-Labs/alstead-open-source` to report vulnerabilities privately via GitHub Security Advisories (available publicly as soon as the repository flips public) or the security contact listed in `SECURITY.md`. Please never open a public GitHub issue for an unpatched security vulnerability.
 
-### Q40. What if I want to verify Alstead's speed on my own machine before trusting any benchmark?
+### Q45. What if I want to verify Alstead's speed on my own machine before trusting any benchmark?
 
 Run either **Settings → Local models → Run `$0` Local Benchmark** in the UI OR run `node scripts/benchmark-local-models.ts` from the terminal. Both measure your exact local hardware live in ~20 seconds at `$0.00` and auto-unload every model immediately afterward.

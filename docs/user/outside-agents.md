@@ -103,17 +103,29 @@ codex mcp login alstead-workshop
 then asks for the final URL the same way. `codex mcp list` shows `alstead-workshop` with
 OAuth once you approve.
 
+## What's automatic vs. one-time per external app
+
+Workshop ships with its Streamable HTTP `/mcp` server, OAuth 2.1 PKCE + Dynamic Client Registration (DCR), scoped token minting, and **External agent systems** settings hub built in:
+
+- **Automatic (no Cloudflare/DNS setup required):**
+  - **Local agents on the same computer** (`Claude Code`, `Codex`, `Cursor`, `alstead mcp-bridge`) talk directly to `http://127.0.0.1:3773/mcp` with no tunnel.
+  - **Alstead Connect** (managed remote access) or **Tailscale Funnel** provides a public HTTPS `/mcp` origin without manually configuring Cloudflare DNS, tunnels, or Cloudflare Access rules.
+  - Self-hosted reverse proxies or **Cloudflare Access** only require bypassing `/mcp`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, and `/oauth/mcp/*` (leaving `/`, `/api/*`, and `/connect-agent` behind your normal login policy).
+- **One-time step per external platform:** Because each third-party AI vendor (OpenAI, Anthropic, xAI, etc.) controls its own app and every Workshop computer stays zero-trust and owner-approved, each user pastes their Workshop `/mcp` URL into the external app once and approves access on `/connect-agent` (or pastes a scoped bearer token).
+
 ## ChatGPT
 
-- **ChatGPT Desktop:**
+- **ChatGPT Web & Phone (Android / iOS — syncs across Web and mobile):**
+  1. Open **`chatgpt.com/plugins` → Add → Add custom MCP server**.
+  2. Set **Name** (`Alstead Workshop`), **MCP Server URL** (`https://<environment-address>/mcp`), and **Authentication** to **OAuth** (ChatGPT discovers endpoints automatically; no client ID or secret needed).
+  3. Confirm the trust notice, click **Create as a plugin**, and approve the `/connect-agent` page that opens in your browser.
+  4. Once connected, **Alstead Workshop** syncs automatically to `chatgpt.com` and the ChatGPT mobile app (Android/iOS).
+- **ChatGPT Desktop (Mac / Windows — local to that computer only):**
   1. Open **Settings → Manage extensions → MCPs → Add server**.
   2. Change **Type** from `STDIO` to **Streamable HTTP**.
   3. Set **Name** (for example, `alstead_workshop`) and **URL** to `https://<environment-address>/mcp`, leaving **OAuth client registration** set to **Automatic**.
-  4. Click **Save**, then click **Authenticate** and approve the `/connect-agent` page that opens in your browser.
-- **ChatGPT Web:**
-  1. Open **Settings → Apps & Connectors → Create custom MCP app**.
-  2. Set the server URL to `https://<environment-address>/mcp`, using your public HTTPS address.
-  3. Choose **OAuth** for authentication (ChatGPT discovers the rest automatically; no client ID or secret needed), create the app, and approve the sign-in page.
+  4. Click **Save**, then click **Authenticate** and approve `/connect-agent` in your browser.
+  5. _Note:_ ChatGPT Desktop's `Manage extensions → MCPs` list stays local to that desktop app and does **not** sync to Android or iOS — use `chatgpt.com/plugins` above if you want mobile access.
 
 ## Grokbot
 

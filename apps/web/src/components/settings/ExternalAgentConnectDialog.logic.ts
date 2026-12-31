@@ -203,17 +203,18 @@ export const EXTERNAL_AGENT_PRESETS: ReadonlyArray<ExternalAgentPreset> = [
     id: "chatgpt",
     label: "ChatGPT",
     defaultClientLabel: "ChatGPT",
-    transportSummary: "Streamable HTTP MCP (OAuth 2.1 Automatic registration)",
+    transportSummary: "Cloud Plugin (Web + Android/iOS) or Desktop Streamable HTTP MCP (OAuth 2.1)",
     requiresPublicHttps: true,
     steps: [
-      "ChatGPT Desktop: open Settings → Manage extensions → MCPs → Add server, change Type from STDIO to Streamable HTTP, enter your public HTTPS /mcp URL, keep OAuth client registration set to Automatic, click Save, then Authenticate.",
-      "ChatGPT Web: open Settings → Apps & Connectors → Create custom MCP app, paste your public HTTPS /mcp URL, and choose OAuth (auto-discovered; no client ID or secret needed).",
-      "Approve the sign-in in your browser on /connect-agent with a one-time pairing code.",
+      "ChatGPT Web & Phone (Android / iOS): open chatgpt.com/plugins → Add → Add custom MCP server → enter Name (Alstead Workshop), your public HTTPS /mcp URL, Authentication = OAuth → click Create as a plugin, then approve on /connect-agent. Syncs automatically across Web and mobile.",
+      "ChatGPT Desktop (Mac/Windows): open Settings → Manage extensions → MCPs → Add server, switch Type from STDIO to Streamable HTTP, enter your public HTTPS /mcp URL, keep OAuth client registration set to Automatic, click Save, then Authenticate. (Desktop extensions are local to that computer and do not sync to phones.)",
+      "Approve the sign-in in your browser on /connect-agent with a one-time pairing code and pick your permission ceiling.",
     ],
     snippetLabel: "ChatGPT MCP server settings",
     buildSnippet: ({ mcpUrl }) =>
       [
-        "Type: Streamable HTTP",
+        "Web & Phone: chatgpt.com/plugins -> Add -> Add custom MCP server",
+        "Desktop Type: Streamable HTTP",
         `Server URL: ${mcpUrl}`,
         "Auth: OAuth 2.1 (Automatic client registration / PKCE — auto-discovered)",
       ].join("\n"),

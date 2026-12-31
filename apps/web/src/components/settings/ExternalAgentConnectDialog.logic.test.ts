@@ -56,13 +56,14 @@ describe("ExternalAgentConnectDialog.logic", () => {
     expect(duet).toContain("Authorization: Bearer <WORKSHOP_MCP_TOKEN>");
 
     const chatgpt = getExternalAgentPreset("chatgpt");
-    expect(chatgpt.steps[0]).toContain("Streamable HTTP");
+    expect(chatgpt.steps[0]).toContain("chatgpt.com/plugins");
+    expect(chatgpt.steps[1]).toContain("Streamable HTTP");
     expect(
       chatgpt.buildSnippet({
         mcpUrl: "https://desk.example/mcp",
         access: "auto",
       }),
-    ).toContain("Type: Streamable HTTP");
+    ).toContain("Desktop Type: Streamable HTTP");
 
     const dot = getExternalAgentPreset("dot").buildSnippet({
       mcpUrl: "https://desk.example/mcp",

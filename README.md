@@ -8,6 +8,7 @@ Alstead Workshop runs local models and frontier agents directly on your machine 
 
 ## What makes Workshop different
 
+- **External Agent Systems Hub (`/mcp` + Portable `SKILL.md`):** Connect **Grokbot**, **Claude & Claude Duet**, **ChatGPT (Web, Android/iOS, Desktop)**, **Dot**, **Claude Code**, **Codex**, or stdio/shell bots directly into your local Workshop from **Settings → Connections → External agent systems**. Includes dynamic **Public HTTPS origin** (zero env vars, zero restart), SSRF-hardened **Test reachability** diagnostics, 7-client **Connect agent…** presets with 1-click **Copy/Download `SKILL.md`**, hard permission ceilings (`Read only` default through `Full access`), scrollable OAuth 2.1 `/connect-agent` approval, `alstead mcp-bridge` / `alstead mcp-call`, and 1-click per-agent revocation.
 - **Persistent Mode (`ALPHA` — Local-First Autonomous Execution):** Durable, SQLite-backed multi-iteration research & development engine with atomic worker leases, crash/restart recovery, context compaction & rotation, hardware-aware resource guards, non-destructive `artifact_append`/`artifact_patch` deliverables (`REPORT.md`, `EXECUTION_SUMMARY.md`, `CHANGES.diff`), isolated Git worktrees, and separated Artifact / Evidence / Rubric / opt-in Shell verification — built directly into the streamlined chat composer.
 - **HALO Hands-Free Desktop Control & Kokoro-82M Neural Voice (macOS):** Provider-agnostic desktop control via 21 `halo_*` MCP tools, Accessibility + Set-of-Mark AX/DOM fusion, Dual-Model local Ollama Visual Grounder, NOCA anti-drift & credential/incognito privacy shields, bundled offline **Kokoro-82M** studio voices (8 voices), **Skydive** non-focus-stealing Voice HUD, Whisper + Silero VAD + Slop-to-Prompt cleanup, and global `Cmd+Shift+Esc` emergency stop.
 - **Co-Work & Team Agents (`L0–L4` Opt-In):** Five-tier trust ladder (`L0 Off` default), isolated guest Git worktrees (`.alstead/guest-worktrees/`), session-bound principal lockouts, instant Freeze & Revoke, A2A `agent-card.json`, unconditional outbound secret/IP/watchlist scrubbing, and `Alstead-Agent:` Git trailers.
@@ -24,7 +25,13 @@ Alstead Workshop runs local models and frontier agents directly on your machine 
 
 ## Screenshots by device
 
-Every screenshot below was captured live against verified `v1.6.8` builds (see [`docs/images/v1.6.8/MANIFEST.md`](./docs/images/v1.6.8/MANIFEST.md) for full build provenance and all 28 captures).
+Every screenshot below was captured live against verified builds (see [`docs/images/v1.6.8/MANIFEST.md`](./docs/images/v1.6.8/MANIFEST.md) for `v1.6.8` build provenance and all 28 multi-device captures).
+
+### External Agent Systems (Grokbot, Claude Duet, ChatGPT, Dot & MCP)
+
+|                                                          External Agent Systems Hub (`Settings → Connections`)                                                          |                                                      Guided Connect Dialog (7 Presets, Token Minting & `SKILL.md`)                                                      |                                                  Scrollable OAuth 2.1 Approval (`/connect-agent`)                                                   |
+| :---------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------------------------------------------------: |
+| ![Settings External Agent Systems hub with MCP URL, Public HTTPS origin, Test reachability, and connected agents](./docs/images/19-settings-external-agent-systems.png) | ![Connect External Agent dialog with Grokbot, Duet, Dot, Claude Code, Codex, ChatGPT presets and SKILL.md download](./docs/images/20-connect-external-agent-dialog.png) | ![Scrollable /connect-agent OAuth 2.1 approval page with 5 permission ceilings and pairing code](./docs/images/21-connect-agent-oauth-approval.png) |
 
 ### macOS Desktop (Apple Silicon)
 
@@ -160,7 +167,7 @@ See the full [Alstead Online guide](./docs/user/alstead-online.md).
 ## Documentation, Manual & FAQ
 
 - **[Complete End-to-End User Manual](./docs/USER-MANUAL.md)** — Beginner → Power-User walkthrough with screenshots
-- **[Frequently Asked Questions (FAQ)](./docs/FAQ.md)** — 40+ questions covering architecture, local models, privacy, themes, Windows/WSL2, and foldables
+- **[Frequently Asked Questions (FAQ)](./docs/FAQ.md)** — 45 questions covering architecture, external agent systems (Grokbot/Duet/ChatGPT/MCP), local models, privacy, themes, Windows/WSL2, and foldables
 - **[Full Docs Index](./docs/README.md)** · **[`v1.6.8` Screenshot Matrix](./docs/images/v1.6.8/MANIFEST.md)**
 
 Focused guides in [`docs/user/`](./docs/user):
