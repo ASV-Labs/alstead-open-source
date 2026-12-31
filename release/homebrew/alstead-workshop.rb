@@ -1,7 +1,7 @@
 cask "alstead-workshop" do
   arch arm: "arm64", intel: "x64"
 
-  version "1.6.8"
+  version "1.7.0"
   sha256 arm: "REPLACE_WITH_ARM64_DMG_SHA256",
          intel: "REPLACE_WITH_X64_DMG_SHA256"
 
