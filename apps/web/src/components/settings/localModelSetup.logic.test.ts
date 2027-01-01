@@ -131,7 +131,7 @@ describe("planLocalModelSetup", () => {
             enabled: true,
           },
         },
-        defaultModelSelection: { instanceId, model: "t3-ollama/qwen3" },
+        defaultModelSelection: { instanceId, model: "alstead-ollama/qwen3" },
       },
       providerInstanceMutation: {
         operation: "create",

@@ -573,7 +573,7 @@ const make = Effect.gen(function* () {
         return {
           verifiedAt,
           status: "unverified_browser_not_installed",
-          passed: true,
+          passed: false,
           consoleErrorCount: 0,
           runtimeErrorCount: 0,
           messages: [],

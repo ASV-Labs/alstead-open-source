@@ -751,6 +751,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       ]);
       assert.deepStrictEqual(win.extraResources, [
         ...DESKTOP_EXTRA_RESOURCES,
+        ...MAC_HALO_HANDS_EXTRA_RESOURCES,
+        ...MAC_HALO_VOICE_EXTRA_RESOURCES,
         ...WINDOWS_SERVER_EXTRA_RESOURCES,
         ...WSL_RUNTIME_EXTRA_RESOURCES,
       ]);
@@ -758,6 +760,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       // listing it here would fail the build on a missing source file.
       assert.deepStrictEqual(winWithoutWslRuntime.extraResources, [
         ...DESKTOP_EXTRA_RESOURCES,
+        ...MAC_HALO_HANDS_EXTRA_RESOURCES,
+        ...MAC_HALO_VOICE_EXTRA_RESOURCES,
         ...WINDOWS_SERVER_EXTRA_RESOURCES,
       ]);
       assert.deepStrictEqual(win.nsis, { differentialPackage: true });

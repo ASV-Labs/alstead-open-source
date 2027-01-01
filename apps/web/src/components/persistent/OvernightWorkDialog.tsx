@@ -208,7 +208,13 @@ export function OvernightWorkDialog({
         return;
       }
 
-      const clampedHours = Math.max(1, Math.min(12, Math.round(maxHours) || 8));
+      const clampedHours = Math.max(
+        0.08,
+        Math.min(
+          12,
+          Number.isFinite(maxHours) && maxHours > 0 ? Math.round(maxHours * 100) / 100 : 8,
+        ),
+      );
       let parsedTokenBudget: typeof PositiveInt.Type | undefined;
       if (tokenBudgetText.trim().length > 0) {
         const numeric = Number(tokenBudgetText.trim());
@@ -404,15 +410,15 @@ export function OvernightWorkDialog({
               <label className="block space-y-1">
                 <span className="inline-flex items-center gap-1 font-mono text-3xs uppercase tracking-wide text-muted-foreground">
                   <ClockIcon className="size-3" aria-hidden="true" />
-                  Max hours (1–12)
+                  Max hours (0.1–12)
                 </span>
                 <input
                   type="number"
                   aria-label="Time budget (hours)"
                   data-overnight-max-hours="true"
-                  min={1}
+                  min={0.08}
                   max={12}
-                  step={1}
+                  step="any"
                   value={maxHours}
                   onChange={(e) => setMaxHours(Number(e.target.value))}
                   className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"

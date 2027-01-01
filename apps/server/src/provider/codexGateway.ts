@@ -34,10 +34,9 @@ export interface CodexGatewayLaunch {
 const tomlString = (value: string) => JSON.stringify(value);
 
 /**
- * Codex's model provider id for a managed server. `t3-` is an internal prefix kept from the
- * upstream fork, the same one Pi and OpenCode use.
+ * Codex's model provider id for a managed server (`alstead-<server>`), shared with Pi and OpenCode.
  */
-const codexGatewayProviderId = (serverId: string) => `t3-${serverId}`;
+const codexGatewayProviderId = (serverId: string) => `alstead-${serverId}`;
 
 /** The oldest Codex verified to read `model_catalog_json`; older ones get only a context window. */
 const CODEX_MODEL_CATALOG_MIN_VERSION = "0.166.0";

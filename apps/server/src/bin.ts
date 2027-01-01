@@ -19,10 +19,24 @@ if (
   const command = process.argv[2];
   if (command === "acp-mcp-bridge" || command === "acp-mcp-call") {
     const { runAcpMcpCliFastPath } = await import("./mcp/AcpMcpStdioBridge.ts");
-    await runAcpMcpCliFastPath(command, process.argv.slice(3));
+    try {
+      await runAcpMcpCliFastPath(command, process.argv.slice(3));
+    } catch (error) {
+      process.stderr.write(
+        `${command}: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      process.exitCode = 1;
+    }
   } else if (command === "mcp-bridge" || command === "mcp-call") {
     const { runPublicMcpCliFastPath } = await import("./mcp/AcpMcpStdioBridge.ts");
-    await runPublicMcpCliFastPath(command, process.argv.slice(3));
+    try {
+      await runPublicMcpCliFastPath(command, process.argv.slice(3));
+    } catch (error) {
+      process.stderr.write(
+        `${command}: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      process.exitCode = 1;
+    }
   } else if (command === "__speech-worker") {
     const mode = process.argv[3];
     if (mode !== "discover" && mode !== "model") throw new Error("Unknown speech worker mode.");

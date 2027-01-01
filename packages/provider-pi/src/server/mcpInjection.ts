@@ -286,10 +286,9 @@ export interface PiGatewayLaunch {
 }
 
 /**
- * Pi's provider id for a managed server. `t3-` is an internal prefix kept from the upstream fork;
- * users see it in the model's `provider/model` slug.
+ * Pi's provider id for a managed server (`alstead-<server>`), shown in the model's `provider/model` slug.
  */
-const piGatewayProviderName = (serverId: string) => `t3-${serverId}`;
+const piGatewayProviderName = (serverId: string) => `alstead-${serverId}`;
 
 const PI_THINKING_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 // Pi's documented defaults for a model that does not say.

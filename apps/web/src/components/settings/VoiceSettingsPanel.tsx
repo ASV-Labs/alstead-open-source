@@ -12,6 +12,7 @@ import type { PreparedConnection } from "@alstead/client-runtime/connection";
 import {
   AuthSettingsWriteScope,
   DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
+  type DesktopHaloVoiceStatus,
   type EnvironmentId,
   type EnvironmentSpeechModel,
   type EnvironmentSpeechStatus,
@@ -1083,8 +1084,25 @@ export function VoiceSettingsPanel() {
   const destination = useVoiceTranscriptionDestination();
   const { environments } = useEnvironments();
   const [microphones, setMicrophones] = useState<BrowserMicrophone[]>([]);
+  const [haloVoiceStatus, setHaloVoiceStatus] = useState<DesktopHaloVoiceStatus | null>(null);
   const prepared = destination.prepared;
   const catalog = useVoiceModels(prepared);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.desktopBridge?.halo?.getVoiceStatus) {
+      return;
+    }
+    let cancelled = false;
+    void window.desktopBridge.halo
+      .getVoiceStatus()
+      .then((status) => {
+        if (!cancelled) setHaloVoiceStatus(status);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const refreshMicrophones = useStableCallback(async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
@@ -1444,6 +1462,27 @@ export function VoiceSettingsPanel() {
             }
           />
         ) : null}
+      </SettingsSection>
+      <SettingsSection id="voice-output-halo" title="Voice output (HALO)">
+        <SettingsRow
+          title="Local neural speech (Kokoro-82M)"
+          description={
+            haloVoiceStatus?.available
+              ? "Bundled offline 24 kHz studio voice synthesis is ready on this computer. Configure voice presets and speed in the HALO Control Center."
+              : haloVoiceStatus
+                ? "Kokoro-82M offline weights are not bundled in this build; HALO falls back to your operating system's built-in speech synthesis."
+                : "Offline neural voice synthesis is managed by the Alstead Workshop desktop app. Configure voice presets and speed in HALO."
+          }
+          control={
+            <span className="text-xs font-medium text-muted-foreground">
+              {haloVoiceStatus?.available
+                ? "Bundled · Ready"
+                : haloVoiceStatus
+                  ? "System speech fallback"
+                  : "Desktop only"}
+            </span>
+          }
+        />
       </SettingsSection>
     </SettingsPageContainer>
   );

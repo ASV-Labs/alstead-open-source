@@ -870,7 +870,7 @@ export function useHalo(): HaloController {
     () =>
       runAction(
         "checkPermissions",
-        "Could not check macOS permissions.",
+        "Could not check desktop permissions.",
         (envId) =>
           runAtomCommand(
             registry,
@@ -887,7 +887,7 @@ export function useHalo(): HaloController {
     (which: HaloRequestPermissionInput["which"]) =>
       runAction(
         `requestPermission:${which}`,
-        "Could not request macOS permission.",
+        "Could not request desktop permission.",
         (envId) =>
           runAtomCommand(
             registry,
@@ -1054,7 +1054,7 @@ export function useHalo(): HaloController {
       setError(
         err instanceof Error && err.message.trim()
           ? err.message
-          : "Could not open macOS System Settings.",
+          : "Could not open system settings.",
       );
     }
   }, []);

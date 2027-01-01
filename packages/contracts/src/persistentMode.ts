@@ -846,7 +846,7 @@ export const PersistentCreateSessionInput = Schema.Struct({
 export type PersistentCreateSessionInput = typeof PersistentCreateSessionInput.Type;
 
 export const OvernightLaunchHours = Schema.Number.check(
-  Schema.isBetween({ minimum: 1, maximum: 12 }),
+  Schema.isBetween({ minimum: 0.08, maximum: 12 }),
 );
 
 export const OvernightLaunchInput = Schema.Struct({

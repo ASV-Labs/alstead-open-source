@@ -99,12 +99,17 @@ describe("trendingCatalog", () => {
 
       return Effect.gen(function* () {
         const svc = yield* TrendingCatalog.TrendingCatalog;
-        const result = yield* svc.getTrending({}, mac64);
-        expect(result.enabled).toBe(true);
-        expect(result.error).toBeUndefined();
-        expect(result.models.length).toBe(3);
+        const defaultResult = yield* svc.getTrending({}, mac64);
+        expect(defaultResult.enabled).toBe(true);
+        expect(defaultResult.error).toBeUndefined();
+        // Default trending hides uncensored/abliterated community models outside Show (4) opt-in.
+        expect(defaultResult.models.length).toBe(2);
+        expect(defaultResult.models.find((m) => m.author === "huihui-ai")).toBeUndefined();
 
-        const hfAbliterated = result.models.find((m) => m.author === "huihui-ai");
+        const optInResult = yield* svc.getTrending({ includeUncensored: true }, mac64);
+        expect(optInResult.models.length).toBe(3);
+
+        const hfAbliterated = optInResult.models.find((m) => m.author === "huihui-ai");
         expect(hfAbliterated).toBeDefined();
         expect(hfAbliterated?.fit).toBe("fits");
         expect(hfAbliterated?.estimatedTokPerSec).not.toBeNull();

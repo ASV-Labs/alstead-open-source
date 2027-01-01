@@ -97,6 +97,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverGetProcessDiagnostics]: "server",
   [WS_METHODS.serverGetHostResources]: "server",
   [WS_METHODS.localModelsScan]: "server",
+  [WS_METHODS.localModelsSetupOllama]: "server",
   [WS_METHODS.localModelsPull]: "server",
   [WS_METHODS.localModelsCancelPull]: "server",
   [WS_METHODS.localModelsPullStatus]: "server",

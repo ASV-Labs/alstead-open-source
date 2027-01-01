@@ -410,9 +410,19 @@ export function createRuntimeCommand<R, ER, W, A, E>(
     run: (registry, input) =>
       settleAtomCommandResult(() =>
         scheduler.schedule(registry, concurrency, input, () => {
-          const atom = runtime
-            .atom(options.execute(input, registry))
-            .pipe(Atom.withLabel(options.label));
+          const guardedEffect = options.execute(input, registry).pipe(
+            Effect.provideService(RpcPermissionGuard, {
+              authorize: (id, method, payload) =>
+                createCommandPermissions(
+                  runtime as unknown as Atom.AtomRuntime<
+                    EnvironmentRegistry.EnvironmentRegistry,
+                    ER
+                  >,
+                  method as ClientGuardedRpcTag,
+                ).authorize(registry, id, payload),
+            }),
+          );
+          const atom = runtime.atom(guardedEffect).pipe(Atom.withLabel(options.label));
           return executeAtomQuery(registry, atom, { reportDefect: false, reportFailure: false });
         }),
       ),

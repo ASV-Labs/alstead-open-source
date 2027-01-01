@@ -73,6 +73,11 @@ const localModelsCancelPullCommand = createEnvironmentRpcCommand(connectionAtomR
   tag: WS_METHODS.localModelsCancelPull,
 });
 
+const localModelsSetupOllamaCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "local-models:setup-ollama",
+  tag: WS_METHODS.localModelsSetupOllama,
+});
+
 const localModelsTrendingCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "local-models:trending",
   tag: WS_METHODS.localModelsTrending,
@@ -223,6 +228,7 @@ export function LocalModelsSettingsPanel({
       : serverEnvironment.localModelsPullStatus({ environmentId, input: {} }),
   );
   const startPull = useAtomCommand(serverEnvironment.localModelsPull, { reportFailure: false });
+  const setupOllamaCmd = useAtomCommand(localModelsSetupOllamaCommand, { reportFailure: false });
   const cancelPullCmd = useAtomCommand(localModelsCancelPullCommand, { reportFailure: false });
   const runCheck = useAtomCommand(serverEnvironment.localModelsCheck, { reportFailure: false });
   const fetchTrendingCmd = useAtomCommand(localModelsTrendingCommand, { reportFailure: false });
@@ -242,6 +248,7 @@ export function LocalModelsSettingsPanel({
       : undefined;
 
   const [actionError, setActionError] = useState<string | null>(null);
+  const [settingUpOllama, setSettingUpOllama] = useState(false);
   const [checking, setChecking] = useState<string | null>(null);
   const [checks, setChecks] = useState<Record<string, LocalModelCheckResult>>({});
   const [customTag, setCustomTag] = useState("");
@@ -279,6 +286,30 @@ export function LocalModelsSettingsPanel({
     wasPulling.current = anyPulling;
   }, [anyPulling, refreshScan, testOverrides?.scan]);
 
+  const data = testOverrides?.scan ?? scan.data;
+  const ollamaRunning = data?.ollama.status === "running";
+  const ollamaInstalledOnDisk = data?.ollama.installedOnDisk === true;
+
+  // Auto-refresh scan on window focus or lightweight polling when Ollama is not yet running.
+  useEffect(() => {
+    if (testOverrides?.scan !== undefined || environmentId === null || !canRead || ollamaRunning) {
+      return;
+    }
+    const onFocusOrVisible = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        refreshScan();
+      }
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    const id = setInterval(refreshScan, 5000);
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      clearInterval(id);
+    };
+  }, [canRead, environmentId, ollamaRunning, refreshScan, testOverrides?.scan]);
+
   useEffect(() => {
     if (!trendingEnabled) {
       setTrending({ enabled: false, fetchedAt: null, models: [] });
@@ -291,7 +322,10 @@ export function LocalModelsSettingsPanel({
     if (environmentId === null || !canRead) return;
     let active = true;
     setTrendingLoading(true);
-    void fetchTrendingCmd({ environmentId, input: {} }).then((res) => {
+    void fetchTrendingCmd({
+      environmentId,
+      input: { task: useCase, includeUncensored: showAbliterated },
+    }).then((res) => {
       if (!active) return;
       setTrendingLoading(false);
       if (res._tag === "Success") {
@@ -301,7 +335,38 @@ export function LocalModelsSettingsPanel({
     return () => {
       active = false;
     };
-  }, [canRead, environmentId, fetchTrendingCmd, testOverrides?.trending, trendingEnabled]);
+  }, [
+    canRead,
+    environmentId,
+    fetchTrendingCmd,
+    showAbliterated,
+    testOverrides?.trending,
+    trendingEnabled,
+    useCase,
+  ]);
+
+  const ensureOllamaReady = useCallback(async (): Promise<boolean> => {
+    if (ollamaRunning) return true;
+    if (environmentId === null) return false;
+    setActionError(null);
+    setSettingUpOllama(true);
+    const result = await setupOllamaCmd({ environmentId, input: {} });
+    setSettingUpOllama(false);
+    refreshScan();
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        setActionError(errorText(result, "Couldn't install or start Ollama automatically."));
+      }
+      return false;
+    }
+    if (result.value.status !== "running") {
+      setActionError(
+        result.value.message ?? "Ollama did not start yet. Open Ollama and click Scan again.",
+      );
+      return false;
+    }
+    return true;
+  }, [environmentId, ollamaRunning, refreshScan, setupOllamaCmd]);
 
   const install = useCallback(
     async (tag: string) => {
@@ -311,13 +376,17 @@ export function LocalModelsSettingsPanel({
       }
       if (environmentId === null) return;
       setActionError(null);
+      if (!ollamaRunning) {
+        const ready = await ensureOllamaReady();
+        if (!ready) return;
+      }
       const result = await startPull({ environmentId, input: { tag } });
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
         setActionError(errorText(result, `Couldn't start downloading ${tag}.`));
       }
       refreshPulls();
     },
-    [environmentId, refreshPulls, startPull, testOverrides],
+    [ensureOllamaReady, environmentId, ollamaRunning, refreshPulls, startPull, testOverrides],
   );
 
   const cancelPull = useCallback(
@@ -375,7 +444,6 @@ export function LocalModelsSettingsPanel({
     [environmentId, saveSettings, testOverrides],
   );
 
-  const data = testOverrides?.scan ?? scan.data;
   const allModels = data?.models ?? [];
   const filteredModels = useMemo(
     () => filterModelsByUseCase(allModels, useCase),
@@ -476,14 +544,57 @@ export function LocalModelsSettingsPanel({
               description={
                 data.ollama.status === "running"
                   ? `Running${data.ollama.version ? ` (version ${data.ollama.version})` : ""}. ${data.ollama.installed.length} model${data.ollama.installed.length === 1 ? "" : "s"} installed.`
-                  : "Not running. Install it from ollama.com and open it, then scan again."
+                  : settingUpOllama
+                    ? ollamaInstalledOnDisk
+                      ? "Starting Ollama in the background…"
+                      : "Downloading, verifying, and starting Ollama in-app…"
+                    : ollamaInstalledOnDisk
+                      ? "Installed on this computer, not running yet. Click Start Ollama or install any model to launch it automatically."
+                      : "Not installed yet. Click Install Ollama or install any catalog model to set it up in-app."
               }
               status={
                 <Badge variant={data.ollama.status === "running" ? "success" : "warning"}>
-                  {data.ollama.status === "running" ? "Running" : "Not running"}
+                  {data.ollama.status === "running"
+                    ? "Running"
+                    : ollamaInstalledOnDisk
+                      ? "Stopped"
+                      : "Not installed"}
                 </Badge>
               }
+              control={
+                data.ollama.status !== "running" ? (
+                  <Button
+                    size="compact"
+                    variant="default"
+                    disabled={!canOperate || settingUpOllama || environmentId === null}
+                    onClick={() => void ensureOllamaReady()}
+                  >
+                    {settingUpOllama
+                      ? ollamaInstalledOnDisk
+                        ? "Starting…"
+                        : "Installing…"
+                      : ollamaInstalledOnDisk
+                        ? "Start Ollama"
+                        : "Install Ollama"}
+                  </Button>
+                ) : undefined
+              }
             />
+            {data.llamaCpp ? (
+              <SettingsRow
+                title="llama.cpp / OpenAI server"
+                description={
+                  data.llamaCpp.status === "running"
+                    ? `Listening at ${data.llamaCpp.baseUrl ?? "http://127.0.0.1:8080/v1"}. ${data.llamaCpp.installed.length} served model${data.llamaCpp.installed.length === 1 ? "" : "s"} detected.`
+                    : "No local llama.cpp server detected on ports 8080 / 8000 / 30000. Optional."
+                }
+                status={
+                  data.llamaCpp.status === "running" ? (
+                    <Badge variant="success">Running</Badge>
+                  ) : undefined
+                }
+              />
+            ) : null}
             <SettingsRow
               title="LM Studio"
               description={
@@ -924,10 +1035,17 @@ function ModelRow({
     <Button
       size="compact"
       variant={model.recommended || isHighlightedPick ? "default" : "outline"}
-      disabled={!canOperate || !ollamaRunning || model.fit === "too_big"}
+      disabled={!canOperate || model.fit === "too_big"}
+      title={
+        model.fit === "too_big"
+          ? "This model needs more memory than this computer has."
+          : !ollamaRunning
+            ? "Sets up Ollama in-app and downloads this model."
+            : undefined
+      }
       onClick={() => onInstall(model.tag)}
     >
-      Install
+      {ollamaRunning ? "Install" : "Set up & Install"}
     </Button>
   );
 

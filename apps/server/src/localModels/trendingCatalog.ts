@@ -1,6 +1,7 @@
 // @effect-diagnostics globalFetch:off - Bounded strict HTTPS fetch with redirect: "error", 5s timeout, 512 KB cap, and zero cookies/identifiers.
 import {
   estimateTokensPerSecond,
+  trendingMatchesUseCase,
   type LocalModelsHardware,
   type LocalModelsTrendingInput,
   type LocalModelsTrendingResult,
@@ -270,6 +271,33 @@ export function parseOllamaPopularModels(rawHtml: string): ReadonlyArray<Popular
   return models;
 }
 
+const UNCENSORED_TRENDING_PATTERN = /\b(?:abliterat(?:ed|ion)?|uncensored|heretic|dolphin)\b/i;
+
+export function isUncensoredTrendingModel(
+  model: Pick<PopularTrendingModel, "id" | "tag" | "name">,
+): boolean {
+  return (
+    UNCENSORED_TRENDING_PATTERN.test(model.name) ||
+    UNCENSORED_TRENDING_PATTERN.test(model.tag) ||
+    UNCENSORED_TRENDING_PATTERN.test(model.id)
+  );
+}
+
+export function filterTrendingModels(
+  models: ReadonlyArray<PopularTrendingModel>,
+  input?: Pick<LocalModelsTrendingInput, "task" | "includeUncensored">,
+): ReadonlyArray<PopularTrendingModel> {
+  return models.filter((model) => {
+    if (input?.includeUncensored !== true && isUncensoredTrendingModel(model)) {
+      return false;
+    }
+    if (input?.task !== undefined && input.task !== "all") {
+      return trendingMatchesUseCase(model, input.task);
+    }
+    return true;
+  });
+}
+
 export function applyHardwareToTrendingModels(
   models: ReadonlyArray<PopularTrendingModel>,
   hardware: LocalModelsHardware | null | undefined,
@@ -417,7 +445,12 @@ export const makeWith = (options: TrendingCatalogOptions = {}) =>
           if (cached !== null && now < cached.expiresAtMs) {
             return {
               ...cached.result,
-              models: [...applyHardwareToTrendingModels(cached.result.models, hardware)],
+              models: [
+                ...filterTrendingModels(
+                  applyHardwareToTrendingModels(cached.result.models, hardware),
+                  input,
+                ),
+              ],
             };
           }
         }
@@ -442,7 +475,10 @@ export const makeWith = (options: TrendingCatalogOptions = {}) =>
             expiresAtMs: now + cacheTtlMs,
           });
         }
-        return fetched;
+        return {
+          ...fetched,
+          models: [...filterTrendingModels(fetched.models, input)],
+        };
       });
 
     const isCachedTrendingTag = (tag: string): Effect.Effect<boolean> =>

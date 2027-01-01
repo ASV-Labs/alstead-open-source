@@ -307,12 +307,17 @@ export const make = Effect.gen(function* () {
       .getProjectThreadRecords({ projectId: input.projectId, threadId: input.threadId }, [
         "runs",
         "messages",
+        "turnItems",
       ])
       .pipe(Effect.option);
     if (Option.isNone(projection)) {
       return null;
     }
     const { content, run } = latestAssistantContent(projection.value, input.userMessageId);
+    const failureItem = projection.value.turnItems.findLast(
+      (item) => item.type === "error" && (run === undefined || item.runId === run.id),
+    );
+    const failureDetail = failureItem?.type === "error" ? failureItem.failure.message.trim() : "";
     const local = yield* isLocalProviderInstance(input.target.instanceId);
     const inferenceStats = Option.isSome(inferenceLogOpt)
       ? yield* inferenceLogOpt.value
@@ -339,7 +344,7 @@ export const make = Effect.gen(function* () {
         status = "completed";
       } else {
         status = "error";
-        error = `Run ended with status "${run.status}".`;
+        error = failureDetail || `Run ended with status "${run.status}".`;
       }
     }
 
@@ -391,21 +396,47 @@ export const make = Effect.gen(function* () {
         target: input.target,
         ...(input.userMessageId !== undefined ? { userMessageId: input.userMessageId } : {}),
       });
-      if (metrics !== null) {
+      if (waited.value.timedOut) {
         yield* persistRoundPatch({
           compareId: input.compareId,
           roundId: input.roundId,
           targetKey: input.targetKey,
-          patch: metrics,
+          patch: {
+            ...(metrics ?? {}),
+            status: "error",
+            error: "Model response timed out.",
+          },
         }).pipe(Effect.ignore);
-      } else if (waited.value.timedOut) {
+      } else if (metrics !== null) {
+        const settledPatch =
+          metrics.status === "streaming"
+            ? {
+                ...metrics,
+                status:
+                  (metrics.content ?? "").trim().length > 0
+                    ? ("completed" as const)
+                    : ("error" as const),
+                ...((metrics.content ?? "").trim().length === 0
+                  ? {
+                      error: metrics.error ?? "Model finished without producing a response.",
+                    }
+                  : {}),
+              }
+            : metrics;
+        yield* persistRoundPatch({
+          compareId: input.compareId,
+          roundId: input.roundId,
+          targetKey: input.targetKey,
+          patch: settledPatch,
+        }).pipe(Effect.ignore);
+      } else {
         yield* persistRoundPatch({
           compareId: input.compareId,
           roundId: input.roundId,
           targetKey: input.targetKey,
           patch: {
             status: "error",
-            error: "Model response timed out.",
+            error: "Model run ended without readable metrics.",
           },
         }).pipe(Effect.ignore);
       }

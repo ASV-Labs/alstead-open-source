@@ -71,7 +71,7 @@ describe("pi inference gateway provider", () => {
     assert.notInclude(launch.args.join(" "), "gateway-secret");
     assert.equal(launch.env[ALSTEAD_GATEWAY_URL_ENV], "http://127.0.0.1:43123/inference/rtx/v1");
     assert.equal(launch.env[ALSTEAD_GATEWAY_TOKEN_ENV], "gateway-secret");
-    assert.equal(launch.env[ALSTEAD_GATEWAY_PROVIDER_ENV], "t3-rtx");
+    assert.equal(launch.env[ALSTEAD_GATEWAY_PROVIDER_ENV], "alstead-rtx");
     assert.deepEqual(JSON.parse(launch.env[ALSTEAD_GATEWAY_MODELS_ENV]!), [
       {
         id: "GLM-5.3-Flash",

@@ -181,6 +181,7 @@ export interface HaloVoiceState {
   readonly muted: boolean;
   readonly level: number;
   readonly outputLevel: number;
+  readonly micLabel: string | null;
   readonly transcript: string | null;
   readonly detail: string | null;
   readonly receipt: string | null;
@@ -195,6 +196,7 @@ const INITIAL_VOICE_STATE: HaloVoiceState = {
   muted: false,
   level: 0,
   outputLevel: 0,
+  micLabel: null,
   transcript: null,
   detail: null,
   receipt: null,
@@ -2058,6 +2060,9 @@ export function useHaloVoiceSession(
             runtimeMode,
             interactionMode: "default",
             dispatchMode: "auto",
+            // Hands-free HALO voice commands run without a blocking consent modal,
+            // so explicitly opt out of attaching personal memories on cloud turns.
+            includeMemoryIds: [],
             ...(bootstrapCreate ? { bootstrap: { createThread: bootstrapCreate } } : {}),
           },
         });
@@ -3028,6 +3033,8 @@ export function useHaloVoiceSession(
             return;
           }
           stream = media;
+          const activeTrackLabel = media.getAudioTracks()[0]?.label?.trim() || null;
+          updateVoiceState({ micLabel: activeTrackLabel });
 
           for (const track of media.getAudioTracks()) {
             const onTrackEnded = () => {

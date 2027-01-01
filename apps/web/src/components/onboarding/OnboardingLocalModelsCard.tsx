@@ -2,6 +2,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   selectBestModelForUseCase,
+  WS_METHODS,
   type EnvironmentId,
   type LocalModelEntry,
   type LocalModelFit,
@@ -11,6 +12,7 @@ import {
   type LocalModelUseCaseFilter,
 } from "@alstead/contracts";
 import {
+  createEnvironmentRpcCommand,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@alstead/client-runtime/state/runtime";
@@ -25,10 +27,13 @@ import {
   ExternalLinkIcon,
   FilmIcon,
   ImageIcon,
+  Loader2Icon,
+  RefreshCwIcon,
   SparklesIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { connectionAtomRuntime } from "../../connection/runtime";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -36,7 +41,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 
-const OLLAMA_DOWNLOAD_URL = "https://ollama.com/download";
+const localModelsSetupOllamaCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "local-models:setup-ollama",
+  tag: WS_METHODS.localModelsSetupOllama,
+});
 const GIB = 1024 ** 3;
 
 function formatTokPerSecRange(
@@ -186,10 +194,12 @@ function OnboardingLocalModelsCardBody({
   readonly testOverrides?: OnboardingLocalModelsCardTestOverrides | undefined;
 }) {
   const startPull = useAtomCommand(serverEnvironment.localModelsPull, { reportFailure: false });
+  const setupOllamaCmd = useAtomCommand(localModelsSetupOllamaCommand, { reportFailure: false });
 
   const [expanded, setExpanded] = useState(false);
   const [useCase, setUseCase] = useState<LocalModelUseCaseFilter>("coding");
   const [actionError, setActionError] = useState<string | null>(null);
+  const [settingUpOllama, setSettingUpOllama] = useState(false);
   const [copiedTag, setCopiedTag] = useState<string | null>(null);
 
   const data = scanData;
@@ -198,6 +208,8 @@ function OnboardingLocalModelsCardBody({
     activePulls.map((pull) => [pull.tag, pull]),
   );
   const anyPulling = activePulls.some((pull) => pull.status === "pulling");
+  const ollamaRunning = data?.ollama.status === "running";
+  const ollamaInstalledOnDisk = data?.ollama.installedOnDisk === true;
 
   const wasPulling = useRef(false);
 
@@ -214,20 +226,39 @@ function OnboardingLocalModelsCardBody({
     wasPulling.current = anyPulling;
   }, [anyPulling, refreshScan, testOverrides?.scan]);
 
+  // Auto-detect Ollama coming online when the user returns to the window or while expanded.
+  useEffect(() => {
+    if (testOverrides?.scan !== undefined || !hasLocalModelsRpc || ollamaRunning) return;
+    const onFocusOrVisible = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        refreshScan();
+      }
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    const pollId = expanded ? setInterval(refreshScan, 4000) : null;
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      if (pollId !== null) clearInterval(pollId);
+    };
+  }, [expanded, hasLocalModelsRpc, ollamaRunning, refreshScan, testOverrides?.scan]);
+
   const installedCount = useMemo(() => {
     if (!data) return 0;
     return (
       data.ollama.installed.length +
       (data.lmStudio.installed?.length ?? 0) +
+      (data.llamaCpp?.installed.length ?? 0) +
       (data.mlx?.installed.length ?? 0)
     );
   }, [data]);
 
-  const ollamaRunning = data?.ollama.status === "running";
   const localReady =
     data !== null &&
     ((ollamaRunning && data.ollama.installed.length > 0) ||
       (data.lmStudio.status === "running" && (data.lmStudio.installed?.length ?? 0) > 0) ||
+      (data.llamaCpp?.status === "running" && data.llamaCpp.installed.length > 0) ||
       (data.mlx?.installed.length ?? 0) > 0);
 
   const bestPick: LocalModelEntry | null = useMemo(
@@ -235,6 +266,35 @@ function OnboardingLocalModelsCardBody({
       data ? selectBestModelForUseCase(data.models, useCase, data.hardware.freeDiskBytes) : null,
     [data, useCase],
   );
+
+  const ensureOllamaReady = useCallback(async (): Promise<boolean> => {
+    if (ollamaRunning) return true;
+    if (!hasLocalModelsRpc) return false;
+    setActionError(null);
+    setSettingUpOllama(true);
+    const result = await setupOllamaCmd({ environmentId, input: {} });
+    setSettingUpOllama(false);
+    refreshScan();
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const err = squashAtomCommandFailure(result);
+        setActionError(
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : "Couldn't install or start Ollama automatically.",
+        );
+      }
+      return false;
+    }
+    if (result.value.status !== "running") {
+      setActionError(
+        result.value.message ??
+          "Ollama was installed but is not responding yet. Click Check again.",
+      );
+      return false;
+    }
+    return true;
+  }, [environmentId, hasLocalModelsRpc, ollamaRunning, refreshScan, setupOllamaCmd]);
 
   const install = useCallback(
     async (tag: string) => {
@@ -244,6 +304,10 @@ function OnboardingLocalModelsCardBody({
       }
       if (!hasLocalModelsRpc) return;
       setActionError(null);
+      if (!ollamaRunning) {
+        const ready = await ensureOllamaReady();
+        if (!ready) return;
+      }
       const result = await startPull({ environmentId, input: { tag } });
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
         const err = squashAtomCommandFailure(result);
@@ -255,7 +319,15 @@ function OnboardingLocalModelsCardBody({
       }
       refreshPulls();
     },
-    [environmentId, hasLocalModelsRpc, refreshPulls, startPull, testOverrides],
+    [
+      ensureOllamaReady,
+      environmentId,
+      hasLocalModelsRpc,
+      ollamaRunning,
+      refreshPulls,
+      startPull,
+      testOverrides,
+    ],
   );
 
   const cancelPull = useCallback(
@@ -284,7 +356,7 @@ function OnboardingLocalModelsCardBody({
     ? data.hardware.unifiedMemory
       ? `${data.hardware.cpuModel} · ${formatGb(data.hardware.totalMemoryBytes)} unified`
       : data.hardware.gpuName
-        ? `${data.hardware.gpuName} · ${formatGb(data.hardware.gpuMemoryBytes)} VRAM`
+        ? `${data.hardware.gpuName} · ${formatGb(data.hardware.gpuMemoryBytes)} VRAM · ${formatGb(data.hardware.totalMemoryBytes)} RAM`
         : `${formatGb(data.hardware.totalMemoryBytes)} RAM`
     : null;
 
@@ -376,16 +448,47 @@ function OnboardingLocalModelsCardBody({
               {!ollamaRunning && bestPick?.runtime !== "diffusers" ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/25 px-3 py-2">
                   <span className="text-muted-foreground">
-                    Install Ollama on this computer for 1-click local model downloads.
+                    {settingUpOllama
+                      ? ollamaInstalledOnDisk
+                        ? "Starting Ollama in the background…"
+                        : "Downloading, verifying, and starting Ollama in-app…"
+                      : ollamaInstalledOnDisk
+                        ? "Ollama is installed on this computer — start it for 1-click model downloads."
+                        : "Install Ollama in-app for 1-click local model downloads (no browser needed)."}
                   </span>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    render={<a href={OLLAMA_DOWNLOAD_URL} target="_blank" rel="noreferrer" />}
-                  >
-                    Install Ollama
-                    <ExternalLinkIcon className="size-3" aria-hidden />
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={!canOperate || settingUpOllama || !hasLocalModelsRpc}
+                      onClick={() => void ensureOllamaReady()}
+                    >
+                      {settingUpOllama ? (
+                        <Loader2Icon className="size-3 animate-spin" aria-hidden />
+                      ) : (
+                        <DownloadIcon className="size-3" aria-hidden />
+                      )}
+                      {settingUpOllama
+                        ? ollamaInstalledOnDisk
+                          ? "Starting…"
+                          : "Installing…"
+                        : ollamaInstalledOnDisk
+                          ? "Start Ollama"
+                          : "Install Ollama"}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={scanPending || settingUpOllama}
+                      onClick={refreshScan}
+                    >
+                      <RefreshCwIcon
+                        className={`size-3 ${scanPending ? "animate-spin" : ""}`}
+                        aria-hidden
+                      />
+                      Check again
+                    </Button>
+                  </div>
                 </div>
               ) : null}
 
@@ -466,11 +569,33 @@ function OnboardingLocalModelsCardBody({
                       <Button
                         size="xs"
                         variant="default"
-                        disabled={!canOperate || !ollamaRunning || bestPick.fit === "too_big"}
+                        disabled={
+                          !canOperate ||
+                          settingUpOllama ||
+                          bestPick.fit === "too_big" ||
+                          (!ollamaRunning && !hasLocalModelsRpc && !testOverrides?.onInstall)
+                        }
+                        title={
+                          bestPick.fit === "too_big"
+                            ? "This model needs more memory than this computer has."
+                            : !ollamaRunning
+                              ? ollamaInstalledOnDisk
+                                ? "Starts Ollama and downloads this model."
+                                : "Installs Ollama in-app and downloads this model."
+                              : undefined
+                        }
                         onClick={() => void install(bestPick.tag)}
                       >
-                        <DownloadIcon className="size-3" aria-hidden />
-                        Install
+                        {settingUpOllama ? (
+                          <Loader2Icon className="size-3 animate-spin" aria-hidden />
+                        ) : (
+                          <DownloadIcon className="size-3" aria-hidden />
+                        )}
+                        {settingUpOllama
+                          ? "Setting up…"
+                          : !ollamaRunning
+                            ? "Set up & Install"
+                            : "Install"}
                       </Button>
                     )}
                   </div>

@@ -100,6 +100,7 @@ export function callAcpMcpTool(
                 "content-type": "application/json",
                 accept: "application/json, text/event-stream",
                 authorization: options.authorization,
+                connection: "close",
                 ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
                 ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
               },
@@ -205,6 +206,7 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
                 "content-type": "application/json",
                 accept: "application/json, text/event-stream",
                 authorization: options.authorization,
+                connection: "close",
                 ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
                 ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
               },
@@ -652,15 +654,22 @@ export async function runPublicMcpCliFastPath(
     return 2;
   }
 
-  const result = await Effect.runPromise(
-    callAcpMcpTool({
-      endpoint: config.endpoint,
-      authorization: config.authorization,
-      tool,
-      arguments: parsedArgs as Record<string, unknown>,
-      ...(deps?.fetchImplementation ? { fetchImplementation: deps.fetchImplementation } : {}),
-    }),
-  );
-  output.write(`${JSON.stringify(result)}\n`);
-  return 0;
+  try {
+    const result = await Effect.runPromise(
+      callAcpMcpTool({
+        endpoint: config.endpoint,
+        authorization: config.authorization,
+        tool,
+        arguments: parsedArgs as Record<string, unknown>,
+        ...(deps?.fetchImplementation ? { fetchImplementation: deps.fetchImplementation } : {}),
+      }),
+    );
+    output.write(`${JSON.stringify(result)}\n`);
+    return 0;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    stderr.write(`${command}: ${message}\n`);
+    if (deps === undefined) process.exitCode = 1;
+    return 1;
+  }
 }

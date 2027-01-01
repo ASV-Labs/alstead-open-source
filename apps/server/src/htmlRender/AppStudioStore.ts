@@ -554,7 +554,10 @@ const make = Effect.gen(function* () {
           title: input.title,
           html: input.html,
           verification: report,
-          changeSummary: "Verified in headless browser",
+          changeSummary:
+            report.status === "passed"
+              ? "Verified in headless browser"
+              : "Saved unverified (headless browser unavailable)",
         });
         const savedVersion = record.versions.find((v) => v.version === record.currentVersion);
         return {

@@ -38,9 +38,9 @@ it("points Codex at the gateway's Responses route with the token only in its env
   expect(launch).toEqual({
     args: [
       "-c",
-      'model_providers.t3-rtx={name="rtx (Alstead Workshop)",base_url="http://t3/inference/rtx/v1",wire_api="responses",env_key="ALSTEAD_GATEWAY_TOKEN"}',
+      'model_providers.alstead-rtx={name="rtx (Alstead Workshop)",base_url="http://t3/inference/rtx/v1",wire_api="responses",env_key="ALSTEAD_GATEWAY_TOKEN"}',
       "-c",
-      'model_provider="t3-rtx"',
+      'model_provider="alstead-rtx"',
       "-c",
       "features.multi_agent=false",
       "-c",

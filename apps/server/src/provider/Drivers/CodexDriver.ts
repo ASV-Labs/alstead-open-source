@@ -25,6 +25,7 @@ import { CodexSettings, ProviderDriverKind } from "@alstead/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { HttpClient } from "effect/http";
@@ -82,6 +83,7 @@ import * as CodexInstallation from "../CodexInstallation.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as HostProcess from "@alstead/shared/HostProcess";
+import { resolveCommandPath } from "@alstead/shared/shell";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("codex");
@@ -182,10 +184,28 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv, Path.Pat
             }),
         ),
       );
+      const expandedBinaryPath = expandHomePath(
+        config.binaryPath,
+        yield* HostProcess.HomeDirectory,
+      );
+      const isDefaultCodexBinary =
+        expandedBinaryPath === "codex" || expandedBinaryPath.toLowerCase() === "codex.exe";
+      const codexInstallationOption = yield* Effect.serviceOption(
+        CodexInstallation.CodexInstallation,
+      );
+      let resolvedBinaryPath = expandedBinaryPath;
+      if (isDefaultCodexBinary && !resolveCommandPath(expandedBinaryPath, processEnv)) {
+        if (Option.isSome(codexInstallationOption)) {
+          const managed = yield* codexInstallationOption.value.resolve().pipe(Effect.option);
+          if (Option.isSome(managed)) {
+            resolvedBinaryPath = managed.value.executablePath;
+          }
+        }
+      }
       const effectiveConfig = {
         ...config,
         enabled,
-        binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
+        binaryPath: resolvedBinaryPath,
         homePath: homeLayout.effectiveHomePath ?? "",
       } satisfies CodexSettings;
       const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
@@ -209,7 +229,10 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv, Path.Pat
           accentColor,
           environment,
           enabled,
-          config,
+          config: {
+            ...config,
+            binaryPath: resolvedBinaryPath,
+          },
         },
         {
           onUsageLimits: (update) => snapshot.applyUsageLimits(update),

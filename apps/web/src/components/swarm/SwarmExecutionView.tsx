@@ -20,6 +20,7 @@ import { Button } from "../ui/button";
 export interface SwarmExecutionViewProps {
   readonly run: SwarmRunRecord;
   readonly cancelling?: boolean;
+  readonly environmentLabels?: ReadonlyMap<string, string>;
   readonly onCancel?: (runId: string) => void | Promise<void>;
   readonly onDismiss?: () => void;
   readonly renderMarkdown?: (text: string) => ReactNode;
@@ -192,7 +193,9 @@ export function SwarmExecutionView(props: SwarmExecutionViewProps) {
                     <div className="mt-0.5 flex flex-wrap items-center gap-1 text-2xs text-muted-foreground">
                       <span className="truncate">{output.model}</span>
                       <span>·</span>
-                      <span className="truncate">{output.environmentId}</span>
+                      <span className="truncate">
+                        {props.environmentLabels?.get(output.environmentId) ?? output.environmentId}
+                      </span>
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">

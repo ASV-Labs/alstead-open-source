@@ -34,6 +34,8 @@ export const PI_T3_MCP_EXTENSION_SOURCE = `\
 import { stripFrontmatter, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 // A namespace import, so a Pi without convertToLlm still loads this extension.
 import * as PiCodingAgent from "@earendil-works/pi-coding-agent";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { Type } from "typebox";
@@ -231,7 +233,7 @@ function createMcpClient(endpoint: string, token: string) {
         {
           protocolVersion: PROTOCOL,
           capabilities: {},
-          clientInfo: { name: "t3-pi-mcp", version: "1.0.0" },
+          clientInfo: { name: "alstead-pi-mcp", version: "1.0.0" },
         },
         signal,
       );
@@ -263,7 +265,154 @@ ${PI_ALSTEAD_GATEWAY_PROVIDER_SNIPPET}
 
 ${PI_T3_CACHE_COMPACTION_SNIPPET}
 
+function registerWindowsPowerShellFallback(pi: ExtensionAPI) {
+  if (process.platform !== "win32") return;
+  const pathEnv = process.env.PATH ?? process.env.Path ?? "";
+  const pathDirs = pathEnv
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  const localAppData = process.env.LOCALAPPDATA ?? "";
+  const programFiles = process.env.ProgramFiles ?? "C:\\\\Program Files";
+  const programFilesX86 = process.env["ProgramFiles(x86)"] ?? "C:\\\\Program Files (x86)";
+  const candidateBashPaths = [
+    ...pathDirs.map((dir) => NodePath.join(dir, "bash.exe")),
+    NodePath.join(programFiles, "Git", "bin", "bash.exe"),
+    NodePath.join(programFiles, "Git", "usr", "bin", "bash.exe"),
+    NodePath.join(programFilesX86, "Git", "bin", "bash.exe"),
+    NodePath.join(programFilesX86, "Git", "usr", "bin", "bash.exe"),
+    ...(localAppData
+      ? [
+          NodePath.join(localAppData, "Programs", "Git", "bin", "bash.exe"),
+          NodePath.join(localAppData, "Programs", "Git", "usr", "bin", "bash.exe"),
+        ]
+      : []),
+  ];
+  const foundBash = candidateBashPaths.find((candidate) => {
+    try {
+      return NodeFS.existsSync(candidate);
+    } catch {
+      return false;
+    }
+  });
+  if (foundBash) {
+    // Git for Windows adds Git\\cmd (git.exe) to PATH but often omits Git\\bin (bash.exe).
+    // Prepend the discovered bash.exe directory so Pi's built-in bash tool resolves it cleanly.
+    const bashDir = NodePath.dirname(foundBash);
+    const alreadyOnPath = pathDirs.some((dir) => dir.toLowerCase() === bashDir.toLowerCase());
+    if (!alreadyOnPath) {
+      const updatedPath = pathEnv ? bashDir + ";" + pathEnv : bashDir;
+      process.env.PATH = updatedPath;
+      if ("Path" in process.env) process.env.Path = updatedPath;
+    }
+    return;
+  }
+
+  const MAX_OUTPUT_BYTES = 128 * 1024;
+  pi.registerTool({
+    name: "bash",
+    label: "PowerShell",
+    description:
+      "Execute a Windows PowerShell command in the workspace directory (native Windows fallback when Git Bash is not installed).",
+    parameters: Type.Object({
+      command: Type.String({ description: "PowerShell command to execute" }),
+      timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (default 120)" })),
+    }),
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const input = (params ?? {}) as { readonly command?: unknown; readonly timeout?: unknown };
+      const command = typeof input.command === "string" ? input.command : "";
+      if (command.trim().length === 0) {
+        return {
+          content: [{ type: "text", text: "Command must be a non-empty string." }],
+          isError: true,
+        };
+      }
+      const timeoutSec =
+        typeof input.timeout === "number" && Number.isFinite(input.timeout) && input.timeout > 0
+          ? Math.min(input.timeout, 600)
+          : 120;
+      const cwd =
+        (ctx as { readonly cwd?: string } | undefined)?.cwd && typeof (ctx as { readonly cwd?: string }).cwd === "string"
+          ? (ctx as { readonly cwd?: string }).cwd
+          : process.cwd();
+
+      return await new Promise((resolve) => {
+        const psScript = \`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \${command}\`;
+        const child = NodeChildProcess.spawn(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", psScript],
+          { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let output = "";
+        let truncated = false;
+        const append = (chunk: Buffer) => {
+          if (truncated) return;
+          const text = chunk.toString("utf8");
+          if (Buffer.byteLength(output, "utf8") + Buffer.byteLength(text, "utf8") > MAX_OUTPUT_BYTES) {
+            output += text.slice(0, Math.max(0, MAX_OUTPUT_BYTES - output.length)) + "\\n[output truncated]";
+            truncated = true;
+            return;
+          }
+          output += text;
+        };
+        child.stdout?.on("data", append);
+        child.stderr?.on("data", append);
+
+        const killTree = () => {
+          if (child.pid !== undefined) {
+            try {
+              NodeChildProcess.spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+                windowsHide: true,
+                stdio: "ignore",
+              });
+            } catch {
+              try {
+                child.kill("SIGKILL");
+              } catch {
+                // ignore
+              }
+            }
+          }
+        };
+
+        let timedOut = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          killTree();
+        }, timeoutSec * 1000);
+
+        const onAbort = () => killTree();
+        signal?.addEventListener("abort", onAbort, { once: true });
+
+        child.on("error", (err) => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+          resolve({
+            content: [{ type: "text", text: \`PowerShell failed to start: \${err.message}\` }],
+            isError: true,
+          });
+        });
+
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+          const trimmed = output.trimEnd();
+          const summary = timedOut
+            ? \`Command timed out after \${timeoutSec}s.\${trimmed ? "\\n" + trimmed : ""}\`
+            : trimmed || \`(exit code \${code ?? 0})\`;
+          resolve({
+            content: [{ type: "text", text: summary }],
+            details: { exitCode: code ?? 0, shell: "powershell" },
+            ...(timedOut || (code !== null && code !== 0) ? { isError: true } : {}),
+          });
+        });
+      });
+    },
+  });
+}
+
 export default async function t3McpExtension(pi: ExtensionAPI) {
+  registerWindowsPowerShellFallback(pi);
   registerT3GatewayProvider(pi);
   registerT3CacheCompaction(pi);
   // Keep skill chips in the request. Pi expands only one leading /skill:
@@ -474,11 +623,15 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   // A lean session lists no HTML render tools, so it gets the text without the visuals section.
   const instructions =
     env(TOOL_PROFILE_ENV) === "lean" ? LEAN_ORCHESTRATION_INSTRUCTIONS : ORCHESTRATION_INSTRUCTIONS;
+  const windowsInstructions =
+    process.platform === "win32"
+      ? "\\n\\nWindows host notes: You are running on native Windows (PowerShell). Always use PowerShell or Node.js commands — never POSIX-only commands such as 'ls -la && cat ...' or 'true'. Write source files with UTF-8 encoding without BOM and LF line endings."
+      : "";
   // Deliver orchestration guidance through pi's real system-prompt channel.
   // Wrapping the first user message instead would stop it from starting
   // with "/" and silently break slash-command expansion.
   pi.on("before_agent_start", (event) => ({
-    systemPrompt: event.systemPrompt + "\\n\\n" + instructions,
+    systemPrompt: event.systemPrompt + "\\n\\n" + instructions + windowsInstructions,
   }));
 }
 `;

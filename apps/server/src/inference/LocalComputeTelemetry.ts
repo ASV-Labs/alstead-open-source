@@ -3314,6 +3314,13 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           const runCategoriesForModel = Effect.gen(function* () {
             for (const category of remainingCategories) {
               if (controller.signal.aborted) break;
+              const categoryTimeoutMs =
+                category === "coding" || category === "tools" || category === "long_doc"
+                  ? Math.max(
+                      benchmarkTimeoutMs,
+                      tokensPerSecond !== null && tokensPerSecond < 12 ? 150_000 : 90_000,
+                    )
+                  : benchmarkTimeoutMs;
               const catOutcome = yield* Effect.promise((fiberSignal) => {
                 const combined = AbortSignal.any([controller.signal, fiberSignal]);
                 return runCategoryBenchmark({
@@ -3326,7 +3333,7 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
                   nowMs,
                 });
               }).pipe(
-                Effect.timeoutOption(Duration.millis(benchmarkTimeoutMs)),
+                Effect.timeoutOption(Duration.millis(categoryTimeoutMs)),
                 Effect.map((opt) =>
                   Option.isSome(opt)
                     ? opt.value
@@ -3335,10 +3342,10 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
                           category,
                           status: "error" as const,
                           score: null,
-                          durationMs: benchmarkTimeoutMs,
+                          durationMs: categoryTimeoutMs,
                           tokensPerSecond: null,
                           ttftMs: null,
-                          detail: `Category timed out after ${Math.max(1, Math.round(benchmarkTimeoutMs / 1000))}s.`,
+                          detail: `Category timed out after ${Math.max(1, Math.round(categoryTimeoutMs / 1000))}s.`,
                         },
                       },
                 ),

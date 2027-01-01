@@ -1050,7 +1050,7 @@ export const makeHaloService = (
   Effect.gen(function* () {
     // oxlint-disable-next-line t3code/no-global-process-runtime -- injectable via options.platform for tests; falls back to host OS at runtime.
     const platform = options.platform ?? process.platform;
-    const supported = platform === "darwin";
+    const supported = platform === "darwin" || platform === "win32";
     const nowMs = options.now ?? Date.now;
     const nowDate = options.nowDate ?? (() => new Date(nowMs()));
     const observeDelayMs = options.observeDelayMs ?? 150;
@@ -1076,7 +1076,7 @@ export const makeHaloService = (
       backgroundHands = options.hands;
       splitHands = new SplitHands({ focus: focusHands, background: backgroundHands });
     } else {
-      const binPath = options.helperPath ?? resolveHaloHandsBinaryPath();
+      const binPath = options.helperPath ?? resolveHaloHandsBinaryPath({ platform });
       pool = new HandsPool({ binPath });
       focusHands = pool.focus;
       backgroundHands = pool.background;
@@ -1537,7 +1537,7 @@ export const makeHaloService = (
       if (!supported) {
         throw new HaloError({
           code: "unsupported_platform",
-          message: `HALO desktop control requires macOS (current platform: ${platform}).`,
+          message: `HALO desktop control requires macOS or Windows (current platform: ${platform}).`,
         });
       }
       if (!isHelperAvailable()) {
@@ -1598,7 +1598,9 @@ export const makeHaloService = (
         throw new HaloError({
           code: "permission_denied",
           message:
-            "macOS Accessibility permission is required for HALO actions. Grant Accessibility in System Settings.",
+            platform === "darwin"
+              ? "macOS Accessibility permission is required for HALO actions. Grant Accessibility in System Settings."
+              : "Windows UI Automation access is unavailable for HALO actions. Restart the HALO native helper and check Windows security settings.",
         });
       }
     };
@@ -3071,7 +3073,10 @@ export const makeHaloService = (
           if (!permissions.accessibility) missingPermissions.push("Accessibility");
           if (!permissions.screenRecording) missingPermissions.push("Screen Recording");
           if (missingPermissions.length > 0) {
-            const msg = `HALO requires macOS ${missingPermissions.join(" and ")} permission before arming.`;
+            const msg =
+              platform === "darwin"
+                ? `HALO requires macOS ${missingPermissions.join(" and ")} permission before arming.`
+                : `HALO requires ${missingPermissions.join(" and ")} access from the native helper before arming.`;
             lastError = msg;
             emitState();
             throw new HaloError({
@@ -3584,14 +3589,24 @@ export const makeHaloService = (
       }
     };
 
-    const NAV_SHORTCUT_MAP = {
-      back: { combo: "cmd+[", label: "Went back" },
-      forward: { combo: "cmd+]", label: "Went forward" },
-      refresh: { combo: "cmd+r", label: "Refreshed page" },
-      new_tab: { combo: "cmd+t", label: "Opened new tab" },
-      zoom_in: { combo: "cmd+=", label: "Zoomed in" },
-      zoom_out: { combo: "cmd+-", label: "Zoomed out" },
-    } as const;
+    const NAV_SHORTCUT_MAP =
+      platform === "win32"
+        ? ({
+            back: { combo: "alt+left", label: "Went back" },
+            forward: { combo: "alt+right", label: "Went forward" },
+            refresh: { combo: "f5", label: "Refreshed page" },
+            new_tab: { combo: "ctrl+t", label: "Opened new tab" },
+            zoom_in: { combo: "ctrl+=", label: "Zoomed in" },
+            zoom_out: { combo: "ctrl+-", label: "Zoomed out" },
+          } as const)
+        : ({
+            back: { combo: "cmd+[", label: "Went back" },
+            forward: { combo: "cmd+]", label: "Went forward" },
+            refresh: { combo: "cmd+r", label: "Refreshed page" },
+            new_tab: { combo: "cmd+t", label: "Opened new tab" },
+            zoom_in: { combo: "cmd+=", label: "Zoomed in" },
+            zoom_out: { combo: "cmd+-", label: "Zoomed out" },
+          } as const);
 
     const runLocalProcedure: HaloServiceShape["runLocalProcedure"] = (input, ctx) => {
       if (
@@ -6131,7 +6146,7 @@ export const makeHaloService = (
         if (!supported) {
           return yield* new HaloError({
             code: "unsupported_platform",
-            message: `HALO desktop control requires macOS (current platform: ${platform}).`,
+            message: `HALO desktop control requires macOS or Windows (current platform: ${platform}).`,
           });
         }
         if (!isHelperAvailable()) {

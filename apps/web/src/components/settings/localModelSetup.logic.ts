@@ -267,14 +267,14 @@ export interface LocalModelSetupPlan {
 
 /**
  * The model slug a linked agent lists: Pi and OpenCode name the server's models under their
- * managed `t3-<server>` provider, Codex lists them by their own ids.
+ * managed `alstead-<server>` provider, Codex lists them by their own ids.
  */
 export function linkedModelSlug(
   driver: ProviderDriverKind,
   serverId: InferenceServerId,
   modelId: string,
 ): string {
-  return driver === "codex" ? modelId : `t3-${serverId}/${modelId}`;
+  return driver === "codex" ? modelId : `alstead-${serverId}/${modelId}`;
 }
 
 /**
@@ -446,11 +446,14 @@ export function knownServerModelIds(
   id: InferenceServerId,
   selections: ReadonlyArray<{ readonly model: string } | null | undefined>,
 ): ReadonlySet<string> {
-  const prefix = `t3-${id}/`;
+  const prefixes = [`alstead-${id}/`, `t3-${id}/`];
   return new Set(
-    selections.flatMap((selection) =>
-      selection?.model.startsWith(prefix) ? [selection.model.slice(prefix.length)] : [],
-    ),
+    selections.flatMap((selection) => {
+      const model = selection?.model;
+      if (!model) return [];
+      const matched = prefixes.find((prefix) => model.startsWith(prefix));
+      return matched ? [model.slice(matched.length)] : [];
+    }),
   );
 }
 

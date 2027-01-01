@@ -332,6 +332,7 @@ import {
   LocalModelPullState,
   LocalModelsCancelPullResult,
   LocalModelsScanResult,
+  LocalModelsSetupOllamaResult,
   LocalModelsTrendingInput,
   LocalModelsTrendingResult,
   LocalModelTagInput,
@@ -659,6 +660,7 @@ export const WS_METHODS = {
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
   serverGetHostResources: "server.getHostResources",
   localModelsScan: "localModels.scan",
+  localModelsSetupOllama: "localModels.setupOllama",
   localModelsPull: "localModels.pull",
   localModelsCancelPull: "localModels.cancelPull",
   localModelsPullStatus: "localModels.pullStatus",
@@ -1113,6 +1115,12 @@ const WsServerGetHostResourcesRpc = Rpc.make(WS_METHODS.serverGetHostResources, 
 const WsLocalModelsScanRpc = Rpc.make(WS_METHODS.localModelsScan, {
   payload: Schema.Struct({}),
   success: LocalModelsScanResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsLocalModelsSetupOllamaRpc = Rpc.make(WS_METHODS.localModelsSetupOllama, {
+  payload: Schema.Struct({}),
+  success: LocalModelsSetupOllamaResult,
   error: EnvironmentAuthorizationError,
 });
 
@@ -2411,6 +2419,7 @@ export const WsWorkspaceRpcGroup = RpcGroup.make(
 /** The Board, Board sync, Local models and Morning Brief. */
 export const WsWorkshopRpcGroup = RpcGroup.make(
   WsLocalModelsScanRpc,
+  WsLocalModelsSetupOllamaRpc,
   WsLocalModelsPullRpc,
   WsLocalModelsCancelPullRpc,
   WsLocalModelsPullStatusRpc,

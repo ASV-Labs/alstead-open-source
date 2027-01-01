@@ -49,7 +49,7 @@ it("adds the managed provider to the user's config overlay without writing the t
     model: "local/glm",
     provider: {
       local: { npm: "@ai-sdk/openai-compatible" },
-      "t3-rtx": {
+      "alstead-rtx": {
         npm: "@ai-sdk/openai-compatible",
         name: "rtx (Alstead Workshop)",
         options: {
@@ -95,10 +95,10 @@ it("caps default and oversized output limits so Ollama models never trigger an i
   );
   const parsed = JSON.parse(env.OPENCODE_CONFIG_CONTENT!) as {
     provider: {
-      "t3-ollama": { models: Record<string, { limit?: { context: number; output: number } }> };
+      "alstead-ollama": { models: Record<string, { limit?: { context: number; output: number } }> };
     };
   };
-  const models = parsed.provider["t3-ollama"].models;
+  const models = parsed.provider["alstead-ollama"].models;
 
   expect(models["qwen3.5:9b"]?.limit).toEqual({ context: 32768, output: 8192 });
   expect(32768 - models["qwen3.5:9b"]!.limit!.output).toBeGreaterThanOrEqual(24576);
@@ -129,7 +129,7 @@ it("advertises image modalities and attachment support for vision-capable local 
   );
   const parsed = JSON.parse(env.OPENCODE_CONFIG_CONTENT!) as {
     provider: {
-      "t3-ollama": {
+      "alstead-ollama": {
         models: Record<
           string,
           {
@@ -140,7 +140,7 @@ it("advertises image modalities and attachment support for vision-capable local 
       };
     };
   };
-  const models = parsed.provider["t3-ollama"].models;
+  const models = parsed.provider["alstead-ollama"].models;
   expect(models["qwen3-vl:8b"]?.attachment).toBe(true);
   expect(models["qwen3-vl:8b"]?.modalities).toEqual({
     input: ["text", "image"],
@@ -218,7 +218,7 @@ it.effect("a shared process holds an instance credential; a thread's process use
 it("the status says what reaches the server through the gateway, or why not", () => {
   expect(openCodeGatewayStatusNote(undefined, false)).toBeUndefined();
   expect(openCodeGatewayStatusNote({ managed: true, server }, false)).toBe(
-    "t3-rtx offers 2 models through Alstead Workshop's gateway.",
+    "alstead-rtx offers 2 models through Alstead Workshop's gateway.",
   );
   expect(
     openCodeGatewayStatusNote({ managed: false, reason: "Model server rtx is off." }, false),
@@ -242,9 +242,9 @@ it("filters cloud opencode/* and opencode-go/* models out of local gateway OpenC
     capabilities: createModelCapabilities({ optionDescriptors: [] }),
   });
   const catalog: ReadonlyArray<ServerProviderModel> = [
-    model("t3-ollama/qwen3-coder:30b", "qwen3-coder:30b"),
-    model("t3-ollama/gemma4:26b", "gemma4:26b"),
-    model("t3-other/llama3:8b", "llama3:8b"),
+    model("alstead-ollama/qwen3-coder:30b", "qwen3-coder:30b"),
+    model("alstead-ollama/gemma4:26b", "gemma4:26b"),
+    model("alstead-other/llama3:8b", "llama3:8b"),
     model("opencode/big-pickle", "Big Pickle"),
     model("opencode-go/glm-5", "GLM-5"),
     model("anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5"),
@@ -255,15 +255,15 @@ it("filters cloud opencode/* and opencode-go/* models out of local gateway OpenC
     models: [{ id: "qwen3-coder:30b" }, { id: "gemma4:26b" }],
   };
 
-  // Managed local gateway instance surfaces ONLY t3-ollama/* models.
+  // Managed local gateway instance surfaces ONLY alstead-ollama/* models.
   const filtered = filterOpenCodeGatewayModels(
     catalog,
     { managed: true, server: ollamaServer },
     false,
   );
   expect(filtered.map((entry) => entry.slug)).toEqual([
-    "t3-ollama/qwen3-coder:30b",
-    "t3-ollama/gemma4:26b",
+    "alstead-ollama/qwen3-coder:30b",
+    "alstead-ollama/gemma4:26b",
   ]);
 
   // Offline local-only instance exposes zero cloud models while waiting for its server.

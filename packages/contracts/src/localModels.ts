@@ -111,6 +111,7 @@ export const LocalModelsScanResult = Schema.Struct({
   hardware: LocalModelsHardware,
   ollama: Schema.Struct({
     status: LocalModelsEngineStatus,
+    installedOnDisk: Schema.optional(Schema.Boolean),
     version: Schema.NullOr(Schema.String),
     installed: Schema.Array(LocalModelsInstalledWeight),
   }),
@@ -118,6 +119,13 @@ export const LocalModelsScanResult = Schema.Struct({
     status: LocalModelsEngineStatus,
     installed: Schema.optional(Schema.Array(LocalModelsInstalledWeight)),
   }),
+  llamaCpp: Schema.optional(
+    Schema.Struct({
+      status: LocalModelsEngineStatus,
+      baseUrl: Schema.NullOr(Schema.String),
+      installed: Schema.Array(LocalModelsInstalledWeight),
+    }),
+  ),
   mlx: Schema.optional(
     Schema.Struct({
       status: LocalModelsEngineStatus,
@@ -128,6 +136,14 @@ export const LocalModelsScanResult = Schema.Struct({
   recommendedTag: Schema.NullOr(Schema.String),
 });
 export type LocalModelsScanResult = typeof LocalModelsScanResult.Type;
+
+export const LocalModelsSetupOllamaResult = Schema.Struct({
+  status: Schema.Literals(["running", "installed", "failed"]),
+  installedOnDisk: Schema.Boolean,
+  version: Schema.NullOr(Schema.String),
+  message: Schema.NullOr(Schema.String),
+});
+export type LocalModelsSetupOllamaResult = typeof LocalModelsSetupOllamaResult.Type;
 
 export const LocalModelTagInput = Schema.Struct({
   tag: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
@@ -194,6 +210,8 @@ export type PopularTrendingModel = typeof PopularTrendingModel.Type;
 
 export const LocalModelsTrendingInput = Schema.Struct({
   forceRefresh: Schema.optional(Schema.Boolean),
+  task: Schema.optional(LocalModelUseCaseFilter),
+  includeUncensored: Schema.optional(Schema.Boolean),
 });
 export type LocalModelsTrendingInput = typeof LocalModelsTrendingInput.Type;
 

@@ -1921,6 +1921,7 @@ export default function ChatView(props: ChatViewProps) {
   });
 
   const [compareSession, setCompareSession] = useState<CompareSessionState | null>(null);
+  const swarmUiState = useAtomValue(swarmModeUiStateAtom(routeThreadKey));
   const [selectingCompareWinnerKey, setSelectingCompareWinnerKey] = useState<string | null>(null);
   const [clusterCapacityNotice, setClusterCapacityNotice] = useState<ClusterCapacityNotice | null>(
     null,
@@ -4379,14 +4380,17 @@ export default function ChatView(props: ChatViewProps) {
   const [dockedDraftHeroThreadKey, setDockedDraftHeroThreadKey] = useState<string | null>(null);
   const draftHeroDockRequested =
     activeThreadKey !== null && dockedDraftHeroThreadKey === activeThreadKey;
-  const isDraftHeroState = resolveDraftHeroState({
-    isLocalDraftThread,
-    hasTimelineEntries: timelineEntries.length > 0,
-    isWorking,
-    draftHeroDockRequested,
-    backgroundSubmissionPending,
-    hasWorktreeSetupCard: worktreeSetup !== null,
-  });
+  const isDraftHeroState =
+    compareSession === null &&
+    swarmUiState.activeRun === null &&
+    resolveDraftHeroState({
+      isLocalDraftThread,
+      hasTimelineEntries: timelineEntries.length > 0,
+      isWorking,
+      draftHeroDockRequested,
+      backgroundSubmissionPending,
+      hasWorktreeSetupCard: worktreeSetup !== null,
+    });
   const draftHeroTransition = useDraftHeroLayoutTransition(
     isDraftHeroState,
     panelAnimationsActive,
@@ -11450,7 +11454,6 @@ export default function ChatView(props: ChatViewProps) {
   // Compare Models, Swarm Mode & Overnight handlers
   // ------------------------------------------------------------------
   const compareDraftState = useAtomValue(compareDraftStateAtom(routeThreadKey));
-  const swarmUiState = useAtomValue(swarmModeUiStateAtom(routeThreadKey));
   const compareStreaming = hasCompareStreamingResponses(compareSession);
 
   useEffect(() => {
@@ -11540,19 +11543,30 @@ export default function ChatView(props: ChatViewProps) {
     (enabled: boolean) => {
       if (enabled) {
         setMultipleModelSelections(null);
-        const seedTarget: CompareTarget = {
-          instanceId:
-            selectedProviderEntry?.instanceId ??
-            activeThread?.modelSelection.instanceId ??
-            ProviderInstanceId.make("codex"),
-          model: activeThread?.modelSelection.model ?? DEFAULT_MODEL,
-          ...(selectedProviderEntry ? { driverKind: selectedProviderEntry.driverKind } : {}),
-        };
-        appAtomRegistry.update(compareDraftStateAtom(routeThreadKey), (prev) => ({
-          ...prev,
-          compareMode: true,
-          targets: prev.targets.length > 0 ? prev.targets : [seedTarget],
-        }));
+        const resolvedModel =
+          activeThread?.modelSelection.model?.trim() ||
+          selectedProviderEntry?.models[0]?.slug?.trim() ||
+          DEFAULT_MODEL;
+        const seedTarget: CompareTarget | null =
+          resolvedModel.length > 0
+            ? {
+                instanceId:
+                  selectedProviderEntry?.instanceId ??
+                  activeThread?.modelSelection.instanceId ??
+                  ProviderInstanceId.make("codex"),
+                model: resolvedModel,
+                ...(selectedProviderEntry ? { driverKind: selectedProviderEntry.driverKind } : {}),
+              }
+            : null;
+        appAtomRegistry.update(compareDraftStateAtom(routeThreadKey), (prev) => {
+          const validExisting = prev.targets.filter((target) => target.model.trim().length > 0);
+          return {
+            ...prev,
+            compareMode: true,
+            targets:
+              validExisting.length > 0 ? validExisting : seedTarget !== null ? [seedTarget] : [],
+          };
+        });
       } else {
         appAtomRegistry.update(compareDraftStateAtom(routeThreadKey), (prev) => ({
           ...prev,
@@ -12822,7 +12836,14 @@ export default function ChatView(props: ChatViewProps) {
             {/* Messages Wrapper */}
             <div className="scene-see-through relative flex min-h-0 flex-1 flex-col bg-background">
               {compareSession !== null || swarmUiState.activeRun !== null ? (
-                <div className="z-10 max-h-[55%] shrink-0 overflow-y-auto scrollbar-gutter-both border-b border-border/70 px-4 py-3 sm:px-6">
+                <div
+                  className={cn(
+                    "z-10 overflow-y-auto scrollbar-gutter-both px-4 py-3 sm:px-6",
+                    displayedTimeline.entries.length === 0
+                      ? "min-h-0 flex-1 pb-6"
+                      : "max-h-[55%] shrink-0 border-b border-border/70",
+                  )}
+                >
                   <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-3">
                     {compareSession !== null ? (
                       <InlineComparePanel
@@ -12838,6 +12859,14 @@ export default function ChatView(props: ChatViewProps) {
                       <SwarmExecutionView
                         run={swarmUiState.activeRun}
                         cancelling={swarmCancelling}
+                        environmentLabels={
+                          new Map(
+                            Array.from(environmentById.entries()).map(([id, env]) => [
+                              id,
+                              env.label,
+                            ]),
+                          )
+                        }
                         onCancel={handleCancelSwarm}
                         onDismiss={() => {
                           appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({

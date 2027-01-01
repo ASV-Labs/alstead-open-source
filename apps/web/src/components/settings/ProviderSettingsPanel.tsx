@@ -4,6 +4,7 @@ import {
   AuthSettingsWriteScope,
   AuthProvidersManageScope,
   AuthOrchestrationReadScope,
+  AuthTerminalOperateScope,
 } from "@alstead/contracts";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { useAtomValue } from "@effect/atom-react";
@@ -35,7 +36,7 @@ import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
 import * as Result from "effect/Result";
-import { PlusIcon } from "lucide-react";
+import { PlusIcon, TerminalIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
@@ -98,6 +99,8 @@ import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetup
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
+import { resolveOnboardingProviderInstallCommand } from "../../onboarding/providerReadiness.logic";
+import { AgentInstallTerminal, type AgentTerminalSession } from "../onboarding/WelcomeWizard";
 import { providerClients } from "./providerDriverMeta";
 import { searchableSetting } from "./settingsSearch";
 import {
@@ -588,7 +591,12 @@ export function EnvironmentProviderSettings({
   // Older servers decode an unknown providerInstances key away, so sending
   // a project override patch would silently do nothing. Hide the switch
   // instead of offering a control that can never take effect.
-  const serverCapabilities = useServerConfigs().get(environmentId)?.environment.capabilities;
+  const serverConfig = useServerConfigs().get(environmentId) ?? null;
+  const serverCapabilities = serverConfig?.environment.capabilities;
+  const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
+  const [installTerminalSession, setInstallTerminalSession] = useState<AgentTerminalSession | null>(
+    null,
+  );
   const supportsProjectProviderOverrides =
     serverCapabilities?.projectProviderInstanceOverrides === true;
   const supportsLocalInference = serverCapabilities?.localInference === true;
@@ -1016,30 +1024,144 @@ export function EnvironmentProviderSettings({
               readOnly={readOnly}
               onEnable={() => updateProviderInstance(row, { ...row.instance, enabled: true })}
             />
-          ) : mode === "editor" &&
-            row.driver === "codex" &&
-            readCodexSetupMode(row.instance.config) === "managed" ? (
-            <CodexSetupSection
-              environmentId={environmentId}
-              instanceId={row.instanceId}
-              provider={liveProvider}
-              mode={readCodexSetupMode(row.instance.config)}
-              enabled={resolveProviderInstanceEnabled(row.instance)}
-              readOnly={readOnly}
-              onModeChange={(setupMode) =>
-                updateProviderInstance(row, {
-                  ...row.instance,
-                  enabled: true,
-                  config: {
-                    ...(row.instance.config !== null && typeof row.instance.config === "object"
-                      ? row.instance.config
-                      : {}),
+          ) : mode === "editor" && row.driver === "codex" ? (
+            <div className="divide-y divide-border/50">
+              <CodexSetupSection
+                environmentId={environmentId}
+                instanceId={row.instanceId}
+                provider={liveProvider}
+                mode={readCodexSetupMode(row.instance.config)}
+                enabled={resolveProviderInstanceEnabled(row.instance)}
+                readOnly={readOnly}
+                onModeChange={(setupMode) =>
+                  updateProviderInstance(row, {
+                    ...row.instance,
                     enabled: true,
-                    setupMode,
-                  },
-                })
-              }
-            />
+                    config: {
+                      ...(row.instance.config !== null && typeof row.instance.config === "object"
+                        ? row.instance.config
+                        : {}),
+                      enabled: true,
+                      setupMode,
+                    },
+                  })
+                }
+              />
+              {!readOnly &&
+              readCodexSetupMode(row.instance.config) !== "managed" &&
+              !liveProvider?.installed ? (
+                <SettingsRow
+                  title="Install Codex CLI"
+                  description="Run the official Codex installer in an inline terminal (or switch above to 1-click managed setup)."
+                  control={
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        !canOperateTerminal ||
+                        serverConfig === null ||
+                        installTerminalSession?.providerInstanceId === row.instanceId
+                      }
+                      onClick={() => {
+                        if (!serverConfig) return;
+                        setInstallTerminalSession({
+                          environmentId,
+                          driver: "codex",
+                          providerInstanceId: row.instanceId,
+                          cwd: serverConfig.cwd,
+                          command: resolveOnboardingProviderInstallCommand(
+                            "codex",
+                            serverConfig.environment.platform.os,
+                          ),
+                          keybindings: serverConfig.keybindings,
+                        });
+                      }}
+                    >
+                      <TerminalIcon className="size-3.5" aria-hidden />
+                      Install Codex
+                    </Button>
+                  }
+                />
+              ) : null}
+              {installTerminalSession?.providerInstanceId === row.instanceId ? (
+                <div className="pt-3">
+                  <AgentInstallTerminal
+                    key={`${installTerminalSession.environmentId}:${installTerminalSession.providerInstanceId}:${installTerminalSession.driver}`}
+                    session={installTerminalSession}
+                    onClose={() => {
+                      setInstallTerminalSession(null);
+                      void refreshServerProviders({ environmentId, input: {} });
+                    }}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : mode === "editor" &&
+            !readOnly &&
+            (row.driver === "claudeAgent" || row.driver === "grok") ? (
+            <div className="divide-y divide-border/50">
+              {!liveProvider?.installed ? (
+                <SettingsRow
+                  title={row.driver === "claudeAgent" ? "Install Claude CLI" : "Install Grok CLI"}
+                  description={
+                    row.driver === "claudeAgent"
+                      ? "Install Claude Code directly inside Workshop without leaving the app."
+                      : "Install Grok CLI directly inside Workshop without leaving the app."
+                  }
+                  control={
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        !canOperateTerminal ||
+                        serverConfig === null ||
+                        installTerminalSession?.providerInstanceId === row.instanceId
+                      }
+                      onClick={() => {
+                        if (!serverConfig) return;
+                        const driver = row.driver === "claudeAgent" ? "claudeAgent" : "grok";
+                        setInstallTerminalSession({
+                          environmentId,
+                          driver,
+                          providerInstanceId: row.instanceId,
+                          cwd: serverConfig.cwd,
+                          command: resolveOnboardingProviderInstallCommand(
+                            driver,
+                            serverConfig.environment.platform.os,
+                          ),
+                          keybindings: serverConfig.keybindings,
+                        });
+                      }}
+                    >
+                      <TerminalIcon className="size-3.5" aria-hidden />
+                      {row.driver === "claudeAgent" ? "Install Claude" : "Install Grok"}
+                    </Button>
+                  }
+                />
+              ) : null}
+              {installTerminalSession?.providerInstanceId === row.instanceId ? (
+                <div className="pt-3">
+                  <AgentInstallTerminal
+                    key={`${installTerminalSession.environmentId}:${installTerminalSession.providerInstanceId}:${installTerminalSession.driver}`}
+                    session={installTerminalSession}
+                    onClose={() => {
+                      setInstallTerminalSession(null);
+                      void refreshServerProviders({ environmentId, input: {} });
+                    }}
+                  />
+                </div>
+              ) : null}
+              {liveProvider?.setup?.canAuthenticate ? (
+                <ProviderAuthenticationSection
+                  key={`${environmentId}:${row.instanceId}`}
+                  environmentId={environmentId}
+                  environmentLabel={environmentLabel}
+                  instanceId={row.instanceId}
+                  provider={liveProvider}
+                  readOnly={readOnly}
+                />
+              ) : null}
+            </div>
           ) : mode === "editor" &&
             !readOnly &&
             liveProvider &&

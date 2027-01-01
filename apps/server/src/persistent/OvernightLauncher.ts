@@ -410,10 +410,10 @@ export const makeWith = (options: OvernightLauncherOptions = {}) =>
         });
       }
 
-      if (!Number.isFinite(input.maxHours) || input.maxHours < 1 || input.maxHours > 12) {
+      if (!Number.isFinite(input.maxHours) || input.maxHours < 0.08 || input.maxHours > 12) {
         return yield* new PersistentModeError({
           code: "invalid_config",
-          message: `Overnight maxHours must be between 1 and 12 (received ${String(input.maxHours)}).`,
+          message: `Overnight maxHours must be between 0.08 (5 min) and 12 (received ${String(input.maxHours)}).`,
         });
       }
 
@@ -511,7 +511,7 @@ export const makeWith = (options: OvernightLauncherOptions = {}) =>
       const shortId = NodeCrypto.randomUUID().slice(0, 8);
       const goalSnippet = goal.replace(/\s+/g, " ").slice(0, 44);
       const title = `${preset.titlePrefix}: ${goalSnippet}`;
-      const maxRuntimeMs = Math.max(3_600_000, Math.round(input.maxHours * 3_600_000));
+      const maxRuntimeMs = Math.max(300_000, Math.round(input.maxHours * 3_600_000));
 
       const createInput: PersistentCreateSessionInput = {
         title,

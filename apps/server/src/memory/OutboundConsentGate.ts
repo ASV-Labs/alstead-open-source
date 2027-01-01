@@ -246,10 +246,23 @@ export const makeOutboundConsentGate = Effect.gen(function* () {
       }
 
       if (input.decision === "send_without_memories") {
+        const expiresAt = DateTime.formatIso(
+          DateTime.addDuration(now, Duration.millis(CONSENT_GRANT_TTL_MS)),
+        );
+        const strippedGrant = yield* store.upsertConsentGrant({
+          consentId: input.consentId,
+          destination,
+          providerLabel,
+          memoryIds: [],
+          approved: true,
+          singleUse: true,
+          expiresAt,
+        });
         return {
           consentId: input.consentId,
           approved: true,
           includeMemories: false,
+          approvedConsentId: decodeTrimmedNonEmpty(strippedGrant.consentId),
         } satisfies MemoryHubResolveConsentResult;
       }
 
@@ -262,14 +275,13 @@ export const makeOutboundConsentGate = Effect.gen(function* () {
               "Cannot permanently trust a provider while policy is set to never send memories.",
           });
         }
+        const trimmedProvider = providerLabel.trim();
         const nextTrusted = [
-          ...new Set(
-            [
-              ...currentSettings.trustedProviders,
-              providerLabel.trim(),
-              ...(destination === "web_search" ? ["web_search"] : []),
-            ].filter(Boolean),
-          ),
+          ...new Set([
+            ...currentSettings.trustedProviders,
+            ...(trimmedProvider ? [trimmedProvider] : []),
+            ...(destination === "web_search" ? ["web_search"] : []),
+          ]),
         ];
         yield* store.setConsentSettings({
           policy: "allow_trusted_search",
@@ -371,6 +383,20 @@ export const makeOutboundConsentGate = Effect.gen(function* () {
       }
 
       const grantedIds = new Set(grant.memoryIds);
+      if (grantedIds.size === 0) {
+        const consumed = yield* store.consumeConsentGrant(grant.consentId);
+        if (!consumed) {
+          return yield* new MemoryHubError({
+            code: "consent_already_consumed",
+            message: "Outbound memory consent grant could not be consumed.",
+          });
+        }
+        return {
+          status: "stripped",
+          allowedMemoryIds: [],
+        } satisfies OutboundTurnEnforcementResult;
+      }
+
       const allBound = memoryIds.every((id) => grantedIds.has(id));
       if (!allBound) {
         return yield* new MemoryHubError({
@@ -467,12 +493,21 @@ export const evaluateSwarmOutboundConsent = (
       } satisfies EvaluateSwarmOutboundConsentOutcome;
     }
 
+    const combinedDestination: MemoryOutboundDestination = untrustedTargets.some(
+      (target) => target.destination === "web_search",
+    )
+      ? "web_search"
+      : "cloud_provider";
+    const sortedLabels = [
+      ...new Set(untrustedTargets.map((target) => target.providerLabel.trim()).filter(Boolean)),
+    ].toSorted((a, b) => a.localeCompare(b));
+    const combinedProviderLabel = sortedLabels.join(", ");
+
     if (!input.approvedConsentId) {
-      const firstUntrusted = untrustedTargets[0]!;
       const promptCheck = yield* consentGate.checkOutboundPrompt({
         prompt: input.prompt,
-        destination: firstUntrusted.destination,
-        providerLabel: firstUntrusted.providerLabel,
+        destination: combinedDestination,
+        providerLabel: combinedProviderLabel,
         selectedItems: input.selectedItems,
       });
       if (promptCheck.status === "stripped") {
@@ -490,18 +525,9 @@ export const evaluateSwarmOutboundConsent = (
       } satisfies EvaluateSwarmOutboundConsentOutcome;
     }
 
-    if (untrustedTargets.length > 1) {
-      const labels = untrustedTargets.map((target) => target.providerLabel).join(", ");
-      return yield* new MemoryHubError({
-        code: "consent_target_mismatch",
-        message: `Outbound memory consent grant cannot authorize multiple distinct untrusted providers (${labels}).`,
-      });
-    }
-
-    const target = untrustedTargets[0]!;
     const enforced = yield* consentGate.enforceTurnOutbound({
-      destination: target.destination,
-      providerLabel: target.providerLabel,
+      destination: combinedDestination,
+      providerLabel: combinedProviderLabel,
       selectedItems: input.selectedItems,
       approvedConsentId: input.approvedConsentId,
     });

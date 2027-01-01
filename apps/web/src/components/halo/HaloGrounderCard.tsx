@@ -34,7 +34,7 @@ const GROUNDER_MODE_OPTIONS: ReadonlyArray<HaloGrounderModeOption> = [
     id: "hybrid",
     label: "Hybrid",
     description:
-      "Tries macOS Accessibility and Browser DOM first, then falls back to the visual grounder.",
+      "Tries native Accessibility / UI Automation and Browser DOM first, then falls back to the visual grounder.",
   },
   {
     id: "auto",
@@ -647,7 +647,9 @@ export function HaloGrounderCard({
             </SelectPopup>
           </Select>
           <p className="mt-1.5 text-2xs text-muted-foreground">
-            Models marked Vision or Grounder accept screenshots for visual coordinate localization.
+            {modelCandidates.some((m) => m.tier === "grounder" || m.tier === "vision")
+              ? "Models marked Vision or Grounder accept screenshots for visual coordinate localization."
+              : "No vision-capable local model detected. Install qwen2.5vl:7b in Settings → Local models to enable visual grounding."}
           </p>
         </div>
       </div>

@@ -1078,7 +1078,8 @@ export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type)
   ];
 }
 
-export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 80;
+// Includes bundled HALO Windows helper (`alstead-halo-hands.exe`) and Kokoro-82M voice weights.
+export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 105;
 export const WINDOWS_SERVER_RESOURCE_SOURCE_DIR = "apps/desktop/prod-resources/windows-server";
 export const WINDOWS_SERVER_EXTRA_RESOURCES = [
   {
@@ -2345,18 +2346,21 @@ export const stageHaloHands = Effect.fn("stageHaloHands")(function* (input: {
   readonly arch: typeof BuildArch.Type;
   readonly verbose: boolean;
 }) {
-  if (input.platform !== "mac") {
+  if (input.platform !== "mac" && input.platform !== "win") {
     return;
   }
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const destinationDirectory = path.join(input.stageResourcesDir, "halo-hands");
-  const destinationPath = path.join(destinationDirectory, "alstead-halo-hands");
+  const binaryName = input.platform === "win" ? "alstead-halo-hands.exe" : "alstead-halo-hands";
+  const destinationPath = path.join(destinationDirectory, binaryName);
   yield* fs.remove(destinationDirectory, { recursive: true, force: true }).pipe(Effect.ignore);
   yield* fs.makeDirectory(destinationDirectory, { recursive: true });
 
   const arches: ReadonlyArray<"arm64" | "x86_64"> =
-    input.arch === "universal" ? ["arm64", "x86_64"] : [input.arch === "x64" ? "x86_64" : "arm64"];
+    input.platform === "mac" && input.arch === "universal"
+      ? ["arm64", "x86_64"]
+      : [input.arch === "x64" ? "x86_64" : "arm64"];
   const built: string[] = [];
   for (const arch of arches) {
     const outPath =
@@ -2369,14 +2373,14 @@ export const stageHaloHands = Effect.fn("stageHaloHands")(function* (input: {
         cwd: input.repoRoot,
       }),
       {
-        label: `build alstead-halo-hands (${arch})`,
+        label: `build ${binaryName} (${arch})`,
         verbose: input.verbose,
       },
     );
     built.push(outPath);
   }
 
-  if (built.length > 1) {
+  if (input.platform === "mac" && built.length > 1) {
     yield* runCommand(
       ChildProcess.make("lipo", ["-create", ...built, "-output", destinationPath]),
       {
@@ -2393,7 +2397,9 @@ export const stageHaloHands = Effect.fn("stageHaloHands")(function* (input: {
     }
   }
 
-  yield* fs.chmod(destinationPath, 0o755);
+  if (input.platform === "mac") {
+    yield* fs.chmod(destinationPath, 0o755);
+  }
 });
 
 export const stageHaloVoice = Effect.fn("stageHaloVoice")(function* (input: {
@@ -2402,7 +2408,7 @@ export const stageHaloVoice = Effect.fn("stageHaloVoice")(function* (input: {
   readonly platform: typeof BuildPlatform.Type;
   readonly verbose: boolean;
 }) {
-  if (input.platform !== "mac") {
+  if (input.platform !== "mac" && input.platform !== "win") {
     return;
   }
   const fs = yield* FileSystem.FileSystem;
@@ -2836,8 +2842,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         }),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
-      ...(platform === "mac" ? MAC_HALO_HANDS_EXTRA_RESOURCES : []),
-      ...(platform === "mac" ? MAC_HALO_VOICE_EXTRA_RESOURCES : []),
+      ...(platform === "mac" || platform === "win" ? MAC_HALO_HANDS_EXTRA_RESOURCES : []),
+      ...(platform === "mac" || platform === "win" ? MAC_HALO_VOICE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),

@@ -354,7 +354,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     Effect.fn("AntigravityInstallation.validate")(
       function* (executable: AntigravityExecutable, expectedVersion: string) {
         const profileDirectory = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-antigravity-validate-",
+          prefix: "alstead-antigravity-validate-",
         });
         const sanitizedEnvironment = sanitizeProviderBaseEnvironment(
           environment,
@@ -424,6 +424,19 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       yield* fs.makeDirectory(versionsDirectory, { recursive: true });
       yield* SubscriptionRef.update(state, (current) => ({ ...current, canRemove: true }));
       const destination = path.join(versionsDirectory, asset.sha256);
+      const renameWithWindowsRetry = (from: string, to: string) =>
+        Effect.gen(function* () {
+          const maxAttempts = platform === "win32" ? 8 : 1;
+          for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+            const exit = yield* fs.rename(from, to).pipe(Effect.exit);
+            if (Exit.isSuccess(exit)) return;
+            if (attempt < maxAttempts) {
+              yield* Effect.sleep(`${attempt * 250} millis`);
+              continue;
+            }
+            return yield* Effect.failCause(exit.cause);
+          }
+        });
       const activate = Effect.fn("AntigravityInstallation.activate")(
         function* () {
           const pointerDirectory = yield* fs.makeTempDirectoryScoped({
@@ -436,7 +449,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
             yield* encodeActiveRelease({ releaseId: asset.sha256 }),
             { flag: "wx", mode: 0o600 },
           );
-          yield* fs.rename(pointerPath, activePath);
+          yield* renameWithWindowsRetry(pointerPath, activePath);
           // The pointer commits the install. Later temp cleanup cannot undo it.
           yield* SubscriptionRef.update(
             state,
@@ -626,7 +639,12 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         yield* fs.chmod(path.join(pairDirectory, asset.executable.name), 0o755);
         yield* fs.chmod(path.join(pairDirectory, asset.harness.name), 0o755);
       }
-      yield* report("verifying", "Checking the downloaded runtime.");
+      yield* report(
+        "verifying",
+        platform === "win32"
+          ? "Checking the downloaded runtime (Windows security scan may take up to a minute)…"
+          : "Checking the downloaded runtime.",
+      );
       yield* validate(
         {
           executablePath: path.join(pairDirectory, asset.executable.name),
@@ -637,6 +655,10 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         },
         asset.version,
       ).pipe(Effect.scoped, Effect.timeout(VALIDATION_TIMEOUT));
+      if (platform === "win32") {
+        // Give Windows Defender and the exiting PyInstaller helper a beat to release file handles.
+        yield* Effect.sleep("400 millis");
+      }
       const record: InstalledRelease = {
         releaseId: asset.sha256,
         version: asset.version,
@@ -648,7 +670,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         yield* encodeInstalledRelease(record),
         { flag: "wx", mode: 0o600 },
       );
-      yield* fs.rename(pairDirectory, destination).pipe(
+      yield* renameWithWindowsRetry(pairDirectory, destination).pipe(
         Effect.catch((cause) =>
           completedRelease(asset.sha256).pipe(
             Effect.flatMap((existing) =>

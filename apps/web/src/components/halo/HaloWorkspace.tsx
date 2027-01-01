@@ -527,7 +527,49 @@ function HaloWorkspaceView({
     state.platform === "darwin" ||
     (state.platform === "unknown" &&
       isMacPlatform(typeof navigator !== "undefined" ? navigator.platform : ""));
+  const isWindowsHost =
+    state.platform === "win32" ||
+    (state.platform === "unknown" &&
+      !isMacHost &&
+      typeof navigator !== "undefined" &&
+      /win/i.test(navigator.platform));
   const killShortcutLabel = isMacHost ? "⌘ Shift Esc" : "Ctrl+Alt+Esc";
+  const hostOsLabel = isMacHost ? "macOS" : isWindowsHost ? "Windows" : "desktop";
+  const executionSettings = useMemo(
+    () =>
+      EXECUTION_SETTINGS.map((setting) => {
+        if (setting.key !== "browserFastPath" || isMacHost) {
+          return setting;
+        }
+        return {
+          ...setting,
+          label: "Browser automation fast path (Edge / Chrome)",
+          description:
+            "Enables fast-path read/find/click tools when automating Chromium-family browsers.",
+        };
+      }),
+    [isMacHost],
+  );
+  const voiceEngineOptions = useMemo(
+    () =>
+      VOICE_ENGINE_OPTIONS.map((option) => {
+        if (option.id !== "system") return option;
+        return isMacHost
+          ? option
+          : isWindowsHost
+            ? {
+                id: option.id,
+                label: "Windows System Voice",
+                detail: "Uses Windows built-in speech synthesis",
+              }
+            : {
+                id: option.id,
+                label: "System Voice",
+                detail: "Uses OS built-in speech synthesis",
+              };
+      }),
+    [isMacHost, isWindowsHost],
+  );
   const resolvedDecisionModel = useMemo(
     () =>
       resolveHaloModelSelection({
@@ -650,10 +692,11 @@ function HaloWorkspaceView({
       return;
     }
     const preset = HALO_VOICE_PRESETS.find((p) => p.id === state.settings.voiceId);
+    const deviceTarget = isMacHost ? "your Mac" : "your computer";
     const sampleText =
       state.settings.voiceEngine === "kokoro" && preset
-        ? `HALO is armed and ready with ${preset.name}. Just speak to control your Mac.`
-        : "HALO is armed and ready. Just speak to control your Mac.";
+        ? `HALO is armed and ready with ${preset.name}. Just speak to control ${deviceTarget}.`
+        : `HALO is armed and ready. Just speak to control ${deviceTarget}.`;
     setPreviewingVoice(true);
     previewHaloVoice(
       sampleText,
@@ -719,7 +762,7 @@ function HaloWorkspaceView({
               </span>
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
-          <div className="flex items-center gap-2 [-webkit-app-region:no-drag]">
+          <div className="flex shrink-0 items-center gap-2 [-webkit-app-region:no-drag]">
             <KbdGroup className="hidden sm:inline-flex">
               <Kbd>Esc × 2</Kbd>
               <Kbd>{killShortcutLabel}</Kbd>
@@ -770,8 +813,11 @@ function HaloWorkspaceView({
                       </Badge>
                     </div>
                     <p className="mt-1 text-sm text-muted-foreground">
-                      Provider-agnostic native macOS desktop vision, Accessibility-first control,
-                      deterministic fail-closed safety guard, and click-through Ink overlay.
+                      {isMacHost
+                        ? "Provider-agnostic native macOS desktop vision, Accessibility-first control, deterministic fail-closed safety guard, and click-through Ink overlay."
+                        : isWindowsHost
+                          ? "Provider-agnostic native Windows desktop vision, UI Automation control, deterministic fail-closed safety guard, and click-through Ink overlay."
+                          : "Provider-agnostic native desktop vision, Accessibility-first control, deterministic fail-closed safety guard, and click-through Ink overlay."}
                     </p>
                   </div>
                 </div>
@@ -825,11 +871,34 @@ function HaloWorkspaceView({
                       <MicIcon className="size-4 shrink-0 text-success-foreground" />
                     )}
                     <div className="min-w-0">
-                      <div className="font-medium text-foreground">
-                        {voice.muted
-                          ? "Hands-free voice muted"
-                          : voice.detail || "Hands-free live — just speak to control your Mac"}
+                      <div className="flex flex-wrap items-center gap-2 font-medium text-foreground">
+                        <span>
+                          {voice.muted
+                            ? "Hands-free voice muted"
+                            : voice.detail ||
+                              `Hands-free live — just speak to control ${isMacHost ? "your Mac" : "your computer"}`}
+                        </span>
+                        {voice.micLabel ? (
+                          <Badge variant="outline" size="sm">
+                            <span className="max-w-48 truncate">Mic: {voice.micLabel}</span>
+                          </Badge>
+                        ) : null}
                       </div>
+                      {!voice.muted ? (
+                        <div className="mt-1 flex items-center gap-2">
+                          <div
+                            className="h-1.5 w-24 overflow-hidden rounded-full bg-border/70"
+                            aria-label="Microphone input level"
+                          >
+                            <div
+                              className="h-full rounded-full bg-success transition-[width] duration-75"
+                              style={{
+                                width: `${Math.min(100, Math.max(4, Math.round(voice.level * 100)))}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
                       {voice.transcript ? (
                         <div className="truncate text-muted-foreground">“{voice.transcript}”</div>
                       ) : (
@@ -852,9 +921,11 @@ function HaloWorkspaceView({
                 <div className="mt-4 flex items-center gap-2 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
                   <MicIcon className="size-3.5 shrink-0 text-muted-foreground" />
                   <span>
-                    Once macOS permissions are granted, clicking the HALO icon in the bottom bar
-                    toggles hands-free voice control directly (right-click it anytime for this
-                    settings screen).
+                    {isMacHost
+                      ? "Once macOS permissions are granted, clicking the HALO icon in the bottom bar toggles hands-free voice control directly (right-click it anytime for this settings screen)."
+                      : isWindowsHost
+                        ? "Once the Windows HALO helper is ready, clicking the HALO icon in the bottom bar toggles hands-free voice control directly (right-click it anytime for this settings screen)."
+                        : "Clicking the HALO icon in the bottom bar toggles hands-free voice control directly once HALO is available on this host."}
                   </span>
                 </div>
               )}
@@ -877,7 +948,7 @@ function HaloWorkspaceView({
                 >
                   <AlertTriangleIcon className="size-4 shrink-0 text-warning-foreground" />
                   <span>
-                    HALO native desktop control requires a macOS host (current platform:{" "}
+                    HALO native desktop control requires macOS or Windows (current platform:{" "}
                     <code className="font-mono text-foreground">{state.platform}</code>).
                   </span>
                 </div>
@@ -1079,13 +1150,17 @@ function HaloWorkspaceView({
 
             {/* Permissions & Live Vision Grid */}
             <div className="grid gap-5 lg:grid-cols-2">
-              {/* macOS Permissions & Helper Health */}
+              {/* Platform Permissions & Helper Health */}
               <section className="flex flex-col rounded-xl border border-border bg-card p-5 shadow-xs">
                 <div className="mb-4 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <LockIcon className="size-4 text-muted-foreground" />
                     <h2 className="text-sm font-semibold text-foreground">
-                      macOS Permissions &amp; Helper Health
+                      {isMacHost
+                        ? "macOS Permissions & Helper Health"
+                        : isWindowsHost
+                          ? "Windows UI Automation & Helper Health"
+                          : "Desktop Permissions & Helper Health"}
                     </h2>
                   </div>
                   {state.permissions.checkedAt ? (
@@ -1096,38 +1171,72 @@ function HaloWorkspaceView({
                 </div>
 
                 <ul className="flex flex-1 flex-col divide-y divide-border/60">
-                  <PermissionRow
-                    label="Accessibility"
-                    detail="AX element trees, focus inspection, and synthetic clicks/keystrokes."
-                    granted={state.permissions.accessibility}
-                    required
-                    settingsTarget="accessibility"
-                    canOpenSettings={canOpenDesktopSettings}
-                    disabled={controlsDisabled}
-                    onRequest={() => void halo.requestPermission("accessibility")}
-                    onOpenSettings={halo.openPermissionSettings}
-                  />
-                  <PermissionRow
-                    label="Screen Recording"
-                    detail="ScreenCaptureKit frame capture for desktop vision and stale-frame checks."
-                    granted={state.permissions.screenRecording}
-                    required
-                    settingsTarget="screen-recording"
-                    canOpenSettings={canOpenDesktopSettings}
-                    disabled={controlsDisabled}
-                    onRequest={() => void halo.requestPermission("screenRecording")}
-                    onOpenSettings={halo.openPermissionSettings}
-                  />
-                  <PermissionRow
-                    label="Input Monitoring"
-                    detail="Detects physical pointer/keyboard movement for instant user takeover."
-                    granted={state.permissions.inputMonitoring}
-                    required={false}
-                    settingsTarget="input-monitoring"
-                    canOpenSettings={canOpenDesktopSettings}
-                    disabled={controlsDisabled}
-                    onOpenSettings={halo.openPermissionSettings}
-                  />
+                  {isMacHost ? (
+                    <>
+                      <PermissionRow
+                        label="Accessibility"
+                        detail="AX element trees, focus inspection, and synthetic clicks/keystrokes. On macOS 27+, also add Alstead Workshop under Privacy & Security → System & App Protection Override (+)."
+                        granted={state.permissions.accessibility}
+                        required
+                        settingsTarget="accessibility"
+                        canOpenSettings={canOpenDesktopSettings}
+                        disabled={controlsDisabled}
+                        onRequest={() => void halo.requestPermission("accessibility")}
+                        onOpenSettings={halo.openPermissionSettings}
+                      />
+                      <PermissionRow
+                        label="Screen Recording"
+                        detail="ScreenCaptureKit frame capture for desktop vision and stale-frame checks."
+                        granted={state.permissions.screenRecording}
+                        required
+                        settingsTarget="screen-recording"
+                        canOpenSettings={canOpenDesktopSettings}
+                        disabled={controlsDisabled}
+                        onRequest={() => void halo.requestPermission("screenRecording")}
+                        onOpenSettings={halo.openPermissionSettings}
+                      />
+                      <PermissionRow
+                        label="Input Monitoring"
+                        detail="Detects physical pointer/keyboard movement for instant user takeover."
+                        granted={state.permissions.inputMonitoring}
+                        required={false}
+                        settingsTarget="input-monitoring"
+                        canOpenSettings={canOpenDesktopSettings}
+                        disabled={controlsDisabled}
+                        onOpenSettings={halo.openPermissionSettings}
+                      />
+                    </>
+                  ) : isWindowsHost ? (
+                    <>
+                      <PermissionRow
+                        label="UI Automation"
+                        detail="Windows UI Automation element trees, focus inspection, and Win32 SendInput."
+                        granted={state.permissions.accessibility}
+                        required
+                        canOpenSettings={false}
+                        disabled={controlsDisabled}
+                        onOpenSettings={halo.openPermissionSettings}
+                      />
+                      <PermissionRow
+                        label="Desktop Capture"
+                        detail="Win32 GDI desktop frame capture for vision and stale-frame checks."
+                        granted={state.permissions.screenRecording}
+                        required
+                        canOpenSettings={false}
+                        disabled={controlsDisabled}
+                        onOpenSettings={halo.openPermissionSettings}
+                      />
+                      <PermissionRow
+                        label="Input Detection"
+                        detail="Detects physical pointer/keyboard activity via Win32 GetLastInputInfo for instant user takeover."
+                        granted={state.permissions.inputMonitoring}
+                        required={false}
+                        canOpenSettings={false}
+                        disabled={controlsDisabled}
+                        onOpenSettings={halo.openPermissionSettings}
+                      />
+                    </>
+                  ) : null}
                   <li className="flex flex-wrap items-center justify-between gap-2 py-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
@@ -1138,8 +1247,13 @@ function HaloWorkspaceView({
                       </div>
                       <p className="mt-0.5 text-xs text-muted-foreground">
                         {state.helperAvailable
-                          ? (state.helperPath ?? "Bundled Swift helper binary available")
-                          : "Helper binary unavailable on this host"}
+                          ? (state.helperPath ??
+                            (isWindowsHost
+                              ? "Bundled Windows native helper (alstead-halo-hands.exe) available"
+                              : `Bundled ${hostOsLabel} native helper available`))
+                          : isWindowsHost
+                            ? "Windows HALO helper (alstead-halo-hands.exe) not found on this host"
+                            : "Helper binary unavailable on this host"}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1160,49 +1274,53 @@ function HaloWorkspaceView({
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={controlsDisabled}
+                    disabled={controlsDisabled || !state.supported}
                     onClick={() => void halo.checkPermissions()}
                   >
                     <RefreshCwIcon
                       className={cn(busyAction === "checkPermissions" && "animate-spin")}
                     />
-                    Check Permissions
+                    {isMacHost ? "Check Permissions" : "Check Health"}
                   </Button>
+                  {isMacHost ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={controlsDisabled || !state.supported}
+                      onClick={() => void halo.requestPermission("all")}
+                    >
+                      <ShieldCheckIcon />
+                      Request Access
+                    </Button>
+                  ) : null}
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={controlsDisabled}
-                    onClick={() => void halo.requestPermission("all")}
-                  >
-                    <ShieldCheckIcon />
-                    Request Access
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={controlsDisabled}
+                    disabled={controlsDisabled || !state.supported}
                     onClick={() => void halo.restartHelpers()}
                   >
                     <CpuIcon />
                     {busyAction === "restartHelpers" ? "Restarting…" : "Restart Helpers"}
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost-muted"
-                    className="ml-auto"
-                    disabled={!canOpenDesktopSettings}
-                    title={
-                      canOpenDesktopSettings
-                        ? undefined
-                        : "Opening macOS System Settings requires the desktop app"
-                    }
-                    onClick={() =>
-                      void halo.openPermissionSettings(defaultPermissionSettingsTarget)
-                    }
-                  >
-                    <ExternalLinkIcon />
-                    System Settings
-                  </Button>
+                  {isMacHost ? (
+                    <Button
+                      size="sm"
+                      variant="ghost-muted"
+                      className="ml-auto"
+                      disabled={!canOpenDesktopSettings}
+                      title={
+                        canOpenDesktopSettings
+                          ? undefined
+                          : "Opening macOS System Settings requires the desktop app"
+                      }
+                      onClick={() =>
+                        void halo.openPermissionSettings(defaultPermissionSettingsTarget)
+                      }
+                    >
+                      <ExternalLinkIcon />
+                      System Settings
+                    </Button>
+                  ) : null}
                 </div>
               </section>
 
@@ -1309,8 +1427,9 @@ function HaloWorkspaceView({
                           No test frame captured yet
                         </p>
                         <p className="max-w-xs text-xs text-muted-foreground">
-                          Capture a quick ScreenCaptureKit test frame to verify display access,
-                          resolution scaling, and latency.
+                          {isMacHost
+                            ? "Capture a quick ScreenCaptureKit test frame to verify display access, resolution scaling, and latency."
+                            : "Capture a quick native desktop test frame to verify display access, DPI scaling, and latency."}
                         </p>
                       </div>
                     )}
@@ -1399,7 +1518,7 @@ function HaloWorkspaceView({
                       role="radiogroup"
                       aria-label="Voice Engine"
                     >
-                      {VOICE_ENGINE_OPTIONS.map((option) => {
+                      {voiceEngineOptions.map((option) => {
                         const selected = state.settings.voiceEngine === option.id;
                         return (
                           <button
@@ -1615,7 +1734,7 @@ function HaloWorkspaceView({
                 </div>
 
                 <div className="flex flex-col divide-y divide-border/60">
-                  {EXECUTION_SETTINGS.map((setting) => {
+                  {executionSettings.map((setting) => {
                     const checked = state.settings[setting.key];
                     const switchId = `halo-setting-${setting.key}`;
                     const descId = `${switchId}-desc`;

@@ -320,6 +320,7 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
               text: request.prompt,
               attachments: [],
             },
+            includeMemoryIds: request.includeMemoryIds,
             createdBy: "system",
             creationSource: "server",
           })
@@ -359,9 +360,21 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
             });
           }
           if (waited.run?.status !== "completed") {
+            const failureProjection = yield* mgmtService
+              .getProjectThreadRecords({ projectId, threadId: launched.threadId }, ["turnItems"])
+              .pipe(Effect.option);
+            const failureItem = Option.isSome(failureProjection)
+              ? failureProjection.value.turnItems.findLast(
+                  (item) =>
+                    item.type === "error" && (waited.run === null || item.runId === waited.run.id),
+                )
+              : undefined;
+            const detail = failureItem?.type === "error" ? failureItem.failure.message.trim() : "";
             return yield* new SwarmError({
               code: "agent_failed",
-              message: `Swarm agent "${request.slot.roleName}" ended with status "${waited.run?.status ?? "unknown"}".`,
+              message: detail
+                ? `Swarm agent "${request.slot.roleName}" failed: ${detail}`
+                : `Swarm agent "${request.slot.roleName}" ended with status "${waited.run?.status ?? "unknown"}".`,
             });
           }
           const projection = yield* mgmtService
@@ -375,9 +388,16 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
               ),
             );
           const assistantMessage = projection.messages.findLast((m) => m.role === "assistant");
+          const text = assistantMessage?.text ?? "";
+          if (text.trim().length === 0) {
+            return yield* new SwarmError({
+              code: "empty_draft",
+              message: `Swarm agent "${request.slot.roleName}" returned an empty response.`,
+            });
+          }
           const finishedMs = yield* Clock.currentTimeMillis;
           return {
-            text: assistantMessage?.text ?? "",
+            text,
             latencyMs: Math.max(0, finishedMs - startedMs),
           } satisfies SwarmExecutionResult;
         }).pipe(
@@ -409,14 +429,22 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
       // Context Policy enforcement:
       // - "isolated" strips history, workspace files, personal memories, and MCP tools unconditionally.
       // - "tools_research" permits read-only tools and checks outbound consent gate when provided.
-      let effectiveMemoryIds: ReadonlyArray<string> =
-        input.contextPolicy === "isolated" ? [] : (input.includeMemoryIds ?? []);
+      const explicitMemoryOptOut =
+        input.contextPolicy === "isolated" ||
+        (input.includeMemoryIds !== undefined && input.includeMemoryIds.length === 0);
+      let effectiveMemoryIds: ReadonlyArray<string> = explicitMemoryOptOut
+        ? []
+        : (input.includeMemoryIds ?? []);
       const allowedTools: ReadonlyArray<string> =
         input.contextPolicy === "isolated" ? [] : READ_ONLY_RESEARCH_TOOLS;
       const includeWorkspaceFiles = input.contextPolicy === "tools_research";
 
       let memoryContextBlock: string | undefined;
-      if (input.contextPolicy === "tools_research" && options.outboundConsentEvaluator) {
+      if (
+        !explicitMemoryOptOut &&
+        input.contextPolicy === "tools_research" &&
+        options.outboundConsentEvaluator
+      ) {
         const consentOutcome = yield* options.outboundConsentEvaluator({
           prompt: input.prompt,
           agents: input.agents,
@@ -424,7 +452,7 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
           ...(input.approvedConsentId !== undefined
             ? { approvedConsentId: input.approvedConsentId }
             : {}),
-          ...(effectiveMemoryIds.length > 0 ? { includeMemoryIds: effectiveMemoryIds } : {}),
+          ...(input.includeMemoryIds !== undefined ? { includeMemoryIds: effectiveMemoryIds } : {}),
         });
         if (consentOutcome.status === "needs_consent") {
           return yield* new SwarmError({
@@ -637,10 +665,10 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
                 includeWorkspaceFiles,
                 includeMemoryIds: effectiveMemoryIds,
                 runtimeModeCeiling: "approval-required",
-              }).pipe(Effect.exit);
+              }).pipe(Effect.timeoutOption("120 seconds"), Effect.exit);
 
-              if (reviewExit._tag === "Success") {
-                const reviewNotes = reviewExit.value.text;
+              if (reviewExit._tag === "Success" && Option.isSome(reviewExit.value)) {
+                const reviewNotes = reviewExit.value.value.text;
                 const disagreements = extractDisagreements(reviewNotes);
                 for (const item of disagreements) {
                   const key = item.toLowerCase();
@@ -653,6 +681,21 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
                   ...prev,
                   reviewNotes,
                   disagreements,
+                }));
+              } else if (reviewExit._tag === "Success" && Option.isNone(reviewExit.value)) {
+                yield* updateSlot(slot.slotId, (prev) => ({
+                  ...prev,
+                  reviewNotes: "Cross-review skipped: timed out.",
+                }));
+              } else if (
+                reviewExit._tag === "Failure" &&
+                !Cause.hasInterruptsOnly(reviewExit.cause)
+              ) {
+                const err = Cause.squash(reviewExit.cause);
+                const message = err instanceof Error ? err.message : String(err);
+                yield* updateSlot(slot.slotId, (prev) => ({
+                  ...prev,
+                  reviewNotes: `Cross-review skipped: ${message}`,
                 }));
               }
             }),
@@ -703,11 +746,18 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
           includeWorkspaceFiles,
           includeMemoryIds: effectiveMemoryIds,
           runtimeModeCeiling: "approval-required",
-        }).pipe(Effect.exit);
+        }).pipe(Effect.timeoutOption("120 seconds"), Effect.exit);
 
         const completedAt = yield* nowIso;
-        if (synthExit._tag === "Failure") {
-          if (Cause.hasInterruptsOnly(synthExit.cause) || (yield* Ref.get(cancelRequested))) {
+        const synthResult =
+          synthExit._tag === "Success" && Option.isSome(synthExit.value)
+            ? synthExit.value.value
+            : null;
+        if (synthResult === null) {
+          if (
+            (synthExit._tag === "Failure" && Cause.hasInterruptsOnly(synthExit.cause)) ||
+            (yield* Ref.get(cancelRequested))
+          ) {
             const cancelledRecord: SwarmRunRecord = {
               ...currentRecord,
               status: "cancelled",
@@ -716,7 +766,7 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
             yield* persistCurrent(cancelledRecord);
             return cancelledRecord;
           }
-          // Fall back to structured concatenation if synthesis call fails.
+          // Fall back to structured concatenation if synthesis call fails or times out.
           const fallbackSynthesis = completedDrafts
             .map((d) => `**${d.slot.roleName}:** ${d.text}`)
             .join("\n\n");
@@ -735,7 +785,7 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
           ...currentRecord,
           status: "completed",
           completedAt,
-          synthesizedAnswer: synthExit.value.text,
+          synthesizedAnswer: synthResult.text,
           unresolvedDisagreements: allDisagreements,
         };
         yield* persistCurrent(finalRecord);

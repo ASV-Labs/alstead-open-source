@@ -197,6 +197,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.alsteadBoardSyncConfigure]: AuthSettingsWriteScope,
   [WS_METHODS.alsteadBoardSyncClear]: AuthSettingsWriteScope,
   // Downloading a model and running one use this machine's disk and memory.
+  [WS_METHODS.localModelsSetupOllama]: AuthOrchestrationOperateScope,
   [WS_METHODS.localModelsPull]: AuthOrchestrationOperateScope,
   [WS_METHODS.localModelsCancelPull]: AuthOrchestrationOperateScope,
   [WS_METHODS.localModelsCheck]: AuthOrchestrationOperateScope,

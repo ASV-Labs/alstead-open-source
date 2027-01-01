@@ -1054,7 +1054,10 @@ export function UsagePage() {
   );
 }
 
-const CURSOR_KEYCHAIN_COPY = "Requires access to your Cursor login in macOS Keychain.";
+const CURSOR_KEYCHAIN_COPY =
+  typeof navigator !== "undefined" && /mac/i.test(navigator.platform)
+    ? "Requires access to your Cursor login in macOS Keychain."
+    : "Requires access to your Cursor login in the system credential store.";
 
 function CursorEnableButton({
   environmentId,

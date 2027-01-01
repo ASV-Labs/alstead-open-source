@@ -1,0 +1,127 @@
+# Windows x64 NSIS installer release for Alstead Workshop.
+# Builds the native Windows HALO helper (alstead-halo-hands.exe), bundles Kokoro-82M
+# offline voice weights, packs server.asar, and produces the NSIS .exe installer.
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - "workshop-v*"
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing GitHub Release tag to upload Windows artifacts to (e.g. workshop-v1.7.1 or v1.7.1)."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build_windows_x64:
+    name: Build Windows x64 NSIS (.exe)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Setup Python 3 for native addons
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Ensure Rust Windows MSVC target
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo --version
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Resolve package cache path
+        id: package_cache_path
+        shell: pwsh
+        run: '"path=$(vp pm cache dir)" >> $env:GITHUB_OUTPUT'
+
+      - name: Cache packages
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.package_cache_path.outputs.path }}
+          key: windows-release-packages-v1-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        run: vp install
+
+      - name: Ensure Electron runtime is installed
+        run: vp run --filter "@alstead/desktop" ensure:electron
+
+      - name: Build desktop application bundles
+        run: vp run build:desktop
+
+      - name: Package Windows x64 NSIS installer (with HALO hands + Kokoro voice)
+        env:
+          ALSTEAD_DESKTOP_UPDATE_URL: ${{ vars.WORKSHOP_UPDATE_FEED_URL || 'https://alstead.asv-labs.com/workshop-updates' }}
+        run: node scripts/build-desktop-artifact.ts --platform win --target nsis --arch x64 --output-dir release-win --skip-build
+
+      - name: Verify installer artifacts and write SHA256SUMS-win.txt
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path release-win -File | Sort-Object Name
+          $exe = $files | Where-Object { $_.Extension -eq ".exe" }
+          if (-not $exe) {
+            throw "Expected Windows NSIS .exe installer in release-win/, found none."
+          }
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $lines | Set-Content -Path release-win/SHA256SUMS-win.txt -Encoding ascii
+          Get-Content release-win/SHA256SUMS-win.txt
+
+      - name: Upload Windows installer workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: alstead-workshop-win-x64
+          path: |
+            release-win/*.exe
+            release-win/*.blockmap
+            release-win/latest.yml
+            release-win/SHA256SUMS-win.txt
+          if-no-files-found: error
+
+      - name: Upload Windows artifacts to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+        run: |
+          $tag = $env:TARGET_TAG.Trim()
+          if (-not $tag) { exit 0 }
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --draft --title $tag --notes "Automated release draft for $tag."
+          }
+          $assets = Get-ChildItem -Path release-win -File | Where-Object {
+            $_.Name -like "*.exe" -or $_.Name -like "*.blockmap" -or $_.Name -eq "latest.yml" -or $_.Name -eq "SHA256SUMS-win.txt"
+          }
+          $assetPaths = $assets | ForEach-Object { $_.FullName }
+          gh release upload $tag @assetPaths --clobber

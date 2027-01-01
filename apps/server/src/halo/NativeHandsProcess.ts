@@ -98,6 +98,19 @@ export const ALLOWED_HANDS_ENV_KEYS = [
   "LANG",
   "ALSTEAD_HALO_DEBUG",
   "ALSTEAD_HALO_PNG",
+  // Windows runtime essentials for COM / UI Automation / GDI (no API keys or tokens).
+  "SystemRoot",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "PATHEXT",
+  "USERPROFILE",
+  "LOCALAPPDATA",
+  "APPDATA",
+  "TEMP",
+  "TMP",
+  "ProgramFiles",
+  "PROGRAMFILES",
 ] as const;
 
 export function scrubHandsEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -112,41 +125,46 @@ export function scrubHandsEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Pro
 }
 
 /**
- * Resolve the path to the `alstead-halo-hands` native macOS helper binary in priority order:
+ * Resolve the path to the `alstead-halo-hands` native helper binary in priority order:
  * 1. `process.env.ALSTEAD_HALO_HANDS_BIN`
- * 2. Packaged Electron resources: `<resourcesPath>/halo-hands/alstead-halo-hands`
- * 3. Dev monorepo build output: `<repoRoot>/native/halo-hands/build/alstead-halo-hands`
+ * 2. Packaged Electron resources: `<resourcesPath>/halo-hands/alstead-halo-hands[.exe]`
+ * 3. Dev monorepo build output: `<repoRoot>/native/halo-hands/build/alstead-halo-hands[.exe]`
  */
 export function resolveHaloHandsBinaryPath(
   opts: {
     readonly env?: NodeJS.ProcessEnv;
     readonly resourcesPath?: string | undefined;
     readonly startDir?: string | undefined;
+    readonly platform?: NodeJS.Platform | undefined;
   } = {},
 ): string {
   const env = opts.env ?? process.env;
   const fromEnv = env["ALSTEAD_HALO_HANDS_BIN"]?.trim();
   if (fromEnv) return fromEnv;
 
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- injectable via opts.platform; falls back to host OS outside Effect runtime.
+  const platform = opts.platform ?? process.platform;
+  const binaryName = platform === "win32" ? "alstead-halo-hands.exe" : "alstead-halo-hands";
+
   const resourcesPath =
     opts.resourcesPath ??
     (process as NodeJS.Process & { readonly resourcesPath?: string }).resourcesPath;
   if (resourcesPath && resourcesPath.trim().length > 0) {
-    const packaged = NodePath.join(resourcesPath, "halo-hands", "alstead-halo-hands");
+    const packaged = NodePath.join(resourcesPath, "halo-hands", binaryName);
     if (NodeFS.existsSync(packaged)) return packaged;
   }
 
   const startDir = opts.startDir ?? NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
   const asarMatch = /^(.*?)[\\/]app\.asar(?:\.unpacked)?(?:[\\/]|$)/.exec(startDir);
   if (asarMatch?.[1]) {
-    const asarSibling = NodePath.join(asarMatch[1], "halo-hands", "alstead-halo-hands");
+    const asarSibling = NodePath.join(asarMatch[1], "halo-hands", binaryName);
     if (NodeFS.existsSync(asarSibling)) return asarSibling;
   }
 
   let dir = startDir;
-  let fallback = NodePath.resolve(dir, "native/halo-hands/build/alstead-halo-hands");
+  let fallback = NodePath.resolve(dir, `native/halo-hands/build/${binaryName}`);
   for (let i = 0; i < 8; i++) {
-    const candidate = NodePath.join(dir, "native", "halo-hands", "build", "alstead-halo-hands");
+    const candidate = NodePath.join(dir, "native", "halo-hands", "build", binaryName);
     if (NodeFS.existsSync(candidate)) return candidate;
     const nativeDir = NodePath.join(dir, "native", "halo-hands");
     if (NodeFS.existsSync(nativeDir)) {

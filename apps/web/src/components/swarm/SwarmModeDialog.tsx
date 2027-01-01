@@ -299,7 +299,40 @@ function SwarmModeDialogInner(props: SwarmModeDialogProps) {
                 onClick={() => {
                   setPattern(preset.pattern);
                   setContextPolicy(preset.contextPolicy);
-                  setSlots([...preset.agents]);
+                  const readyProviders = props.providers.filter(
+                    (provider) => provider.models.length > 0,
+                  );
+                  const fallbackEnvId =
+                    props.environments[0]?.environmentId ?? preset.agents[0]?.environmentId;
+                  const resolvedSlots = preset.agents.map((agent, slotIdx) => {
+                    const matchedProvider = props.providers.find(
+                      (p) => p.instanceId === agent.instanceId && p.models.length > 0,
+                    );
+                    const targetProvider =
+                      matchedProvider ??
+                      (readyProviders.length > 0
+                        ? readyProviders[slotIdx % readyProviders.length]
+                        : undefined);
+                    const envValid = props.environments.some(
+                      (env) => env.environmentId === agent.environmentId,
+                    );
+                    const resolvedEnvironmentId = envValid
+                      ? agent.environmentId
+                      : (fallbackEnvId ?? agent.environmentId);
+                    if (!targetProvider) {
+                      return { ...agent, environmentId: resolvedEnvironmentId };
+                    }
+                    const modelValid = targetProvider.models.some((m) => m.slug === agent.model);
+                    return {
+                      ...agent,
+                      environmentId: resolvedEnvironmentId,
+                      instanceId: targetProvider.instanceId,
+                      model: modelValid
+                        ? agent.model
+                        : (targetProvider.models[0]?.slug ?? agent.model),
+                    };
+                  });
+                  setSlots(resolvedSlots);
                 }}
               >
                 {preset.name}
@@ -419,6 +452,11 @@ function SwarmModeDialogInner(props: SwarmModeDialogProps) {
                       size="icon-xs"
                       variant="ghost-destructive"
                       disabled={!canRemoveSlot}
+                      title={
+                        canRemoveSlot
+                          ? `Remove agent ${index + 1}`
+                          : "At least 2 agents are required for a swarm."
+                      }
                       aria-label={`Remove agent ${index + 1}`}
                       onClick={() => handleRemoveSlot(index)}
                     >

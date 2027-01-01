@@ -3938,6 +3938,7 @@ export const layerWsWorkshopRpc = (session: EnvironmentAuth.AuthenticatedSession
         [WS_METHODS.alsteadBoardSyncClear]: (_input) => alsteadBoardSync.clear(),
         [WS_METHODS.alsteadBoardSyncDecide]: (input) => alsteadBoardSync.decide(input),
         [WS_METHODS.localModelsScan]: (_input) => localModels.scan,
+        [WS_METHODS.localModelsSetupOllama]: (_input) => localModels.setupOllama,
         [WS_METHODS.localModelsPull]: (input) => localModels.pull(input.tag),
         [WS_METHODS.localModelsCancelPull]: (input) =>
           Effect.gen(function* () {

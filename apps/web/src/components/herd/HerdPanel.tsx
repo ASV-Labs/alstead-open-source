@@ -451,7 +451,11 @@ export function HerdPanel(props: { readonly connected: boolean }) {
                   </span>
                 ) : (
                   <span className="min-w-0 flex-1 truncate">
-                    ↵ send · ⇧↵ new line · ⌘↵ open in Workshop
+                    ↵ send · ⇧↵ new line ·{" "}
+                    {typeof navigator !== "undefined" && /mac/i.test(navigator.platform)
+                      ? "⌘↵"
+                      : "Ctrl+↵"}{" "}
+                    open in Workshop
                   </span>
                 )}
                 <span>esc</span>

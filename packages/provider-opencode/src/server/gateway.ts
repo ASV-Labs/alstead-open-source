@@ -9,10 +9,10 @@ import type * as Scope from "effect/Scope";
 export const OPENCODE_GATEWAY_TOKEN_ENV = "ALSTEAD_GATEWAY_TOKEN";
 
 /**
- * OpenCode's provider id for a managed server. `t3-` is an internal prefix kept from the upstream
- * fork, the same one Pi uses; users see it in the model slug (`t3-rtx/<model>`).
+ * OpenCode's provider id for a managed server (`alstead-<server>`), shown in the model slug
+ * (`alstead-rtx/<model>`).
  */
-export const openCodeGatewayProviderId = (serverId: string) => `t3-${serverId}`;
+export const openCodeGatewayProviderId = (serverId: string) => `alstead-${serverId}`;
 
 function parseConfigObject(content: string): Record<string, unknown> | undefined {
   try {

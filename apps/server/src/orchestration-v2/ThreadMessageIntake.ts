@@ -111,6 +111,16 @@ export const enforceMemoryHubForText = Effect.fn("ThreadMessageIntake.enforceMem
     input: EnforceMemoryHubTextInput,
     threads?: ThreadManagement.ThreadManagementService["Service"],
   ): Effect.fn.Return<EnforceMemoryHubTextResult, Orchestrator.OrchestratorCommandRejectedError> {
+    // Explicit zero-memory opt-out (e.g. HALO hands-free voice turns or "Send without memories"):
+    // strip any pre-formatted memory block and bypass Memory Hub selection & outbound consent gate.
+    if (input.includeMemoryIds !== undefined && input.includeMemoryIds.length === 0) {
+      const cleanedText = input.text.replace(PERSONAL_MEMORY_BLOCK_PATTERN, "").trimStart();
+      return {
+        text: cleanedText,
+        includeMemoryIds: [],
+      };
+    }
+
     const memoryHubOption = yield* Effect.serviceOption(MemoryHubService.MemoryHubService);
     const consentGateOption = yield* Effect.serviceOption(OutboundConsentGate.OutboundConsentGate);
     if (Option.isNone(memoryHubOption) || Option.isNone(consentGateOption)) {
