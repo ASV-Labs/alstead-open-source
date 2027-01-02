@@ -2637,10 +2637,14 @@ function stageWindowsIcons(stageResourcesDir: string, sourceIco: string) {
     const iconPath = path.join(stageResourcesDir, "icon.ico");
     yield* fs.copyFile(sourceIco, iconPath);
 
-    const sourceNsisInclude = path.join(path.dirname(sourceIco), "win", "installer.nsh");
-    if (yield* fs.exists(sourceNsisInclude)) {
-      yield* fs.copyFile(sourceNsisInclude, path.join(stageResourcesDir, "installer.nsh"));
+    const sourceNsisInclude = path.join(stageResourcesDir, "win", "installer.nsh");
+    if (!(yield* fs.exists(sourceNsisInclude))) {
+      return yield* new DesktopIconSourceMissingError({
+        platform: "win",
+        sourcePath: sourceNsisInclude,
+      });
     }
+    yield* fs.copyFile(sourceNsisInclude, path.join(stageResourcesDir, "installer.nsh"));
   });
 }
 
