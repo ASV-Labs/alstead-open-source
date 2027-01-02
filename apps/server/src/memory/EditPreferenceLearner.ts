@@ -130,6 +130,37 @@ export function analyzeEditPreferenceSignal(
     };
   }
 
+  // Prose-only formatting heuristics (never fire on source-code files).
+  const isSourceCodeFile =
+    input.filePath !== undefined &&
+    /\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|c|cpp|h|hpp|cs|rb|php|sh|ps1|sql|json|yaml|yml|toml|html|css)$/i.test(
+      input.filePath,
+    );
+  if (!isSourceCodeFile) {
+    // 8. Removing AI filler/preamble openings in prose answers
+    const fillerOpeningRe = /^(?:certainly!?|sure!?|of course!?|here(?:'s| is)\b[^\n]*:)\s*/i;
+    if (fillerOpeningRe.test(orig) && !fillerOpeningRe.test(edited)) {
+      return {
+        category: "preferences",
+        title: "Skip conversational preamble",
+        content: "Start answers directly without filler openings like 'Sure!' or 'Here is...'.",
+        evidenceSummary: `Removed conversational preamble from generated draft${fileSuffix}.`,
+      };
+    }
+
+    // 9. Converting prose into numbered steps (>= 3 items)
+    const origNumbered = (orig.match(/^\s*\d+\.\s+/gm) ?? []).length;
+    const editedNumbered = (edited.match(/^\s*\d+\.\s+/gm) ?? []).length;
+    if (origNumbered === 0 && editedNumbered >= 3) {
+      return {
+        category: "preferences",
+        title: "Prefer numbered step-by-step instructions",
+        content: "Format multi-step explanations as concise numbered lists.",
+        evidenceSummary: `Reformatted prose into ${editedNumbered} numbered steps${fileSuffix}.`,
+      };
+    }
+  }
+
   return null;
 }
 
@@ -158,6 +189,11 @@ export const makeEditPreferenceLearner = Effect.gen(function* () {
 
   const recordEditSignal: EditPreferenceLearnerShape["recordEditSignal"] = (input) =>
     Effect.gen(function* () {
+      const consentSettings = yield* store.getConsentSettings();
+      if (consentSettings.editLearningEnabled === false) {
+        return { proposal: null } satisfies MemoryHubRecordEditSignalResult;
+      }
+
       const signal = analyzeEditPreferenceSignal(input);
       if (signal === null) {
         return { proposal: null } satisfies MemoryHubRecordEditSignalResult;

@@ -314,7 +314,7 @@ export const make = Effect.gen(function* () {
       return null;
     }
     const { content, run } = latestAssistantContent(projection.value, input.userMessageId);
-    const failureItem = projection.value.turnItems.findLast(
+    const failureItem = (projection.value.turnItems ?? []).findLast(
       (item) => item.type === "error" && (run === undefined || item.runId === run.id),
     );
     const failureDetail = failureItem?.type === "error" ? failureItem.failure.message.trim() : "";
@@ -539,7 +539,9 @@ export const make = Effect.gen(function* () {
               messageId: msgId,
             };
           }),
-        { concurrency: isolatedWorktree ? "unbounded" : 1 },
+        // Serialize thread/worktree creation to avoid concurrent `.git/config.lock` races;
+        // each launched thread executes its model turn concurrently once started.
+        { concurrency: 1 },
       );
 
       const now = yield* nowIso;

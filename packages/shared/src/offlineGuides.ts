@@ -460,10 +460,10 @@ export const OFFLINE_GUIDES: readonly OfflineGuideEntry[] = [
   },
   {
     id: "halo-desktop-control-voice",
-    title: "HALO Hands-Free Desktop Control & Kokoro-82M Neural Voice (macOS)",
+    title: "HALO Hands-Free Desktop Control & Kokoro-82M Neural Voice",
     category: "workflows",
     summary:
-      "Control macOS apps hands-free across any AI provider using HALO's 21 MCP tools, Dual-Model Visual Grounder, NOCA safety guardrails, and bundled offline Kokoro-82M neural voices.",
+      "Control macOS and Windows apps hands-free across any AI provider using HALO's 21 MCP tools, Dual-Model Visual Grounder, NOCA safety guardrails, and bundled offline Kokoro-82M neural voices.",
     keywords: [
       "halo",
       "desktop control",
@@ -476,17 +476,19 @@ export const OFFLINE_GUIDES: readonly OfflineGuideEntry[] = [
       "grounder",
       "set-of-mark",
       "macos",
+      "windows",
       "accessibility",
+      "ui automation",
       "emergency stop",
     ],
     steps: [
-      "On macOS, grant Accessibility and Screen Recording permissions when prompted, then click the HALO icon in the bottom utility bar to arm HALO and launch the non-focus-stealing Skydive Voice HUD.",
+      "On macOS, grant Accessibility and Screen Recording permissions when prompted; on Windows 11, HALO uses the bundled native Windows UI Automation helper (`alstead-halo-hands.exe`) with no macOS permissions required. Click the HALO icon in the bottom utility bar to arm HALO and launch the non-focus-stealing Skydive Voice HUD.",
       "Open `/halo` to choose your Decision Model (any configured cloud or local provider), optional local Dual-Model Visual Grounder, autonomy mode (`Hands-Free`, `Balanced`, or `Strict`), and bundled Kokoro-82M offline studio voice.",
-      "Speak naturally to inspect or drive desktop and browser apps via HALO's Set-of-Mark Accessibility + DOM fusion while NOCA anti-drift and credential/incognito privacy shields stay enforced.",
-      "Press Cmd+Shift+Esc (or double-Esc, or say 'Stop HALO') at any moment for an immediate global emergency stop that halts both the native helper and active provider run.",
+      "Speak naturally to inspect or drive desktop and browser apps via HALO's Set-of-Mark Accessibility/UI Automation + DOM fusion while NOCA anti-drift and credential/incognito privacy shields stay enforced.",
+      "Press Cmd+Shift+Esc on macOS or Ctrl+Alt+Esc on Windows (or double-Esc, or say 'Stop HALO') at any moment for an immediate global emergency stop that halts both the native helper and active provider run.",
     ],
     tips: [
-      "HALO desktop control and the bundled Kokoro-82M neural voice pack are macOS-only; Windows and Linux hosts display clear platform status without partial/unsafe hooks.",
+      "HALO desktop control and the bundled Kokoro-82M neural voice pack are supported natively on macOS and Windows 11; Linux hosts display clear platform status without partial/unsafe hooks.",
       "Add sensitive apps (banking, password managers) to Custom Hands-Off Apps in `/halo` so HALO refuses to inspect or click inside them.",
     ],
   },

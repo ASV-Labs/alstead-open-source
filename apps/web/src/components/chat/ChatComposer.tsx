@@ -6117,10 +6117,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const iconOnlyBlockCount = composerControlsCollapsed
     ? restingControlsIconOnlyBlockCount
     : expandedControlsLayout.iconOnlyBlockCount;
+  const restingBlockOrder: ReadonlyArray<string> = [
+    ...(providerTraitsPicker ? ["traits"] : []),
+    "mode",
+    ...(!composerControlsCollapsed ? ["persistent"] : []),
+  ];
+  const hiddenRestingBlockIds = restingBlockOrder.slice(
+    Math.max(0, restingBlockOrder.length - restingHiddenBlockCount),
+  );
   const restingProviderTraitsPicker = renderProviderTraitsPicker({
     ...providerTraitsPickerInput,
     size: composerControlsCollapsed ? "xs" : "sm",
-    hidden: composerControlsHidden || restingHiddenBlockCount > 1,
+    hidden: composerControlsHidden || hiddenRestingBlockIds.includes("traits"),
   });
   const restingBlockDefs = [
     ...(providerTraitsPicker
@@ -6145,7 +6153,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           runtimeMode={compatibleRuntimeMode}
           runtimeModeOptions={compatibleRuntimeModeOptions}
           size={composerControlsCollapsed ? "xs" : "sm"}
-          hidden={composerControlsHidden || restingHiddenBlockCount > 0}
+          hidden={composerControlsHidden || hiddenRestingBlockIds.includes("mode")}
           onToggleInteractionMode={toggleInteractionMode}
           onRuntimeModeChange={handleRuntimeModeChange}
         />
@@ -6177,35 +6185,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </>
             ),
           },
-          ...(onOpenSwarmMode
-            ? [
-                {
-                  id: "swarm",
-                  content: (
-                    <button
-                      type="button"
-                      disabled={isSendBusy}
-                      onClick={onOpenSwarmMode}
-                      data-swarm-mode-launcher="true"
-                      aria-label="Open Swarm Mode"
-                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-                    >
-                      <GitCompareArrowsIcon
-                        className="size-3.5 shrink-0 text-primary"
-                        aria-hidden="true"
-                      />
-                      <span data-composer-control-label="">Swarm</span>
-                    </button>
-                  ),
-                },
-              ]
-            : []),
         ]
       : []),
   ];
-  const hiddenRestingBlockIds = restingBlockDefs
-    .slice(restingBlockDefs.length - restingHiddenBlockCount)
-    .map((def) => def.id);
   const composerControls = showProviderUnavailable ? (
     <ComposerControl
       type="button"
@@ -6391,10 +6373,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             traitsMenuContent={
               hiddenRestingBlockIds.includes("traits") ? providerTraitsMenuContent : undefined
             }
+            onOpenSwarmMode={onOpenSwarmMode}
+            swarmDisabled={isSendBusy}
             onToggleInteractionMode={toggleInteractionMode}
             onRuntimeModeChange={handleRuntimeModeChange}
           />
         </div>
+        {onOpenSwarmMode ? (
+          <button
+            type="button"
+            disabled={isSendBusy}
+            onClick={onOpenSwarmMode}
+            data-swarm-mode-launcher="true"
+            aria-label="Open Swarm Mode"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+          >
+            <GitCompareArrowsIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <span className="hidden sm:inline">Swarm</span>
+          </button>
+        ) : null}
       </>
     </>
   );

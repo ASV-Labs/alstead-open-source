@@ -732,7 +732,7 @@ export function LocalModelBenchmarkPanel({
               <p className="rounded-lg border border-border bg-background/60 px-3 py-2.5 text-xs text-muted-foreground">
                 {isSuiteRunning
                   ? "Running first model category benchmark…"
-                  : "No ready local loopback models were found to benchmark. Start Ollama or LM Studio on localhost and try again."}
+                  : "No ready local loopback models were found to benchmark. Start Ollama, LM Studio, or llama.cpp on localhost and try again."}
               </p>
             ) : (
               <>

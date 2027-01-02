@@ -2636,6 +2636,11 @@ function stageWindowsIcons(stageResourcesDir: string, sourceIco: string) {
 
     const iconPath = path.join(stageResourcesDir, "icon.ico");
     yield* fs.copyFile(sourceIco, iconPath);
+
+    const sourceNsisInclude = path.join(path.dirname(sourceIco), "win", "installer.nsh");
+    if (yield* fs.exists(sourceNsisInclude)) {
+      yield* fs.copyFile(sourceNsisInclude, path.join(stageResourcesDir, "installer.nsh"));
+    }
   });
 }
 
@@ -3001,10 +3006,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
 
   if (platform === "win") {
     buildConfig.npmRebuild = false;
-    // Keep blockmap-based differential downloads enabled while changing the
-    // installed file topology. The optimization is in the payload shape, not
-    // in trading update bandwidth for install speed.
-    buildConfig.nsis = { differentialPackage: true };
+    // Keep blockmap-based differential downloads enabled while setting the clean
+    // Alstead Workshop install path and Uninstall InstallLocation registry entry.
+    buildConfig.nsis = {
+      differentialPackage: true,
+      include: "installer.nsh",
+    };
     const winConfig: Record<string, unknown> = {
       target: [target],
       icon: "icon.ico",
@@ -4197,8 +4204,10 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   const stageEntries = yield* fs.readDirectory(stageDistDir);
   yield* fs.makeDirectory(options.outputDir, { recursive: true });
 
+  const skippedReleaseEntries = new Set(["builder-debug.yml", "builder-effective-config.yaml"]);
   const copiedArtifacts: string[] = [];
   for (const entry of stageEntries) {
+    if (skippedReleaseEntries.has(entry)) continue;
     const from = path.join(stageDistDir, entry);
     const stat = yield* fs.stat(from).pipe(Effect.orElseSucceed(() => null));
     if (!stat || stat.type !== "File") continue;

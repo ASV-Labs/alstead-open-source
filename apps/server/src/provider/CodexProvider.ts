@@ -78,9 +78,8 @@ type CodexRateLimitsProbe =
 const CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER = "2 seconds" as const;
 const CODEX_CATALOG_REFRESH_TIMEOUT = "3 seconds" as const;
 const CODEX_CATALOG_REFRESH_POLL = "100 millis" as const;
-// Codex's client identity and originator. OpenAI tailors the model catalog to
-// known app originators, so this keeps the name OpenAI already recognizes.
-const CODEX_CLIENT_NAME = "T3 Code";
+// Codex's client identity and originator sent on initialize and catalog probes.
+const CODEX_CLIENT_NAME = "Alstead Workshop";
 
 const CODEX_PRESENTATION = {
   displayName: "Codex",

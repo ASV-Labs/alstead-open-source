@@ -11,6 +11,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as HostProcess from "@alstead/shared/HostProcess";
+import { resolveSpawnCommand } from "@alstead/shared/shell";
 import { sanitizeProviderBaseEnvironment } from "@alstead/provider-core/server/instanceEnvironment";
 import {
   signalProcessGroup,
@@ -152,23 +153,48 @@ export interface AcpClientTerminalsOptions {
   readonly forceKillAfter?: Duration.Input | undefined;
 }
 
-function acpTerminalCommand(input: {
+const buildAcpTerminalCommand = Effect.fn("buildAcpTerminalCommand")(function* (input: {
   readonly request: EffectAcpSchema.CreateTerminalRequest;
   readonly shellCommands?: boolean | undefined;
   readonly defaultCwd: string;
   readonly environment: NodeJS.ProcessEnv;
   readonly detached: boolean;
+  readonly hostPlatform: NodeJS.Platform;
   readonly forceKillAfter?: Duration.Input | undefined;
 }) {
-  return ChildProcess.make(input.request.command, input.request.args ?? [], {
+  const args = input.request.args ?? [];
+  const isWindowsBatchShim =
+    input.hostPlatform === "win32" && /\.(?:cmd|bat)$/i.test(input.request.command.trim());
+
+  if (isWindowsBatchShim) {
+    if (/[\r\n]/.test(input.request.command) || args.some((arg) => /[\r\n]/.test(arg))) {
+      return yield* terminalRequestError(
+        `Refusing to run Windows batch command '${input.request.command}' with newline characters in arguments.`,
+      );
+    }
+    const resolved = yield* resolveSpawnCommand(input.request.command, args, {
+      env: input.environment,
+      extendEnv: false,
+    });
+    return ChildProcess.make(resolved.command, resolved.args, {
+      cwd: input.request.cwd ?? input.defaultCwd,
+      env: input.environment,
+      extendEnv: false,
+      detached: input.detached,
+      shell: resolved.shell,
+      forceKillAfter: input.forceKillAfter ?? "5 seconds",
+    });
+  }
+
+  return ChildProcess.make(input.request.command, args, {
     cwd: input.request.cwd ?? input.defaultCwd,
     env: input.environment,
     extendEnv: false,
     detached: input.detached,
-    shell: input.shellCommands === true && (input.request.args?.length ?? 0) === 0,
+    shell: input.shellCommands === true && args.length === 0,
     forceKillAfter: input.forceKillAfter ?? "5 seconds",
   });
-}
+});
 
 function trySignalTerminalGroup(
   pid: number,
@@ -265,30 +291,28 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
             ...sessionEnvironment,
             ...requestEnvironment,
           };
+          const terminalCommand = yield* buildAcpTerminalCommand({
+            request,
+            shellCommands: options.shellCommands,
+            defaultCwd: options.defaultCwd,
+            environment,
+            detached: hostPlatform !== "win32",
+            hostPlatform,
+            forceKillAfter: options.forceKillAfter,
+          });
           // Each terminal owns a scope so the spawned process is reliably reaped:
           // closing the scope kills a still-running command and frees the handle.
           const terminalScope = yield* Scope.make();
           const child = yield* restore(
-            spawner
-              .spawn(
-                acpTerminalCommand({
-                  request,
-                  shellCommands: options.shellCommands,
-                  defaultCwd: options.defaultCwd,
-                  environment,
-                  detached: hostPlatform !== "win32",
-                  forceKillAfter: options.forceKillAfter,
-                }),
-              )
-              .pipe(
-                Effect.provideService(Scope.Scope, terminalScope),
-                Effect.mapError((cause) =>
-                  terminalRequestError(
-                    `Could not start terminal command '${request.command}'.`,
-                    cause,
-                  ),
+            spawner.spawn(terminalCommand).pipe(
+              Effect.provideService(Scope.Scope, terminalScope),
+              Effect.mapError((cause) =>
+                terminalRequestError(
+                  `Could not start terminal command '${request.command}'.`,
+                  cause,
                 ),
               ),
+            ),
           ).pipe(
             Effect.onExit((exit) =>
               Exit.isFailure(exit) ? Scope.close(terminalScope, Exit.void) : Effect.void,

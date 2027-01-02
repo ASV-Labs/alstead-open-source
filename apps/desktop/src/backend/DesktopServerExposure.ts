@@ -544,10 +544,26 @@ export const make = Effect.gen(function* () {
       customHttpsEndpointUrls: config.desktopHttpsEndpointUrls,
     });
 
-    // Don't spawn the Tailscale CLI when the user hasn't opted into any
-    // network exposure. The spawn itself triggers a macOS "Other apps"
-    // TCC prompt on Mac App Store Tailscale builds.
-    if (state.mode !== "network-accessible" && !state.tailscaleServeEnabled) {
+    const hasTailscaleInterface = Object.entries(currentNetworkInterfaces).some(
+      ([name, entries]) =>
+        /tailscale/i.test(name) ||
+        (entries ?? []).some(
+          (entry) =>
+            !entry.internal &&
+            ((entry.family === "IPv4" && isTailscaleIpv4Address(entry.address)) ||
+              (entry.family === "IPv6" &&
+                entry.address.toLowerCase().startsWith("fd7a:115c:a1e0:"))),
+        ),
+    );
+
+    // Don't spawn the Tailscale CLI when the user hasn't opted into network exposure AND
+    // Tailscale isn't currently running on this host (avoids unnecessary macOS TCC prompts
+    // when Tailscale isn't active, while still surfacing MagicDNS HTTPS when it IS running).
+    if (
+      state.mode !== "network-accessible" &&
+      !state.tailscaleServeEnabled &&
+      !hasTailscaleInterface
+    ) {
       return coreEndpoints;
     }
 

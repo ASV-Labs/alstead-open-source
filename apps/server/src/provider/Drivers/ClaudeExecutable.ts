@@ -74,7 +74,25 @@ export const resolveClaudeSdkExecutablePath = Effect.fn("resolveClaudeSdkExecuta
 
     const resolveExecutable = yield* SpawnExecutableResolution;
     const isFile = yield* ClaudeExecutableFileCheck;
-    const resolved = resolveExecutable(binaryPath, platform, environment) ?? binaryPath;
+    const homeDir = yield* HostProcess.HomeDirectory;
+    let resolved = resolveExecutable(binaryPath, platform, environment) ?? binaryPath;
+
+    // If a bare `"claude"` / `"claude.exe"` was not on PATH, probe standard Windows user install paths.
+    if (
+      (resolved === "claude" || resolved.toLowerCase() === "claude.exe") &&
+      !NodePath.win32.isAbsolute(resolved)
+    ) {
+      const offPathCandidates = [
+        NodePath.win32.join(homeDir, ".local", "bin", "claude.exe"),
+        NodePath.win32.join(homeDir, ".claude", "local", "claude.exe"),
+      ];
+      for (const candidate of offPathCandidates) {
+        if (isFile(candidate)) {
+          return candidate;
+        }
+      }
+    }
+
     const extension = NodePath.win32.extname(resolved).toLowerCase();
     if (!WINDOWS_SHIM_EXTENSIONS.has(extension)) {
       return resolved;
@@ -85,6 +103,35 @@ export const resolveClaudeSdkExecutablePath = Effect.fn("resolveClaudeSdkExecuta
       const candidate = NodePath.win32.join(shimDirectory, ...entrySegments);
       if (isFile(candidate)) {
         return candidate;
+      }
+    }
+
+    // Parse pnpm/yarn/scoop/npm `.cmd`/`.bat` shims to extract the real `.exe` or `cli.js` target.
+    try {
+      const shimText = NodeFS.readFileSync(resolved, "utf8");
+      const targetMatch =
+        /(?:%~dp0|%dp0%)[\\/]([^\r\n"']+(?:claude\.exe|cli\.js))/i.exec(shimText) ??
+        /["']([A-Za-z]:\\[^\r\n"']+(?:claude\.exe|cli\.js))["']/i.exec(shimText);
+      const rawTarget = targetMatch?.[1]?.trim();
+      if (rawTarget) {
+        const candidate = NodePath.win32.isAbsolute(rawTarget)
+          ? rawTarget
+          : NodePath.win32.resolve(shimDirectory, rawTarget.replace(/\//g, "\\"));
+        if (isFile(candidate)) {
+          return candidate;
+        }
+      }
+    } catch {
+      // ignore unreadable or synthetic test shim files
+    }
+
+    // Final fallback: check native user install location before returning an unspawnable `.cmd`.
+    for (const fallback of [
+      NodePath.win32.join(homeDir, ".local", "bin", "claude.exe"),
+      NodePath.win32.join(homeDir, ".claude", "local", "claude.exe"),
+    ]) {
+      if (isFile(fallback)) {
+        return fallback;
       }
     }
 

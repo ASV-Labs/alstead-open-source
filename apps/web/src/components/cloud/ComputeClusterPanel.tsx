@@ -287,7 +287,17 @@ export const ComputeClusterPanelView = memo(function ComputeClusterPanelView({
 }: ComputeClusterPanelViewProps) {
   const [activeTab, setActiveTab] = useState<"library" | "activity">("library");
   const [manualSourceUrl, setManualSourceUrl] = useState("");
-  const usableFreeLabel = `${Math.round(summary.totalAvailableMemoryGb)} GB Memory you can use`;
+  const totalClusterVramGb = summary.nodes.reduce(
+    (sum, node) => sum + (node.memory.vramTotalGb ?? 0),
+    0,
+  );
+  const totalClusterRamGb = summary.nodes.reduce((sum, node) => sum + node.memory.totalGb, 0);
+  const usableFreeLabel =
+    totalClusterVramGb > 0
+      ? `${Math.round(summary.totalAvailableMemoryGb)} GB VRAM free / ${Math.round(totalClusterVramGb)} GB VRAM (${Math.round(totalClusterRamGb)} GB RAM)`
+      : totalClusterRamGb > 0
+        ? `${Math.round(summary.totalAvailableMemoryGb)} GB free / ${Math.round(totalClusterRamGb)} GB Memory you can use`
+        : `${Math.round(summary.totalAvailableMemoryGb)} GB Memory you can use`;
   const capacityRoute = useMemo(
     () =>
       summary.onlineCount > 0

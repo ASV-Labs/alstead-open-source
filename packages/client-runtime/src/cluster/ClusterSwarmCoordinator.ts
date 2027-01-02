@@ -396,9 +396,16 @@ export const makeWithOptions = (options: ClusterSwarmCoordinatorOptions = {}) =>
                 });
               }
               const assistantMsg = projection.messages.findLast((m) => m.role === "assistant");
+              const text = assistantMsg?.text ?? "";
+              if (text.trim().length === 0) {
+                return yield* new SwarmError({
+                  code: "empty_draft",
+                  message: `Slot "${request.slot.roleName}" returned an empty response.`,
+                });
+              }
               const finishedMs = yield* Clock.currentTimeMillis;
               return {
-                text: assistantMsg?.text ?? "",
+                text,
                 latencyMs: Math.max(0, finishedMs - startedMs),
               } satisfies ClusterSwarmSlotResult;
             }
@@ -672,13 +679,24 @@ export const makeWithOptions = (options: ClusterSwarmCoordinatorOptions = {}) =>
             }));
           }
 
+          const currentBeforeCompare = yield* Ref.get(recordRef);
+          const failedOutputs = currentBeforeCompare.agentOutputs.filter(
+            (out) => out.status === "failed" || out.status === "cancelled",
+          );
+          const failedPartnerNote =
+            failedOutputs.length > 0
+              ? `Note — ${failedOutputs.length} swarm partner${failedOutputs.length === 1 ? "" : "s"} did not complete: ${failedOutputs
+                  .map((out) => `${out.roleName} (${out.model}): ${out.error ?? out.status}`)
+                  .join("; ")}.`
+              : null;
+
           if (input.pattern === "compare") {
             const completedAt = yield* nowIso;
             return yield* updateRecord((prev) => ({
               ...prev,
               status: "completed",
               completedAt,
-              synthesizedAnswer: null,
+              synthesizedAnswer: failedPartnerNote,
               unresolvedDisagreements: [],
             }));
           }
@@ -750,9 +768,7 @@ export const makeWithOptions = (options: ClusterSwarmCoordinatorOptions = {}) =>
 
           const primaryBaseSlot =
             completedDrafts.find((d) => d.slot.environmentId === input.primaryEnvironmentId)
-              ?.slot ??
-            input.agents.find((a) => a.environmentId === input.primaryEnvironmentId) ??
-            completedDrafts[0]!.slot;
+              ?.slot ?? completedDrafts[0]!.slot;
 
           const synthesizerSlot: SwarmAgentSlot = {
             ...primaryBaseSlot,
@@ -795,9 +811,10 @@ export const makeWithOptions = (options: ClusterSwarmCoordinatorOptions = {}) =>
                 completedAt,
               }));
             }
-            const fallback = completedDrafts
-              .map((d) => `**${d.slot.roleName}:** ${d.text}`)
-              .join("\n\n");
+            const fallback = [
+              completedDrafts.map((d) => `**${d.slot.roleName}:** ${d.text}`).join("\n\n"),
+              ...(failedPartnerNote ? [failedPartnerNote] : []),
+            ].join("\n\n");
             return yield* updateRecord((prev) => ({
               ...prev,
               status: "completed",
@@ -807,11 +824,16 @@ export const makeWithOptions = (options: ClusterSwarmCoordinatorOptions = {}) =>
             }));
           }
 
+          const synthesizedText =
+            failedPartnerNote !== null &&
+            !synthExit.value.text.toLowerCase().includes("did not complete")
+              ? `${synthExit.value.text}\n\n${failedPartnerNote}`
+              : synthExit.value.text;
           return yield* updateRecord((prev) => ({
             ...prev,
             status: "completed",
             completedAt,
-            synthesizedAnswer: synthExit.value.text,
+            synthesizedAnswer: synthesizedText,
             unresolvedDisagreements: allDisagreements,
           }));
         });

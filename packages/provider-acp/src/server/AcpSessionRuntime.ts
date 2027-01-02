@@ -1537,8 +1537,10 @@ export const make = (
     const effectiveExtendEnv = false;
     const lookupEnv: NodeJS.ProcessEnv = effectiveSpawnEnv;
 
+    const isWindowsBatchShim =
+      effectivePlatform === "win32" && /\.(?:cmd|bat)$/i.test(options.spawn.command.trim());
     const spawnCommand =
-      options.spawn.shell === false
+      options.spawn.shell === false && !isWindowsBatchShim
         ? { command: options.spawn.command, args: options.spawn.args, shell: false }
         : yield* resolveSpawnCommand(options.spawn.command, options.spawn.args, {
             env: effectiveSpawnEnv,

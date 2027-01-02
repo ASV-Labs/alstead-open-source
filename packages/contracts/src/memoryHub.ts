@@ -112,6 +112,7 @@ export type MemoryConsentPolicy = typeof MemoryConsentPolicy.Type;
 export const MemoryConsentSettingsState = Schema.Struct({
   policy: MemoryConsentPolicy,
   trustedProviders: Schema.Array(TrimmedNonEmptyString),
+  editLearningEnabled: Schema.optional(Schema.Boolean),
   updatedAt: IsoDateTime,
 });
 export type MemoryConsentSettingsState = typeof MemoryConsentSettingsState.Type;
@@ -232,6 +233,7 @@ export type MemoryHubCommitImportResult = typeof MemoryHubCommitImportResult.Typ
 export const MemoryHubSetConsentPolicyInput = Schema.Struct({
   policy: MemoryConsentPolicy,
   trustedProviders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  editLearningEnabled: Schema.optional(Schema.Boolean),
 });
 export type MemoryHubSetConsentPolicyInput = typeof MemoryHubSetConsentPolicyInput.Type;
 

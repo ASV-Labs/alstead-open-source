@@ -1921,7 +1921,6 @@ export default function ChatView(props: ChatViewProps) {
   });
 
   const [compareSession, setCompareSession] = useState<CompareSessionState | null>(null);
-  const swarmUiState = useAtomValue(swarmModeUiStateAtom(routeThreadKey));
   const [selectingCompareWinnerKey, setSelectingCompareWinnerKey] = useState<string | null>(null);
   const [clusterCapacityNotice, setClusterCapacityNotice] = useState<ClusterCapacityNotice | null>(
     null,
@@ -2748,6 +2747,10 @@ export default function ChatView(props: ChatViewProps) {
     [activeThread?.environmentId, activeThread?.projectId],
   );
   const activeProject = useProject(activeProjectRef);
+  const swarmScopeKey = activeThread?.projectId
+    ? `${environmentId}:${activeThread.projectId}`
+    : routeThreadKey;
+  const swarmUiState = useAtomValue(swarmModeUiStateAtom(swarmScopeKey));
   // Environment settings with the active project's overrides applied.
   const activeProjectSettings = useMemo(
     () => resolveProjectSettings(settings, activeProject?.id ?? null, activeProject ?? undefined),
@@ -11492,16 +11495,21 @@ export default function ChatView(props: ChatViewProps) {
     if (activeSwarmRunId.startsWith("cluster-swarm-")) return;
     let cancelled = false;
     const pollEnvId = activeSwarmEnvironmentId ?? environmentId;
+    const targetScopeKey = swarmScopeKey;
     const intervalId = window.setInterval(() => {
       void runSwarmGetRun({
         environmentId: pollEnvId,
         input: { runId: activeSwarmRunId },
       }).then((res) => {
         if (!cancelled && res._tag === "Success") {
-          appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
-            ...prev,
-            activeRun: res.value,
-          }));
+          appAtomRegistry.update(swarmModeUiStateAtom(targetScopeKey), (prev) =>
+            prev.activeRun?.runId === activeSwarmRunId
+              ? {
+                  ...prev,
+                  activeRun: res.value,
+                }
+              : prev,
+          );
         }
       });
     }, 900);
@@ -11514,8 +11522,8 @@ export default function ChatView(props: ChatViewProps) {
     activeSwarmRunId,
     environmentId,
     isSwarmActive,
-    routeThreadKey,
     runSwarmGetRun,
+    swarmScopeKey,
   ]);
 
   const refreshSavedSwarms = useCallback(async () => {
@@ -11722,7 +11730,7 @@ export default function ChatView(props: ChatViewProps) {
       setSwarmError(null);
       setPendingSwarmConsent(null);
       setSwarmConsentError(null);
-      appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+      appAtomRegistry.update(swarmModeUiStateAtom(swarmScopeKey), (prev) => ({
         ...prev,
         isLaunching: true,
         lastError: null,
@@ -11753,7 +11761,7 @@ export default function ChatView(props: ChatViewProps) {
               ? { includeMemoryIds: input.includeMemoryIds }
               : {}),
             onProgress: (record: SwarmRunRecord) => {
-              appAtomRegistry.set(swarmModeUiStateAtom(routeThreadKey), {
+              appAtomRegistry.set(swarmModeUiStateAtom(swarmScopeKey), {
                 activeRun: record,
                 isLaunching: false,
                 lastError: null,
@@ -11769,13 +11777,13 @@ export default function ChatView(props: ChatViewProps) {
               const err = squashAtomCommandFailure(res);
               const message = err instanceof Error ? err.message : String(err);
               setSwarmError(message);
-              appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+              appAtomRegistry.update(swarmModeUiStateAtom(swarmScopeKey), (prev) => ({
                 ...prev,
                 isLaunching: false,
                 lastError: message,
               }));
             } else {
-              appAtomRegistry.set(swarmModeUiStateAtom(routeThreadKey), {
+              appAtomRegistry.set(swarmModeUiStateAtom(swarmScopeKey), {
                 activeRun: res.value,
                 isLaunching: false,
                 lastError: null,
@@ -11807,7 +11815,7 @@ export default function ChatView(props: ChatViewProps) {
         const err = squashAtomCommandFailure(res);
         const message = err instanceof Error ? err.message : String(err);
         setSwarmError(message);
-        appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+        appAtomRegistry.update(swarmModeUiStateAtom(swarmScopeKey), (prev) => ({
           ...prev,
           isLaunching: false,
           lastError: message,
@@ -11815,7 +11823,7 @@ export default function ChatView(props: ChatViewProps) {
         return;
       }
       setSwarmDialogOpen(false);
-      appAtomRegistry.set(swarmModeUiStateAtom(routeThreadKey), {
+      appAtomRegistry.set(swarmModeUiStateAtom(swarmScopeKey), {
         activeRun: res.value,
         isLaunching: false,
         lastError: null,
@@ -11852,7 +11860,7 @@ export default function ChatView(props: ChatViewProps) {
             providers: targetServerConfig?.providers ?? providerStatuses,
             inferenceServers: targetServerConfig?.settings.inferenceServers,
           });
-          appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+          appAtomRegistry.update(swarmModeUiStateAtom(swarmScopeKey), (prev) => ({
             ...prev,
             isLaunching: true,
             lastError: null,
@@ -11867,7 +11875,7 @@ export default function ChatView(props: ChatViewProps) {
           }).catch(() => null);
           if (checkRes && checkRes._tag === "Success") {
             if (checkRes.value.status === "needs_consent" && checkRes.value.consentRequest) {
-              appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+              appAtomRegistry.update(swarmModeUiStateAtom(swarmScopeKey), (prev) => ({
                 ...prev,
                 isLaunching: false,
               }));
@@ -11972,7 +11980,7 @@ export default function ChatView(props: ChatViewProps) {
         if (runId.startsWith("cluster-swarm-")) {
           const res = await cancelClusterSwarm(runId);
           if (res._tag === "Success" && res.value !== null) {
-            appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+            appAtomRegistry.update(swarmModeUiStateAtom(swarmScopeKey), (prev) => ({
               ...prev,
               activeRun: res.value,
             }));
@@ -11984,7 +11992,7 @@ export default function ChatView(props: ChatViewProps) {
           input: { runId },
         });
         if (res._tag === "Success") {
-          appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+          appAtomRegistry.update(swarmModeUiStateAtom(swarmScopeKey), (prev) => ({
             ...prev,
             activeRun: res.value,
           }));
@@ -12869,7 +12877,7 @@ export default function ChatView(props: ChatViewProps) {
                         }
                         onCancel={handleCancelSwarm}
                         onDismiss={() => {
-                          appAtomRegistry.update(swarmModeUiStateAtom(routeThreadKey), (prev) => ({
+                          appAtomRegistry.update(swarmModeUiStateAtom(swarmScopeKey), (prev) => ({
                             ...prev,
                             activeRun: null,
                           }));

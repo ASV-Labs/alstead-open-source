@@ -92,7 +92,7 @@ const NATIVE_INSTALL_COMMANDS = {
     posix: "curl -fsSL https://claude.ai/install.sh | bash",
   },
   codex: {
-    windows: "irm https://chatgpt.com/codex/install.ps1 | iex",
+    windows: "winget install --id 9PLM9XGG6VKS -s msstore",
     posix: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
   },
   grok: {

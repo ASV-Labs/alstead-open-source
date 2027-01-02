@@ -253,6 +253,219 @@ export async function discoverLoopbackOllamaServer(options?: {
   }
 }
 
+interface LoopbackOpenAiSpec {
+  readonly id: InferenceServerId;
+  readonly url: string;
+  readonly displayName: string;
+  readonly defaultEngine: string;
+}
+
+const LOOPBACK_OPENAI_SPECS: ReadonlyArray<LoopbackOpenAiSpec> = [
+  {
+    id: InferenceServerId.make("llamacpp-loopback"),
+    url: "http://127.0.0.1:8080",
+    displayName: "Local llama.cpp",
+    defaultEngine: "llama.cpp",
+  },
+  {
+    id: InferenceServerId.make("lmstudio-loopback"),
+    url: "http://127.0.0.1:1234",
+    displayName: "Local LM Studio",
+    defaultEngine: "LM Studio",
+  },
+  {
+    id: InferenceServerId.make("vllm-loopback"),
+    url: "http://127.0.0.1:8000",
+    displayName: "Local vLLM",
+    defaultEngine: "vLLM",
+  },
+  {
+    id: InferenceServerId.make("sglang-loopback"),
+    url: "http://127.0.0.1:30000",
+    displayName: "Local SGLang",
+    defaultEngine: "SGLang",
+  },
+];
+
+async function discoverLoopbackOpenAiServer(
+  spec: LoopbackOpenAiSpec,
+  options?: {
+    readonly fetchImpl?: typeof fetch;
+    readonly timeoutMs?: number;
+    readonly nowIso?: () => string;
+    readonly signal?: AbortSignal;
+  },
+): Promise<InferenceServerSnapshot | null> {
+  const parsed = parseStrictLoopbackUrl(spec.url);
+  if (parsed === null || options?.signal?.aborted) return null;
+
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+  const timeoutMs = Math.max(200, Math.floor(options?.timeoutMs ?? 1_500));
+  const origin = parsed.origin;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = options?.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+
+  try {
+    const response = await fetchImpl(`${origin}/v1/models`, {
+      method: "GET",
+      headers: { accept: "application/json" },
+      redirect: "error",
+      signal,
+    });
+    if (!response.ok || (response.status >= 300 && response.status < 400)) {
+      void response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const rawText = await readBoundedText(response, MAX_TAGS_RESPONSE_BYTES);
+    const json = JSON.parse(rawText) as { readonly data?: unknown };
+    if (!Array.isArray(json.data) || json.data.length === 0) {
+      return null;
+    }
+
+    const models: Array<InferenceServerModel> = [];
+    let inferredEngine = spec.defaultEngine;
+    for (const raw of json.data) {
+      if (typeof raw !== "object" || raw === null) continue;
+      const entry = raw as {
+        readonly id?: unknown;
+        readonly owned_by?: unknown;
+        readonly meta?: { readonly n_ctx_train?: unknown; readonly size?: unknown };
+      };
+      const id =
+        typeof entry.id === "string" && entry.id.trim() !== "" ? entry.id.trim() : undefined;
+      if (id === undefined) continue;
+      if (typeof entry.owned_by === "string") {
+        const ownerLower = entry.owned_by.toLowerCase();
+        if (ownerLower.includes("llamacpp") || ownerLower.includes("llama.cpp")) {
+          inferredEngine = "llama.cpp";
+        } else if (ownerLower.includes("lmstudio") || ownerLower.includes("lm studio")) {
+          inferredEngine = "LM Studio";
+        } else if (ownerLower.includes("mlx")) {
+          inferredEngine = "MLX";
+        } else if (ownerLower.includes("vllm")) {
+          inferredEngine = "vLLM";
+        }
+      }
+      const trainedContextWindow =
+        typeof entry.meta?.n_ctx_train === "number" &&
+        Number.isFinite(entry.meta.n_ctx_train) &&
+        entry.meta.n_ctx_train > 0
+          ? Math.floor(entry.meta.n_ctx_train)
+          : undefined;
+      const sizeBytes =
+        typeof entry.meta?.size === "number" &&
+        Number.isFinite(entry.meta.size) &&
+        entry.meta.size >= 0
+          ? Math.floor(entry.meta.size)
+          : undefined;
+      models.push({
+        id,
+        ...(trainedContextWindow !== undefined ? { trainedContextWindow } : {}),
+        ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+      });
+    }
+
+    if (models.length === 0) return null;
+
+    const [supportsChat, supportsResponses] = await Promise.all([
+      probeLoopbackProtocol(origin, "chat-completions", "chat/completions", fetchImpl, signal),
+      probeLoopbackProtocol(origin, "responses", "responses", fetchImpl, signal),
+    ]);
+    const apiProtocols: Array<InferenceApiProtocol> = [];
+    if (supportsChat) apiProtocols.push("chat-completions");
+    if (supportsResponses) apiProtocols.push("responses");
+    if (apiProtocols.length === 0) {
+      apiProtocols.push("chat-completions");
+    }
+
+    return {
+      id: spec.id,
+      displayName:
+        inferredEngine === spec.defaultEngine ? spec.displayName : `Local ${inferredEngine}`,
+      baseUrl: `${origin}/v1`,
+      enabled: true,
+      status: "ready",
+      engine: inferredEngine,
+      onThisComputer: true,
+      apiProtocols,
+      checkedAt: options?.nowIso?.() ?? new Date().toISOString(),
+      models,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Probes well-known strict-loopback local inference servers (Ollama on 11434, llama.cpp on 8080,
+ * LM Studio on 1234, vLLM on 8000, SGLang on 30000) and returns every ready server serving at
+ * least one model. An empty Ollama instance never masks a running llama.cpp or LM Studio server.
+ */
+export async function discoverLoopbackInferenceServers(options?: {
+  readonly ollamaBaseUrl?: string | null;
+  readonly existingBaseUrls?: ReadonlyArray<string>;
+  readonly fetchImpl?: typeof fetch;
+  readonly timeoutMs?: number;
+  readonly nowIso?: () => string;
+  readonly signal?: AbortSignal;
+}): Promise<ReadonlyArray<InferenceServerSnapshot>> {
+  const existingOrigins = new Set<string>();
+  for (const raw of options?.existingBaseUrls ?? []) {
+    const parsed = parseStrictLoopbackUrl(raw);
+    if (parsed !== null) existingOrigins.add(parsed.origin);
+  }
+
+  const probes: Array<Promise<InferenceServerSnapshot | null>> = [];
+  const ollamaUrl =
+    options?.ollamaBaseUrl === undefined ? DEFAULT_LOOPBACK_OLLAMA_URL : options.ollamaBaseUrl;
+  if (ollamaUrl !== null) {
+    const parsedOllama = parseStrictLoopbackUrl(ollamaUrl);
+    if (parsedOllama === null) {
+      // Fail closed if caller explicitly configured a non-loopback Ollama base URL.
+      return [];
+    }
+    if (!existingOrigins.has(parsedOllama.origin)) {
+      probes.push(
+        discoverLoopbackOllamaServer({
+          baseUrl: ollamaUrl,
+          ...(options?.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+          ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+          ...(options?.nowIso !== undefined ? { nowIso: options.nowIso } : {}),
+          ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+        }),
+      );
+    }
+  }
+
+  for (const spec of LOOPBACK_OPENAI_SPECS) {
+    const parsed = parseStrictLoopbackUrl(spec.url);
+    if (parsed === null || existingOrigins.has(parsed.origin)) continue;
+    probes.push(
+      discoverLoopbackOpenAiServer(spec, {
+        ...(options?.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+        ...(options?.timeoutMs !== undefined
+          ? { timeoutMs: Math.min(options.timeoutMs, 1_500) }
+          : {}),
+        ...(options?.nowIso !== undefined ? { nowIso: options.nowIso } : {}),
+        ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+      }),
+    );
+  }
+
+  const settled = await Promise.all(probes);
+  const seenOrigins = new Set<string>();
+  const results: Array<InferenceServerSnapshot> = [];
+  for (const snap of settled) {
+    if (snap === null || snap.models.length === 0) continue;
+    const parsed = parseStrictLoopbackUrl(snap.baseUrl);
+    const key = parsed?.origin ?? snap.baseUrl;
+    if (seenOrigins.has(key)) continue;
+    seenOrigins.add(key);
+    results.push(snap);
+  }
+  return results;
+}
+
 /**
  * Unloads a model from a strict loopback Ollama endpoint (`POST /api/generate`, `keep_alive: 0`)
  * with `redirect: "error"`. Never contacts non-loopback hosts.

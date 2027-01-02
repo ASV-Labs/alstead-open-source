@@ -47,6 +47,7 @@ import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as InferenceServerRegistry from "../inference/InferenceServerRegistry.ts";
+import { discoverLoopbackInferenceServers } from "../inference/loopbackOllama.ts";
 import { isStrictLoopbackUrl } from "../inference/loopbackUrl.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -311,6 +312,25 @@ export const makeWith = (options: OvernightLauncherOptions = {}) =>
             baseUrl,
             models: snap.models.map((m) => m.id),
           });
+        }
+
+        // Fall back to strict loopback discovery (Ollama, llama.cpp, LM Studio, vLLM, SGLang)
+        // when no registered local server has ready models (e.g. llama.cpp on :8080 while Ollama has 0 models).
+        if (!candidates.some((c) => c.models.length > 0)) {
+          const discovered = yield* Effect.promise((signal) =>
+            discoverLoopbackInferenceServers({
+              existingBaseUrls: candidates.map((c) => c.baseUrl),
+              signal,
+            }),
+          ).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<InferenceServerSnapshot>));
+          for (const snap of discovered) {
+            if (normalizeApprovedEndpointUrl(snap.baseUrl) === null) continue;
+            candidates.push({
+              id: snap.id,
+              baseUrl: snap.baseUrl,
+              models: snap.models.map((m) => m.id),
+            });
+          }
         }
 
         // Sort strict loopback servers first

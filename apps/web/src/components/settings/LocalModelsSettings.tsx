@@ -290,9 +290,10 @@ export function LocalModelsSettingsPanel({
   const ollamaRunning = data?.ollama.status === "running";
   const ollamaInstalledOnDisk = data?.ollama.installedOnDisk === true;
 
-  // Auto-refresh scan on window focus or lightweight polling when Ollama is not yet running.
+  // Auto-refresh scan on window focus/visibility and periodic poll so starting OR stopping
+  // Ollama / llama.cpp updates the card promptly without getting stuck on stale "Running".
   useEffect(() => {
-    if (testOverrides?.scan !== undefined || environmentId === null || !canRead || ollamaRunning) {
+    if (testOverrides?.scan !== undefined || environmentId === null || !canRead) {
       return;
     }
     const onFocusOrVisible = () => {
@@ -302,7 +303,7 @@ export function LocalModelsSettingsPanel({
     };
     window.addEventListener("focus", onFocusOrVisible);
     document.addEventListener("visibilitychange", onFocusOrVisible);
-    const id = setInterval(refreshScan, 5000);
+    const id = setInterval(refreshScan, ollamaRunning ? 15_000 : 5_000);
     return () => {
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onFocusOrVisible);
@@ -918,7 +919,11 @@ export function LocalModelsSettingsPanel({
         />
       </SettingsSection>
 
-      <ModelServersSettings request={request} {...(onRequestHandled ? { onRequestHandled } : {})} />
+      <ModelServersSettings
+        request={request}
+        onRefreshed={refreshScan}
+        {...(onRequestHandled ? { onRequestHandled } : {})}
+      />
     </SettingsPageContainer>
   );
 }

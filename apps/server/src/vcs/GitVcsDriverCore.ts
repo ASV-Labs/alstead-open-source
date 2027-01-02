@@ -447,7 +447,9 @@ export function assertSafeGitUrl(
 
 const isTransientGitLockStderr = (stderr: string): boolean =>
   /unable to create [^\n]*\.lock['"]?: file exists/i.test(stderr) ||
-  /cannot lock ref\b[^\n]*(?:unable to create [^\n]*\.lock|file exists)/i.test(stderr);
+  /cannot lock ref\b[^\n]*(?:unable to create [^\n]*\.lock|file exists)/i.test(stderr) ||
+  /could not lock config file\b/i.test(stderr) ||
+  /another git process seems to be running/i.test(stderr);
 
 class RetryableGitLockError extends Data.TaggedError("RetryableGitLockError")<{
   readonly gitError: GitCommandError;
@@ -625,6 +627,7 @@ function classifyGitFailure(stderr: string): GitCommandFailureReason | null {
     .join("\n");
   if (diagnostics.length === 0) return null;
   if (isNonRepositoryGitStderr(diagnostics)) return "not_a_repository";
+  if (isTransientGitLockStderr(diagnostics)) return "lock_contention";
   for (const [pattern, reason] of GIT_FAILURE_REASON_PATTERNS) {
     if (pattern.test(diagnostics)) return reason;
   }
@@ -1305,7 +1308,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       args,
       ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
       ...(options.env !== undefined ? { env: options.env } : {}),
-      allowNonZeroExit: true,
+      allowNonZeroExit: Boolean(options.allowNonZeroExit),
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(options.maxOutputBytes !== undefined ? { maxOutputBytes: options.maxOutputBytes } : {}),
       ...(options.appendTruncationMarker !== undefined
@@ -1313,22 +1316,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         : {}),
       ...(options.progress ? { progress: options.progress } : {}),
     }).pipe(
-      Effect.flatMap((result) => {
-        if (options.allowNonZeroExit || result.exitCode === 0) {
-          return Effect.succeed(result);
-        }
-        const reason = classifyGitFailure(result.stderr);
-        return Effect.fail(
-          new GitCommandError({
-            ...gitCommandContext({ operation, cwd, args }),
-            ...(reason === null ? {} : { reason }),
-            detail: options.fallbackErrorDetail ?? "Git command exited with a non-zero status.",
-            ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
-            stdoutLength: result.stdout.length,
-            stderrLength: result.stderr.length,
-          }),
-        );
-      }),
+      Effect.mapError((error) =>
+        options.fallbackErrorDetail !== undefined &&
+        error.detail === "Git command exited with a non-zero status."
+          ? new GitCommandError({
+              ...gitCommandContext({ operation, cwd, args }),
+              ...(error.reason === undefined ? {} : { reason: error.reason }),
+              detail: options.fallbackErrorDetail,
+              ...(error.exitCode === undefined ? {} : { exitCode: error.exitCode }),
+              ...(error.stdoutLength === undefined ? {} : { stdoutLength: error.stdoutLength }),
+              ...(error.stderrLength === undefined ? {} : { stderrLength: error.stderrLength }),
+            })
+          : error,
+      ),
     );
 
   const executeGitWithStableDiagnostics = (
@@ -3939,7 +3939,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--",
         `branch.${input.newRefName}.gh-merge-base`,
         baseBranch,
-      ]);
+      ]).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning(
+            "worktree gh-merge-base config write failed; continuing with created worktree",
+            {
+              worktreePath,
+              branch: input.newRefName,
+              baseBranch,
+              detail: cause.message,
+            },
+          ),
+        ),
+      );
     }
 
     return {

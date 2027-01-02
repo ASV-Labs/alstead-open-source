@@ -99,11 +99,14 @@ export type InferenceSettingsRequest =
 export function ModelServersSettings({
   request = null,
   onRequestHandled,
+  onRefreshed,
 }: {
   /** Opens a dialog, as links from the command palette, model picker and composer do. */
   readonly request?: InferenceSettingsRequest | null;
   /** Called once the requested dialog closes, or when it can't open here. */
   readonly onRequestHandled?: () => void;
+  /** Called when the user clicks "Check again" so sibling local-runtime cards refresh too. */
+  readonly onRefreshed?: () => void;
 }) {
   const { scope, environment, environments } = useSettingsScope();
   const chosen = scope.kind === "environment" ? environments[0] : undefined;
@@ -150,6 +153,7 @@ export function ModelServersSettings({
           projectScoped={scope.kind === "project" || scope.kind === "checkout"}
           request={request}
           {...(onRequestHandled ? { onRequestHandled } : {})}
+          {...(onRefreshed ? { onRefreshed } : {})}
         />
       )}
     </>
@@ -194,11 +198,13 @@ function EnvironmentInferenceServers({
   projectScoped,
   request,
   onRequestHandled,
+  onRefreshed,
 }: {
   readonly environment: EnvironmentPresentation;
   readonly projectScoped: boolean;
   readonly request: InferenceSettingsRequest | null;
   readonly onRequestHandled?: () => void;
+  readonly onRefreshed?: () => void;
 }) {
   const environmentId = environment.environmentId;
   const sessionState = useEnvironmentSessionState(environmentId);
@@ -285,6 +291,7 @@ function EnvironmentInferenceServers({
   const refreshAll = async () => {
     setRefreshing(true);
     try {
+      onRefreshed?.();
       const result = await refresh({ environmentId, input: {} });
       if (result._tag === "Success") setRefreshedSnapshots(result.value.inferenceServers);
     } finally {

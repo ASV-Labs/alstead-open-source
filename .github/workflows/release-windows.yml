@@ -84,17 +84,41 @@ jobs:
       - name: Verify installer artifacts and write SHA256SUMS-win.txt
         shell: pwsh
         run: |
-          $files = Get-ChildItem -Path release-win -File | Sort-Object Name
-          $exe = $files | Where-Object { $_.Extension -eq ".exe" }
+          $files = Get-ChildItem -Path release-win -File | Where-Object {
+            $_.Name -like "*.exe" -or $_.Name -like "*.blockmap" -or $_.Name -eq "latest.yml"
+          } | Sort-Object Name
+          $exe = $files | Where-Object { $_.Extension -eq ".exe" } | Select-Object -First 1
           if (-not $exe) {
             throw "Expected Windows NSIS .exe installer in release-win/, found none."
+          }
+          $latestYmlPath = Join-Path (Resolve-Path release-win) "latest.yml"
+          if (Test-Path $latestYmlPath) {
+            $latestText = Get-Content -Path $latestYmlPath -Raw
+            $targetExe = $exe
+            if ($latestText -match '(?m)^path:\s*(\S+)') {
+              $namedExe = Join-Path (Resolve-Path release-win) $Matches[1].Trim()
+              if (-not (Test-Path $namedExe)) {
+                throw "latest.yml references missing installer $($Matches[1].Trim())"
+              }
+              $targetExe = Get-Item $namedExe
+            }
+            if ($latestText -match '(?m)^sha512:\s*(\S+)') {
+              $expectedSha512 = $Matches[1].Trim()
+              $actualSha512 = [System.Convert]::ToBase64String(
+                [System.Security.Cryptography.SHA512]::HashData([System.IO.File]::ReadAllBytes($targetExe.FullName))
+              )
+              if ($actualSha512 -ne $expectedSha512) {
+                throw "latest.yml sha512 mismatch against $($targetExe.Name): expected $expectedSha512, got $actualSha512"
+              }
+            }
           }
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($f.Name)"
           }
-          $lines | Set-Content -Path release-win/SHA256SUMS-win.txt -Encoding ascii
-          Get-Content release-win/SHA256SUMS-win.txt
+          $sumsPath = Join-Path (Resolve-Path release-win) "SHA256SUMS-win.txt"
+          [System.IO.File]::WriteAllText($sumsPath, ($lines -join "`n") + "`n", [System.Text.Encoding]::ASCII)
+          Get-Content $sumsPath
 
       - name: Upload Windows installer workflow artifact
         uses: actions/upload-artifact@v4
@@ -120,8 +144,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --draft --title $tag --notes "Automated release draft for $tag."
           }
-          $assets = Get-ChildItem -Path release-win -File | Where-Object {
-            $_.Name -like "*.exe" -or $_.Name -like "*.blockmap" -or $_.Name -eq "latest.yml" -or $_.Name -eq "SHA256SUMS-win.txt"
-          }
-          $assetPaths = $assets | ForEach-Object { $_.FullName }
-          gh release upload $tag @assetPaths --clobber
+          # Upload binaries and feed before SHA256SUMS-win.txt so checksums never race ahead of the .exe.
+          $payloadAssets = @(Get-ChildItem -Path release-win -File | Where-Object {
+            $_.Name -like "*.exe" -or $_.Name -like "*.blockmap" -or $_.Name -eq "latest.yml"
+          } | ForEach-Object { $_.FullName })
+          gh release upload $tag @payloadAssets --clobber
+          gh release upload $tag (Join-Path (Resolve-Path release-win) "SHA256SUMS-win.txt") --clobber

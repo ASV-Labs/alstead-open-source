@@ -70,6 +70,7 @@ import type { TimestampFormat } from "@alstead/contracts/settings";
 import {
   AlarmClockIcon,
   AlarmClockOffIcon,
+  AppWindowIcon,
   ArrowRightLeftIcon,
   BrainIcon,
   CheckIcon,
@@ -5469,6 +5470,16 @@ export default function Sidebar() {
                 <BrainIcon className="size-3.5 shrink-0" aria-hidden />
                 <span className="truncate">Memory</span>
               </Link>
+              <Link
+                to="/apps"
+                onClick={() => {
+                  if (isMobile) setOpenMobile(false);
+                }}
+                className="inline-flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+              >
+                <AppWindowIcon className="size-3.5 shrink-0" aria-hidden />
+                <span className="truncate">Apps</span>
+              </Link>
               <button
                 type="button"
                 onClick={() => {
@@ -5478,7 +5489,7 @@ export default function Sidebar() {
                 className="inline-flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
               >
                 <GitCompareArrowsIcon className="size-3.5 shrink-0" aria-hidden />
-                <span className="truncate">Swarm Mode</span>
+                <span className="truncate">Swarm</span>
               </button>
             </div>
           </SidebarGroup>

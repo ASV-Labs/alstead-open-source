@@ -21,6 +21,10 @@
  *
  * @module provider/Drivers/CodexDriver
  */
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import { CodexSettings, ProviderDriverKind } from "@alstead/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
@@ -184,21 +188,149 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv, Path.Pat
             }),
         ),
       );
-      const expandedBinaryPath = expandHomePath(
-        config.binaryPath,
-        yield* HostProcess.HomeDirectory,
-      );
+      const hostPlatform = yield* HostProcess.Platform;
+      const homeDir = yield* HostProcess.HomeDirectory;
+      const expandedBinaryPath = expandHomePath(config.binaryPath, homeDir);
       const isDefaultCodexBinary =
         expandedBinaryPath === "codex" || expandedBinaryPath.toLowerCase() === "codex.exe";
       const codexInstallationOption = yield* Effect.serviceOption(
         CodexInstallation.CodexInstallation,
       );
       let resolvedBinaryPath = expandedBinaryPath;
-      if (isDefaultCodexBinary && !resolveCommandPath(expandedBinaryPath, processEnv)) {
-        if (Option.isSome(codexInstallationOption)) {
-          const managed = yield* codexInstallationOption.value.resolve().pipe(Effect.option);
-          if (Option.isSome(managed)) {
-            resolvedBinaryPath = managed.value.executablePath;
+      if (isDefaultCodexBinary) {
+        const isRealNonEmptyFile = (filePath: string): boolean => {
+          try {
+            const st = NodeFS.statSync(filePath);
+            return st.isFile() && st.size > 0;
+          } catch {
+            return false;
+          }
+        };
+        const compareStorePackageNamesDesc = (a: string, b: string): number => {
+          const verA = (a.split("_")[1] ?? "").split(".").map((n) => Number.parseInt(n, 10) || 0);
+          const verB = (b.split("_")[1] ?? "").split(".").map((n) => Number.parseInt(n, 10) || 0);
+          const len = Math.max(verA.length, verB.length);
+          for (let i = 0; i < len; i += 1) {
+            const diff = (verB[i] ?? 0) - (verA[i] ?? 0);
+            if (diff !== 0) return diff;
+          }
+          return b.localeCompare(a);
+        };
+        const pathResolved = yield* resolveCommandPath(expandedBinaryPath, {
+          env: processEnv,
+        }).pipe(Effect.option);
+        const pathIsUsable =
+          Option.isSome(pathResolved) &&
+          (hostPlatform !== "win32" ||
+            (!/\\Microsoft\\WindowsApps\\/i.test(pathResolved.value) &&
+              isRealNonEmptyFile(pathResolved.value)));
+        if (!pathIsUsable) {
+          let discoveredOffPath: string | undefined;
+          // 1. Check real non-alias Windows user/program paths first.
+          if (hostPlatform === "win32") {
+            const winCandidates: Array<string> = [
+              NodePath.win32.join(homeDir, ".local", "bin", "codex.exe"),
+              ...(processEnv.LOCALAPPDATA
+                ? [
+                    NodePath.win32.join(
+                      processEnv.LOCALAPPDATA,
+                      "Programs",
+                      "OpenAI",
+                      "Codex",
+                      "bin",
+                      "codex.exe",
+                    ),
+                  ]
+                : []),
+            ];
+            for (const candidate of winCandidates) {
+              if (isRealNonEmptyFile(candidate)) {
+                discoveredOffPath = candidate;
+                break;
+              }
+            }
+          }
+          // 2. Check Workshop's managed Codex install next.
+          if (discoveredOffPath === undefined && Option.isSome(codexInstallationOption)) {
+            const managed = yield* codexInstallationOption.value.resolve().pipe(Effect.option);
+            if (Option.isSome(managed)) {
+              discoveredOffPath = managed.value.executablePath;
+            }
+          }
+          // 3. On Windows, probe Microsoft Store OpenAI.Codex package (`app\resources\codex.exe`)
+          //    with numeric version sorting and async PowerShell fallback (never 0-byte WindowsApps alias).
+          if (discoveredOffPath === undefined && hostPlatform === "win32") {
+            const programFiles = processEnv.ProgramFiles ?? "C:\\Program Files";
+            const windowsAppsDir = NodePath.win32.join(programFiles, "WindowsApps");
+            try {
+              const entries = NodeFS.readdirSync(windowsAppsDir);
+              const storeDirs = entries
+                .filter((name) => /^OpenAI\.Codex_/i.test(name))
+                .toSorted(compareStorePackageNamesDesc);
+              for (const dir of storeDirs) {
+                const candidate = NodePath.win32.join(
+                  windowsAppsDir,
+                  dir,
+                  "app",
+                  "resources",
+                  "codex.exe",
+                );
+                if (isRealNonEmptyFile(candidate)) {
+                  discoveredOffPath = candidate;
+                  break;
+                }
+              }
+            } catch {
+              const sysRoot = processEnv.SystemRoot ?? "C:\\Windows";
+              const psExe = NodePath.win32.join(
+                sysRoot,
+                "System32",
+                "WindowsPowerShell",
+                "v1.0",
+                "powershell.exe",
+              );
+              const installLocation = yield* Effect.promise(
+                () =>
+                  new Promise<string | undefined>((resolve) => {
+                    NodeChildProcess.execFile(
+                      psExe,
+                      [
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "(Get-AppxPackage -Name OpenAI.Codex | Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1 -ExpandProperty InstallLocation)",
+                      ],
+                      { encoding: "utf8", timeout: 3_000, windowsHide: true },
+                      (err, stdout) => {
+                        if (err || !stdout) {
+                          resolve(undefined);
+                          return;
+                        }
+                        const lastLine = stdout
+                          .split(/\r?\n/)
+                          .map((line) => line.trim())
+                          .filter((line) => line.length > 0)
+                          .at(-1);
+                        resolve(lastLine);
+                      },
+                    );
+                  }),
+              );
+              if (installLocation) {
+                const candidate = NodePath.win32.join(
+                  installLocation,
+                  "app",
+                  "resources",
+                  "codex.exe",
+                );
+                if (isRealNonEmptyFile(candidate)) {
+                  discoveredOffPath = candidate;
+                }
+              }
+            }
+          }
+          if (discoveredOffPath !== undefined) {
+            resolvedBinaryPath = discoveredOffPath;
           }
         }
       }

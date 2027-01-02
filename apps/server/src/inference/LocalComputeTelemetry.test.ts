@@ -466,7 +466,7 @@ describe("LocalComputeTelemetry service", () => {
         expect(cudaSnap.memory.unifiedMemory).toBe(false);
         expect(cudaSnap.engine).toBe("NVIDIA GeForce RTX 3080 Ti · Ollama");
         expect(seenCommands[0]?.command).toBe("nvidia-smi");
-        expect(seenCommands[0]?.timeout).toEqual(Duration.millis(1500));
+        expect(seenCommands[0]?.timeout).toEqual(Duration.millis(4000));
 
         nvidiaAvailable = false;
         const cpuFallbackSnap = yield* Effect.flatMap(
@@ -1895,15 +1895,16 @@ describe("LocalComputeTelemetry benchmark & JEV lane auto-tuner", () => {
         yield* Effect.gen(function* () {
           const telemetry = yield* LocalComputeTelemetry.LocalComputeTelemetry;
           yield* telemetry.getSnapshot();
-          expect(discoveryAttempts).toBe(1);
-          // Even after snapshotCacheTtlMs expires, negative cache prevents hammering closed port
+          const firstSweepAttempts = discoveryAttempts;
+          expect(firstSweepAttempts).toBeGreaterThanOrEqual(1);
+          // Even after snapshotCacheTtlMs expires, negative cache prevents hammering closed ports
           negativeNow += 5_000;
           yield* telemetry.getSnapshot();
-          expect(discoveryAttempts).toBe(1);
+          expect(discoveryAttempts).toBe(firstSweepAttempts);
           // After loopbackNegativeCacheTtlMs expires, probes once again
           negativeNow += 11_000;
           yield* telemetry.getSnapshot();
-          expect(discoveryAttempts).toBe(2);
+          expect(discoveryAttempts).toBe(firstSweepAttempts * 2);
         }).pipe(Effect.provide(negLayer));
       }),
   );

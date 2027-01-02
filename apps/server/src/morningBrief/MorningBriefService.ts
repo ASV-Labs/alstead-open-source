@@ -79,7 +79,7 @@ import * as InferenceServerRegistry from "../inference/InferenceServerRegistry.t
 import * as LocalComputeTelemetry from "../inference/LocalComputeTelemetry.ts";
 import {
   DEFAULT_LOOPBACK_OLLAMA_URL,
-  discoverLoopbackOllamaServer,
+  discoverLoopbackInferenceServers,
   unloadLoopbackOllamaModel,
 } from "../inference/loopbackOllama.ts";
 import {
@@ -1916,17 +1916,20 @@ export const makeWith = (
             let target = selectLocalSynthesisTarget(policy, routingPolicy, servers);
             if (target === null && autoDiscoverLoopbackOllama) {
               const discovered = yield* Effect.promise((signal) =>
-                discoverLoopbackOllamaServer({
-                  baseUrl: defaultLoopbackOllamaUrl,
+                discoverLoopbackInferenceServers({
+                  ollamaBaseUrl: defaultLoopbackOllamaUrl,
+                  existingBaseUrls: servers.map((s) => s.baseUrl),
                   fetchImpl: fetchImpl as typeof fetch,
                   nowIso,
                   signal,
                 }),
               );
-              if (discovered !== null) {
-                const discoveredTarget = selectLocalSynthesisTarget(policy, routingPolicy, [
+              if (discovered.length > 0) {
+                const discoveredTarget = selectLocalSynthesisTarget(
+                  policy,
+                  routingPolicy,
                   discovered,
-                ]);
+                );
                 if (discoveredTarget !== null) {
                   target = { ...discoveredTarget, autoDiscovered: true };
                 }
@@ -1944,14 +1947,16 @@ export const makeWith = (
                 const interactiveBusy = yield* checkInteractiveActivity(activeTarget.serverId);
                 if (interactiveBusy) return;
                 if (activeTarget.autoDiscovered === true && options.unloadModel === undefined) {
-                  unloadedAfterRun = yield* Effect.promise((signal) =>
-                    unloadLoopbackOllamaModel({
-                      baseUrl: activeTarget.endpoint,
-                      modelId: activeTarget.modelId,
-                      fetchImpl: fetchImpl as typeof fetch,
-                      signal,
-                    }),
-                  ).pipe(Effect.catchCause(() => Effect.succeed(false)));
+                  if (activeTarget.engine === "Ollama") {
+                    unloadedAfterRun = yield* Effect.promise((signal) =>
+                      unloadLoopbackOllamaModel({
+                        baseUrl: activeTarget.endpoint,
+                        modelId: activeTarget.modelId,
+                        fetchImpl: fetchImpl as typeof fetch,
+                        signal,
+                      }),
+                    ).pipe(Effect.catchCause(() => Effect.succeed(false)));
+                  }
                   return;
                 }
                 const result = yield* unloadModel(activeTarget.serverId, activeTarget.modelId).pipe(

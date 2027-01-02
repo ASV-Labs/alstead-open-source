@@ -81,6 +81,7 @@ export type AppStudioVerifyAndPublishInput = typeof AppStudioVerifyAndPublishInp
 
 export const AppStudioVerifyAndPublishResult = Schema.Struct({
   report: AppVerificationReport,
+  appId: Schema.optional(TrimmedNonEmptyString),
   selfHealPrompt: Schema.optional(Schema.String),
   savedVersion: Schema.optional(SavedAppVersion),
 });

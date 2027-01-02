@@ -106,6 +106,7 @@ export interface OutboundConsentGateShape {
   readonly setPolicy: (input: {
     readonly policy: MemoryConsentPolicy;
     readonly trustedProviders?: ReadonlyArray<string>;
+    readonly editLearningEnabled?: boolean | undefined;
   }) => Effect.Effect<MemoryConsentSettingsState, MemoryHubError>;
   readonly checkOutboundPrompt: (input: {
     readonly prompt: string;
@@ -141,6 +142,10 @@ export const makeOutboundConsentGate = Effect.gen(function* () {
       return yield* store.setConsentSettings({
         policy: input.policy,
         trustedProviders: input.trustedProviders ?? current.trustedProviders,
+        editLearningEnabled:
+          input.editLearningEnabled !== undefined
+            ? input.editLearningEnabled
+            : current.editLearningEnabled !== false,
       });
     });
 

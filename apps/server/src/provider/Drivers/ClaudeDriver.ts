@@ -12,6 +12,9 @@
  *
  * @module provider/Drivers/ClaudeDriver
  */
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import { ClaudeSettings, ProviderDriverKind } from "@alstead/contracts";
 import * as Cache from "effect/Cache";
 import * as Duration from "effect/Duration";
@@ -148,10 +151,34 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         driverKind: DRIVER_KIND,
         instanceId,
       });
+      const hostPlatform = yield* HostProcess.Platform;
+      const homeDir = yield* HostProcess.HomeDirectory;
+      const expandedClaudeBinaryPath = expandHomePath(config.binaryPath, homeDir);
+      let resolvedClaudeBinaryPath = expandedClaudeBinaryPath;
+      if (
+        hostPlatform === "win32" &&
+        (expandedClaudeBinaryPath === "claude" ||
+          expandedClaudeBinaryPath.toLowerCase() === "claude.exe")
+      ) {
+        const winClaudeCandidates = [
+          NodePath.win32.join(homeDir, ".local", "bin", "claude.exe"),
+          NodePath.win32.join(homeDir, ".claude", "local", "claude.exe"),
+        ];
+        for (const candidate of winClaudeCandidates) {
+          try {
+            if (NodeFS.statSync(candidate).isFile()) {
+              resolvedClaudeBinaryPath = candidate;
+              break;
+            }
+          } catch {
+            // ignore missing candidate
+          }
+        }
+      }
       const effectiveConfig = {
         ...config,
         enabled,
-        binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
+        binaryPath: resolvedClaudeBinaryPath,
       } satisfies ClaudeSettings;
       const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
         resolveProviderMaintenanceCapabilitiesEffect(UPDATE, {

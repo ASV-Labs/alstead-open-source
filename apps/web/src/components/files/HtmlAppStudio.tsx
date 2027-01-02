@@ -589,8 +589,9 @@ export function HtmlAppStudio({
         autoFixAttempt,
       });
       setVerification(res.report);
-      if (res.savedVersion && savedApp) {
-        const refreshed = await invokeGetApp({ appId: savedApp.appId });
+      const resolvedAppId = res.appId ?? res.savedVersion?.appId ?? savedApp?.appId;
+      if (resolvedAppId && (res.savedVersion || res.appId)) {
+        const refreshed = await invokeGetApp({ appId: resolvedAppId });
         applySavedRecord(refreshed);
       }
       if (res.report.passed) {

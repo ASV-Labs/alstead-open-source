@@ -356,11 +356,16 @@ function runExecFileAsync(
   });
 }
 
-function spawnDetached(command: string, args: ReadonlyArray<string>): void {
+function spawnDetached(
+  command: string,
+  args: ReadonlyArray<string>,
+  env?: NodeJS.ProcessEnv,
+): void {
   const child = NodeChildProcess.spawn(command, [...args], {
     detached: true,
     stdio: "ignore",
     windowsHide: true,
+    ...(env ? { env } : {}),
   });
   child.unref();
 }
@@ -791,10 +796,16 @@ export const makeWith = (options: LocalModelsOptions = {}) =>
           }
 
           const startDetected = async (detected: DetectedOllamaBinary): Promise<string | null> => {
-            if (platform === "darwin" && detected.appBundlePath) {
+            const ollamaEnv: NodeJS.ProcessEnv = {
+              ...env,
+              OLLAMA_CONTEXT_LENGTH: env.OLLAMA_CONTEXT_LENGTH ?? "16384",
+            };
+            // Prefer spawning the CLI daemon directly with `ollamaEnv` so `OLLAMA_CONTEXT_LENGTH`
+            // is honored (`open -a` on macOS does not forward environment variables to GUI apps).
+            if (detected.executablePath) {
+              spawnDetached(detected.executablePath, ["serve"], ollamaEnv);
+            } else if (platform === "darwin" && detected.appBundlePath) {
               spawnDetached("open", ["-g", "-a", detected.appBundlePath]);
-            } else if (detected.executablePath) {
-              spawnDetached(detected.executablePath, ["serve"]);
             } else {
               return null;
             }

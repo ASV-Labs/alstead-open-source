@@ -62,6 +62,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { SidebarInset } from "../ui/sidebar";
+import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { EditPreferenceProposalsCard } from "./EditPreferenceProposalsCard";
 import { MemoryBrainMap } from "./MemoryBrainMap";
@@ -467,11 +468,31 @@ export function MemoryHubPage({ rpcClient: injectedClient }: MemoryHubPageProps 
       const updated = await client.setConsentPolicy({
         policy,
         trustedProviders: consentSettings?.trustedProviders ?? [],
+        editLearningEnabled: consentSettings?.editLearningEnabled ?? true,
       });
       setConsentSettings(updated);
       await refreshAll();
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Failed to update consent policy.");
+    }
+  };
+
+  const handleToggleEditLearning = async (enabled: boolean) => {
+    if (!client) return;
+    setErrorMessage(null);
+    try {
+      const updated = await client.setConsentPolicy({
+        policy: consentSettings?.policy ?? "ask_always",
+        trustedProviders: consentSettings?.trustedProviders ?? [],
+        editLearningEnabled: enabled,
+      });
+      setConsentSettings(updated);
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error
+          ? error.message
+          : "Failed to update edit-preference learning setting.",
+      );
     }
   };
 
@@ -933,6 +954,29 @@ export function MemoryHubPage({ rpcClient: injectedClient }: MemoryHubPageProps 
                       <UploadIcon className="mr-1.5 size-3.5" />
                       Bring in past conversations
                     </Button>
+                  </div>
+                </section>
+
+                <section
+                  aria-label="Edit-preference learning"
+                  className="rounded-xl border border-border/80 bg-card/60 p-4"
+                >
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-sm font-semibold text-foreground">
+                        Edit-preference learning
+                      </h3>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Detect recurring style or coding conventions when you edit agent outputs and
+                        propose them for review before saving to Memory Hub.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={consentSettings?.editLearningEnabled !== false}
+                      disabled={!client}
+                      onCheckedChange={(checked) => void handleToggleEditLearning(Boolean(checked))}
+                      aria-label="Enable edit-preference learning"
+                    />
                   </div>
                 </section>
 

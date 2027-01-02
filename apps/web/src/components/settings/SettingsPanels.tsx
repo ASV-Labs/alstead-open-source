@@ -103,7 +103,7 @@ import { isMacPlatform } from "../../lib/utils";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import {
-  HERD_SHORTCUT_CHOICES,
+  getHerdShortcutChoices,
   herdShortcutLabel,
   useHerdShortcutRegistered,
 } from "../herd/herdShortcut";
@@ -2510,7 +2510,7 @@ export function GeneralSettingsPanel() {
                     <SelectItem hideIndicator value="off">
                       Off
                     </SelectItem>
-                    {HERD_SHORTCUT_CHOICES.map((choice) => (
+                    {getHerdShortcutChoices().map((choice) => (
                       <SelectItem hideIndicator key={choice.value} value={choice.value}>
                         {choice.label}
                       </SelectItem>

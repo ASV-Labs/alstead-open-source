@@ -1,8 +1,9 @@
 import { ProviderInteractionMode, RuntimeMode } from "@alstead/contracts";
 import { memo, type ReactNode } from "react";
-import { EllipsisIcon } from "lucide-react";
+import { EllipsisIcon, GitCompareArrowsIcon } from "lucide-react";
 import {
   Menu,
+  MenuItem,
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
@@ -22,6 +23,8 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   }>;
   showInteractionModeToggle: boolean;
   traitsMenuContent?: ReactNode;
+  onOpenSwarmMode?: (() => void) | undefined;
+  swarmDisabled?: boolean | undefined;
   size?: "sm" | "xs";
   /**
    * The resting strip keeps this menu mounted out of flow while every block
@@ -53,6 +56,21 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
         <ComposerControlIcon icon={EllipsisIcon} size={size} />
       </MenuTrigger>
       <MenuPopup align="start" side="top" {...composerFloatingLayerProps}>
+        {props.onOpenSwarmMode ? (
+          <>
+            <MenuItem
+              disabled={props.swarmDisabled}
+              onClick={() => {
+                setOpen(false);
+                props.onOpenSwarmMode?.();
+              }}
+            >
+              <GitCompareArrowsIcon className="size-3.5 text-primary" aria-hidden="true" />
+              Open Swarm Mode
+            </MenuItem>
+            <MenuDivider />
+          </>
+        ) : null}
         {props.traitsMenuContent ? (
           <>
             {props.traitsMenuContent}

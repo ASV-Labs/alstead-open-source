@@ -41,6 +41,7 @@ import { Route as ChatMemoryRouteImport } from './routes/_chat.memory'
 import { Route as ChatLiveRouteImport } from './routes/_chat.live'
 import { Route as ChatHaloRouteImport } from './routes/_chat.halo'
 import { Route as ChatBoardRouteImport } from './routes/_chat.board'
+import { Route as ChatAppsRouteImport } from './routes/_chat.apps'
 import { Route as ChatDraftDraftIdRouteImport } from './routes/_chat.draft.$draftId'
 import { Route as ChatEnvironmentIdThreadIdRouteImport } from './routes/_chat.$environmentId.$threadId'
 
@@ -204,6 +205,11 @@ const ChatBoardRoute = ChatBoardRouteImport.update({
   path: '/board',
   getParentRoute: () => ChatRoute,
 } as any)
+const ChatAppsRoute = ChatAppsRouteImport.update({
+  id: '/apps',
+  path: '/apps',
+  getParentRoute: () => ChatRoute,
+} as any)
 const ChatDraftDraftIdRoute = ChatDraftDraftIdRouteImport.update({
   id: '/draft/$draftId',
   path: '/draft/$draftId',
@@ -224,6 +230,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRouteWithChildren
   '/usage': typeof UsageRoute
   '/welcome': typeof WelcomeRoute
+  '/apps': typeof ChatAppsRoute
   '/board': typeof ChatBoardRoute
   '/halo': typeof ChatHaloRoute
   '/live': typeof ChatLiveRoute
@@ -258,6 +265,7 @@ export interface FileRoutesByTo {
   '/settings': typeof SettingsRouteWithChildren
   '/usage': typeof UsageRoute
   '/welcome': typeof WelcomeRoute
+  '/apps': typeof ChatAppsRoute
   '/board': typeof ChatBoardRoute
   '/halo': typeof ChatHaloRoute
   '/live': typeof ChatLiveRoute
@@ -295,6 +303,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRouteWithChildren
   '/usage': typeof UsageRoute
   '/welcome': typeof WelcomeRoute
+  '/_chat/apps': typeof ChatAppsRoute
   '/_chat/board': typeof ChatBoardRoute
   '/_chat/halo': typeof ChatHaloRoute
   '/_chat/live': typeof ChatLiveRoute
@@ -333,6 +342,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/usage'
     | '/welcome'
+    | '/apps'
     | '/board'
     | '/halo'
     | '/live'
@@ -367,6 +377,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/usage'
     | '/welcome'
+    | '/apps'
     | '/board'
     | '/halo'
     | '/live'
@@ -403,6 +414,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/usage'
     | '/welcome'
+    | '/_chat/apps'
     | '/_chat/board'
     | '/_chat/halo'
     | '/_chat/live'
@@ -669,6 +681,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatBoardRouteImport
       parentRoute: typeof ChatRoute
     }
+    '/_chat/apps': {
+      id: '/_chat/apps'
+      path: '/apps'
+      fullPath: '/apps'
+      preLoaderRoute: typeof ChatAppsRouteImport
+      parentRoute: typeof ChatRoute
+    }
     '/_chat/draft/$draftId': {
       id: '/_chat/draft/$draftId'
       path: '/draft/$draftId'
@@ -687,6 +706,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface ChatRouteChildren {
+  ChatAppsRoute: typeof ChatAppsRoute
   ChatBoardRoute: typeof ChatBoardRoute
   ChatHaloRoute: typeof ChatHaloRoute
   ChatLiveRoute: typeof ChatLiveRoute
@@ -699,6 +719,7 @@ interface ChatRouteChildren {
 }
 
 const ChatRouteChildren: ChatRouteChildren = {
+  ChatAppsRoute: ChatAppsRoute,
   ChatBoardRoute: ChatBoardRoute,
   ChatHaloRoute: ChatHaloRoute,
   ChatLiveRoute: ChatLiveRoute,

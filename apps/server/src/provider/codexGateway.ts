@@ -71,7 +71,7 @@ export const CODEX_COMPACT_LOCAL_BASE_INSTRUCTIONS =
   "You are a concise, precise coding agent running in Codex CLI against a local model. Answer directly and accurately. Only use tools when needed to inspect or edit files or run commands, keep tool outputs brief, and avoid unnecessary preamble.";
 
 const isCompactContextWindow = (contextWindow: number | undefined): boolean =>
-  contextWindow !== undefined && contextWindow <= COMPACT_LOCAL_CONTEXT_WINDOW;
+  contextWindow === undefined || contextWindow <= COMPACT_LOCAL_CONTEXT_WINDOW;
 
 /**
  * Codex's model metadata for each served model. Beyond the served window and the efforts the

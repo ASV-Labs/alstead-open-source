@@ -58,9 +58,11 @@ const WINDOWS_SHELL_META_CHARS = /([()\][%!^"`<>&|;, *?])/g;
  * `CommandLineToArgvW` parsing. Mirrors cross-spawn's argument escaping.
  */
 function escapeWindowsShellArg(arg: string): string {
+  // Neutralize CR/LF which split commands in cmd.exe even inside double quotes.
+  const singleLine = arg.replace(/[\r\n]+/g, " ");
   // Double up backslashes that precede a double quote, then escape the quote
   // itself so it survives CommandLineToArgvW.
-  let escaped = arg.replace(/(\\*)"/g, '$1$1\\"');
+  let escaped = singleLine.replace(/(\\*)"/g, '$1$1\\"');
   // Double up trailing backslashes so the closing quote is not escaped away.
   escaped = escaped.replace(/(\\*)$/, "$1$1");
   // Quote the whole argument so embedded whitespace is preserved.
@@ -813,8 +815,13 @@ export function resolveKnownWindowsCliDirs(env: NodeJS.ProcessEnv): ReadonlyArra
 
   return [
     ...(appData ? [`${appData}\\npm`] : []),
-    ...(localAppData ? [`${localAppData}\\Programs\\nodejs`, `${localAppData}\\Volta\\bin`] : []),
-    ...(localAppData ? [`${localAppData}\\pnpm`] : []),
+    ...(localAppData
+      ? [
+          `${localAppData}\\Programs\\nodejs`,
+          `${localAppData}\\Volta\\bin`,
+          `${localAppData}\\pnpm`,
+        ]
+      : []),
     ...(userProfile
       ? [`${userProfile}\\.local\\bin`, `${userProfile}\\.bun\\bin`, `${userProfile}\\scoop\\shims`]
       : []),

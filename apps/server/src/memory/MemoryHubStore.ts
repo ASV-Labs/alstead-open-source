@@ -71,6 +71,7 @@ interface ConsentSettingsRow {
   readonly id: number;
   readonly policy: string;
   readonly trusted_providers_json: string;
+  readonly edit_learning_enabled?: number | null;
   readonly updated_at: string;
 }
 
@@ -150,6 +151,7 @@ export interface MemoryHubStoreShape {
   readonly setConsentSettings: (input: {
     readonly policy: MemoryConsentPolicy;
     readonly trustedProviders: ReadonlyArray<string>;
+    readonly editLearningEnabled?: boolean | undefined;
   }) => Effect.Effect<MemoryConsentSettingsState, MemoryHubError>;
   readonly upsertConsentGrant: (input: {
     readonly consentId: string;
@@ -458,7 +460,7 @@ export const makeMemoryHubStore = Effect.gen(function* () {
   const getConsentSettings: MemoryHubStoreShape["getConsentSettings"] = () =>
     Effect.gen(function* () {
       const rows = yield* sql<ConsentSettingsRow>`
-        SELECT id, policy, trusted_providers_json, updated_at
+        SELECT id, policy, trusted_providers_json, edit_learning_enabled, updated_at
         FROM memory_consent_settings
         WHERE id = 1
         LIMIT 1
@@ -467,12 +469,13 @@ export const makeMemoryHubStore = Effect.gen(function* () {
       if (!row) {
         const now = yield* nowIso;
         yield* sql`
-          INSERT OR IGNORE INTO memory_consent_settings (id, policy, trusted_providers_json, updated_at)
-          VALUES (1, 'ask_always', '[]', ${now})
+          INSERT OR IGNORE INTO memory_consent_settings (id, policy, trusted_providers_json, edit_learning_enabled, updated_at)
+          VALUES (1, 'ask_always', '[]', 1, ${now})
         `.pipe(Effect.mapError(wrapDbError("getConsentSettings")));
         return {
           policy: "ask_always",
           trustedProviders: [],
+          editLearningEnabled: true,
           updatedAt: decodeIsoDateTime(now),
         };
       }
@@ -483,6 +486,7 @@ export const makeMemoryHubStore = Effect.gen(function* () {
       return {
         policy: decodeConsentPolicy(row.policy),
         trustedProviders: trusted,
+        editLearningEnabled: row.edit_learning_enabled !== 0,
         updatedAt: decodeIsoDateTime(normalizeSqlTimestamp(row.updated_at)),
       };
     });
@@ -490,16 +494,28 @@ export const makeMemoryHubStore = Effect.gen(function* () {
   const setConsentSettings: MemoryHubStoreShape["setConsentSettings"] = (input) =>
     Effect.gen(function* () {
       const now = yield* nowIso;
+      const existing = yield* sql<{ readonly edit_learning_enabled?: number | null }>`
+        SELECT edit_learning_enabled FROM memory_consent_settings WHERE id = 1 LIMIT 1
+      `.pipe(Effect.mapError(wrapDbError("setConsentSettings")));
       const normalizedProviders = [
         ...new Set(input.trustedProviders.map((p) => p.trim()).filter(Boolean)),
       ];
       const providersJson = encodeStringArrayJson(normalizedProviders);
+      const editLearningInt =
+        input.editLearningEnabled !== undefined
+          ? input.editLearningEnabled
+            ? 1
+            : 0
+          : existing[0]?.edit_learning_enabled === 0
+            ? 0
+            : 1;
       yield* sql`
-        INSERT INTO memory_consent_settings (id, policy, trusted_providers_json, updated_at)
-        VALUES (1, ${input.policy}, ${providersJson}, ${now})
+        INSERT INTO memory_consent_settings (id, policy, trusted_providers_json, edit_learning_enabled, updated_at)
+        VALUES (1, ${input.policy}, ${providersJson}, ${editLearningInt}, ${now})
         ON CONFLICT(id) DO UPDATE SET
           policy = excluded.policy,
           trusted_providers_json = excluded.trusted_providers_json,
+          edit_learning_enabled = excluded.edit_learning_enabled,
           updated_at = excluded.updated_at
       `.pipe(Effect.mapError(wrapDbError("setConsentSettings")));
       return yield* getConsentSettings();

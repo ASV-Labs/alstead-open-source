@@ -3523,7 +3523,7 @@ export function ConnectionsSettings() {
             }
           />
         ) : desktopServerExposureState ? (
-          "Limited to this machine."
+          "Limited to this machine (127.0.0.1). Turn on to allow LAN and Tailscale peers on port 3773."
         ) : (
           "Loading…"
         )

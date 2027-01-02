@@ -32,9 +32,11 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as SavedSwarmStore from "./SavedSwarmStore.ts";
 
 export interface SwarmExecutionRequest {
@@ -177,6 +179,11 @@ export function buildSynthesisPrompt(input: {
     readonly reviewNotes?: string | undefined;
     readonly disagreements?: ReadonlyArray<string> | undefined;
   }>;
+  readonly failedSlots?: ReadonlyArray<{
+    readonly roleName: string;
+    readonly model: string;
+    readonly error?: string | undefined;
+  }>;
   readonly unresolvedDisagreements: ReadonlyArray<string>;
 }): string {
   const body = input.drafts
@@ -185,6 +192,13 @@ export function buildSynthesisPrompt(input: {
       return `=== Agent ${idx + 1}: ${entry.slot.roleName} (${entry.slot.model}) ===\nDraft:\n${entry.draftText}${reviewPart}`;
     })
     .join("\n\n");
+
+  const failedBlock =
+    input.failedSlots !== undefined && input.failedSlots.length > 0
+      ? `\n\nUnavailable / Failed Partners (note explicitly in your summary):\n${input.failedSlots
+          .map((f) => `- ${f.roleName} (${f.model}): ${f.error ?? "failed"}`)
+          .join("\n")}`
+      : "";
 
   const disagreementsBlock =
     input.unresolvedDisagreements.length > 0
@@ -195,11 +209,22 @@ export function buildSynthesisPrompt(input: {
     "Synthesize a clear, authoritative final answer from the multi-agent drafts and cross-reviews below.",
     `Original Prompt:\n${input.userPrompt}`,
     body,
+    failedBlock,
     disagreementsBlock,
-    "Reconcile valid points, highlight any remaining trade-offs or unresolved disagreements, and provide a cohesive answer.",
+    "Reconcile valid points, highlight any remaining trade-offs or unresolved disagreements, note any failed/unavailable partners, and provide a cohesive answer.",
   ]
     .filter((s) => s.length > 0)
     .join("\n\n");
+}
+
+function formatFailedPartnersSummary(
+  failedOutputs: ReadonlyArray<SwarmAgentOutput>,
+): string | null {
+  if (failedOutputs.length === 0) return null;
+  const details = failedOutputs
+    .map((out) => `${out.roleName} (${out.model}): ${out.error ?? out.status}`)
+    .join("; ");
+  return `Note — ${failedOutputs.length} swarm partner${failedOutputs.length === 1 ? "" : "s"} did not complete: ${details}.`;
 }
 
 export class SwarmService extends Context.Service<
@@ -227,6 +252,69 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
       ThreadManagementService.ThreadManagementService,
     );
     const projectsOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
+    const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+    const serverEnvOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+
+    const RETIRED_BUILTIN_MODELS = new Set(["gpt-5.4", "gemini-2.5-pro", "claude-sonnet-4-6"]);
+
+    const resolveLiveSwarmSlots = (
+      slots: ReadonlyArray<SwarmAgentSlot>,
+      mode: "builtin" | "run",
+    ): Effect.Effect<ReadonlyArray<SwarmAgentSlot>> =>
+      Effect.gen(function* () {
+        const localEnvId = Option.isSome(serverEnvOpt)
+          ? yield* serverEnvOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+        const allProviders = Option.isSome(providerRegistryOpt)
+          ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+          : [];
+        const readyProviders = allProviders.filter(
+          (provider) =>
+            provider.enabled && provider.status === "ready" && provider.models.length > 0,
+        );
+        return slots.map((slot, idx) => {
+          const resolvedEnvId =
+            localEnvId !== undefined && slot.environmentId === EnvironmentId.make("local")
+              ? localEnvId
+              : slot.environmentId;
+          // For explicit user runs, never silently retarget a custom/local slot onto a cloud
+          // provider — only rewrite retired built-in preset placeholders (`gpt-5.4`,
+          // `gemini-2.5-pro`, `claude-sonnet-4-6`) and `environmentId: "local"`.
+          if (mode === "run" && !RETIRED_BUILTIN_MODELS.has(slot.model)) {
+            return resolvedEnvId === slot.environmentId
+              ? slot
+              : { ...slot, environmentId: resolvedEnvId };
+          }
+          if (readyProviders.length === 0) {
+            return resolvedEnvId === slot.environmentId
+              ? slot
+              : { ...slot, environmentId: resolvedEnvId };
+          }
+          const matchedProvider = readyProviders.find(
+            (provider) => provider.instanceId === slot.instanceId,
+          );
+          if (matchedProvider !== undefined) {
+            const matchedModel = matchedProvider.models.find((m) => m.slug === slot.model);
+            if (matchedModel !== undefined) {
+              return resolvedEnvId === slot.environmentId
+                ? slot
+                : { ...slot, environmentId: resolvedEnvId };
+            }
+            return {
+              ...slot,
+              environmentId: resolvedEnvId,
+              model: matchedProvider.models[0]?.slug ?? slot.model,
+            };
+          }
+          const fallbackProvider = readyProviders[idx % readyProviders.length]!;
+          return {
+            ...slot,
+            environmentId: resolvedEnvId,
+            instanceId: fallbackProvider.instanceId,
+            model: fallbackProvider.models[0]?.slug ?? slot.model,
+          };
+        });
+      });
 
     const swarmScope = yield* Scope.make("parallel");
     yield* Effect.addFinalizer(() => Scope.close(swarmScope, Exit.void));
@@ -417,13 +505,25 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
 
     const executor = options.executor ?? defaultExecutor;
 
-    const runSlotSerialized = (request: SwarmExecutionRequest) =>
+    const runSlotSerialized = (request: SwarmExecutionRequest, timeout?: "120 seconds") =>
       Effect.gen(function* () {
         const semaphore = yield* getEnvironmentSemaphore(request.slot.environmentId);
-        return yield* semaphore.withPermits(1)(executor(request));
+        // Apply per-slot timeout AFTER acquiring the semaphore permit so queued local agents
+        // never burn their timeout waiting behind an earlier agent on the same machine.
+        return yield* semaphore.withPermits(1)(
+          timeout !== undefined
+            ? executor(request).pipe(Effect.timeoutOption(timeout))
+            : executor(request).pipe(Effect.map(Option.some)),
+        );
       });
 
-    const run: SwarmService["Service"]["run"] = Effect.fn("SwarmService.run")(function* (input) {
+    const run: SwarmService["Service"]["run"] = Effect.fn("SwarmService.run")(function* (rawInput) {
+      const normalizedAgents =
+        options.executor === undefined
+          ? yield* resolveLiveSwarmSlots(rawInput.agents, "run")
+          : rawInput.agents;
+      const input: SwarmRunInput =
+        normalizedAgents === rawInput.agents ? rawInput : { ...rawInput, agents: normalizedAgents };
       yield* SavedSwarmStore.validateSwarmAgentCount(input.pattern, input.agents.length);
 
       // Context Policy enforcement:
@@ -578,17 +678,28 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
                 return { slot, ok: false as const, cancelled: false as const };
               }
 
-              const latencyMs = execExit.value.latencyMs ?? fallbackLatency;
+              if (Option.isNone(execExit.value)) {
+                yield* updateSlot(slot.slotId, (prev) => ({
+                  ...prev,
+                  status: "failed",
+                  error: `Swarm agent "${slot.roleName}" timed out.`,
+                  latencyMs: fallbackLatency,
+                }));
+                return { slot, ok: false as const, cancelled: false as const };
+              }
+
+              const execValue = execExit.value.value;
+              const latencyMs = execValue.latencyMs ?? fallbackLatency;
               yield* updateSlot(slot.slotId, (prev) => ({
                 ...prev,
                 status: "completed",
-                draftText: execExit.value.text,
+                draftText: execValue.text,
                 latencyMs,
               }));
               return {
                 slot,
                 ok: true as const,
-                text: execExit.value.text,
+                text: execValue.text,
               };
             }),
           { concurrency: "unbounded" },
@@ -624,13 +735,19 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
           return failedRecord;
         }
 
+        const failedOutputs = currentRecord.agentOutputs.filter(
+          (out) => out.status === "failed" || out.status === "cancelled",
+        );
+        const failedPartnerNote = formatFailedPartnersSummary(failedOutputs);
+
         if (input.pattern === "compare") {
           // Compare pattern: independent parallel replies with zero cross-reading.
+          // When one or more partners failed, surface an explicit partial-failure summary.
           const completedRecord: SwarmRunRecord = {
             ...currentRecord,
             status: "completed",
             completedAt: yield* nowIso,
-            synthesizedAnswer: null,
+            synthesizedAnswer: failedPartnerNote,
             unresolvedDisagreements: [],
           };
           yield* persistCurrent(completedRecord);
@@ -643,64 +760,75 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
         const allDisagreements: string[] = [];
         const disagreementSeen = new Set<string>();
 
-        yield* Effect.forEach(
-          completedDrafts,
-          ({ slot }) =>
-            Effect.gen(function* () {
-              if (yield* Ref.get(cancelRequested)) return;
-              const reviewPrompt = buildCrossReviewPrompt({
-                reviewer: slot,
-                userPrompt: input.prompt,
-                drafts: completedDrafts.map((d) => ({ slot: d.slot, text: d.text })),
-              });
-              const reviewExit = yield* runSlotSerialized({
-                runId,
-                phase: "review",
-                slot,
-                prompt: reviewPrompt,
-                contextPolicy: input.contextPolicy,
-                projectId: input.projectId,
-                allowedTools,
-                includeHistory: false,
-                includeWorkspaceFiles,
-                includeMemoryIds: effectiveMemoryIds,
-                runtimeModeCeiling: "approval-required",
-              }).pipe(Effect.timeoutOption("120 seconds"), Effect.exit);
+        if (completedDrafts.length === 1) {
+          yield* updateSlot(completedDrafts[0]!.slot.slotId, (prev) => ({
+            ...prev,
+            reviewNotes:
+              failedPartnerNote ?? "Cross-review skipped: only 1 agent completed a draft.",
+          }));
+        } else {
+          yield* Effect.forEach(
+            completedDrafts,
+            ({ slot }) =>
+              Effect.gen(function* () {
+                if (yield* Ref.get(cancelRequested)) return;
+                const reviewPrompt = buildCrossReviewPrompt({
+                  reviewer: slot,
+                  userPrompt: input.prompt,
+                  drafts: completedDrafts.map((d) => ({ slot: d.slot, text: d.text })),
+                });
+                const reviewExit = yield* runSlotSerialized(
+                  {
+                    runId,
+                    phase: "review",
+                    slot,
+                    prompt: reviewPrompt,
+                    contextPolicy: input.contextPolicy,
+                    projectId: input.projectId,
+                    allowedTools,
+                    includeHistory: false,
+                    includeWorkspaceFiles,
+                    includeMemoryIds: effectiveMemoryIds,
+                    runtimeModeCeiling: "approval-required",
+                  },
+                  "120 seconds",
+                ).pipe(Effect.exit);
 
-              if (reviewExit._tag === "Success" && Option.isSome(reviewExit.value)) {
-                const reviewNotes = reviewExit.value.value.text;
-                const disagreements = extractDisagreements(reviewNotes);
-                for (const item of disagreements) {
-                  const key = item.toLowerCase();
-                  if (!disagreementSeen.has(key)) {
-                    disagreementSeen.add(key);
-                    allDisagreements.push(item);
+                if (reviewExit._tag === "Success" && Option.isSome(reviewExit.value)) {
+                  const reviewNotes = reviewExit.value.value.text;
+                  const disagreements = extractDisagreements(reviewNotes);
+                  for (const item of disagreements) {
+                    const key = item.toLowerCase();
+                    if (!disagreementSeen.has(key)) {
+                      disagreementSeen.add(key);
+                      allDisagreements.push(item);
+                    }
                   }
+                  yield* updateSlot(slot.slotId, (prev) => ({
+                    ...prev,
+                    reviewNotes,
+                    disagreements,
+                  }));
+                } else if (reviewExit._tag === "Success" && Option.isNone(reviewExit.value)) {
+                  yield* updateSlot(slot.slotId, (prev) => ({
+                    ...prev,
+                    reviewNotes: "Cross-review skipped: timed out.",
+                  }));
+                } else if (
+                  reviewExit._tag === "Failure" &&
+                  !Cause.hasInterruptsOnly(reviewExit.cause)
+                ) {
+                  const err = Cause.squash(reviewExit.cause);
+                  const message = err instanceof Error ? err.message : String(err);
+                  yield* updateSlot(slot.slotId, (prev) => ({
+                    ...prev,
+                    reviewNotes: `Cross-review skipped: ${message}`,
+                  }));
                 }
-                yield* updateSlot(slot.slotId, (prev) => ({
-                  ...prev,
-                  reviewNotes,
-                  disagreements,
-                }));
-              } else if (reviewExit._tag === "Success" && Option.isNone(reviewExit.value)) {
-                yield* updateSlot(slot.slotId, (prev) => ({
-                  ...prev,
-                  reviewNotes: "Cross-review skipped: timed out.",
-                }));
-              } else if (
-                reviewExit._tag === "Failure" &&
-                !Cause.hasInterruptsOnly(reviewExit.cause)
-              ) {
-                const err = Cause.squash(reviewExit.cause);
-                const message = err instanceof Error ? err.message : String(err);
-                yield* updateSlot(slot.slotId, (prev) => ({
-                  ...prev,
-                  reviewNotes: `Cross-review skipped: ${message}`,
-                }));
-              }
-            }),
-          { concurrency: "unbounded" },
-        );
+              }),
+            { concurrency: "unbounded" },
+          );
+        }
 
         if (yield* Ref.get(cancelRequested)) {
           const cancelledRecord: SwarmRunRecord = {
@@ -731,22 +859,30 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
               disagreements: output?.disagreements,
             };
           }),
+          failedSlots: failedOutputs.map((out) => ({
+            roleName: out.roleName,
+            model: out.model,
+            error: out.error,
+          })),
           unresolvedDisagreements: allDisagreements,
         });
 
-        const synthExit = yield* runSlotSerialized({
-          runId,
-          phase: "synthesize",
-          slot: synthesizerSlot,
-          prompt: synthesisPrompt,
-          contextPolicy: input.contextPolicy,
-          projectId: input.projectId,
-          allowedTools,
-          includeHistory: false,
-          includeWorkspaceFiles,
-          includeMemoryIds: effectiveMemoryIds,
-          runtimeModeCeiling: "approval-required",
-        }).pipe(Effect.timeoutOption("120 seconds"), Effect.exit);
+        const synthExit = yield* runSlotSerialized(
+          {
+            runId,
+            phase: "synthesize",
+            slot: synthesizerSlot,
+            prompt: synthesisPrompt,
+            contextPolicy: input.contextPolicy,
+            projectId: input.projectId,
+            allowedTools,
+            includeHistory: false,
+            includeWorkspaceFiles,
+            includeMemoryIds: effectiveMemoryIds,
+            runtimeModeCeiling: "approval-required",
+          },
+          "120 seconds",
+        ).pipe(Effect.exit);
 
         const completedAt = yield* nowIso;
         const synthResult =
@@ -767,9 +903,10 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
             return cancelledRecord;
           }
           // Fall back to structured concatenation if synthesis call fails or times out.
-          const fallbackSynthesis = completedDrafts
-            .map((d) => `**${d.slot.roleName}:** ${d.text}`)
-            .join("\n\n");
+          const fallbackSynthesis = [
+            completedDrafts.map((d) => `**${d.slot.roleName}:** ${d.text}`).join("\n\n"),
+            ...(failedPartnerNote ? [failedPartnerNote] : []),
+          ].join("\n\n");
           const finalRecord: SwarmRunRecord = {
             ...currentRecord,
             status: "completed",
@@ -781,11 +918,15 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
           return finalRecord;
         }
 
+        const synthesizedText =
+          failedPartnerNote !== null && !synthResult.text.toLowerCase().includes("did not complete")
+            ? `${synthResult.text}\n\n${failedPartnerNote}`
+            : synthResult.text;
         const finalRecord: SwarmRunRecord = {
           ...currentRecord,
           status: "completed",
           completedAt,
-          synthesizedAnswer: synthResult.text,
+          synthesizedAnswer: synthesizedText,
           unresolvedDisagreements: allDisagreements,
         };
         yield* persistCurrent(finalRecord);
@@ -912,11 +1053,24 @@ export const makeWithOptions = (options: SwarmServiceOptions = {}) =>
       },
     );
 
+    const listSaved: SwarmService["Service"]["listSaved"] = Effect.fn("SwarmService.listSaved")(
+      function* () {
+        const presets = yield* store.listSaved();
+        return yield* Effect.forEach(presets, (preset) =>
+          preset.builtin
+            ? resolveLiveSwarmSlots(preset.agents, "builtin").pipe(
+                Effect.map((agents) => ({ ...preset, agents })),
+              )
+            : Effect.succeed(preset),
+        );
+      },
+    );
+
     return SwarmService.of({
       run,
       cancel,
       getRun,
-      listSaved: store.listSaved,
+      listSaved,
       savePreset: store.savePreset,
       deletePreset: store.deletePreset,
     });

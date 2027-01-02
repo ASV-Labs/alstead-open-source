@@ -1079,6 +1079,7 @@ function selectPermissionOptionId(
   request: EffectAcpSchema.RequestPermissionRequest,
   decision: Exclude<ProviderApprovalDecision, "cancel">,
 ): string | undefined {
+  // Never map a single-command decline to `reject_always` (which persists across turns).
   const kind =
     decision === "acceptForSession"
       ? "allow_always"
@@ -1200,6 +1201,7 @@ interface ActiveAcpTurn {
     }
   >;
   interrupted: boolean;
+  lastActionWasPermissionDecline: boolean;
   finalized: boolean;
   finalizedStatus: "completed" | "interrupted" | "failed" | "cancelled" | null;
   /** session/prompt already returned; finalize deferred for background work. */
@@ -5776,6 +5778,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   turnKey: String(context.providerTurnId),
                 });
               }
+              context.lastActionWasPermissionDecline = decision === "decline";
               const response = (() => {
                 if (decision === "cancel") {
                   return { outcome: { outcome: "cancelled" } } as const;
@@ -7032,6 +7035,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               earlyInjectedReportObserved: false,
               plans: new Map(),
               interrupted: false,
+              lastActionWasPermissionDecline: false,
               finalized: false,
               finalizedStatus: null,
               promptSettled: false,
@@ -7187,11 +7191,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   promptGeneration,
                   Effect.gen(function* () {
                     if (context.finalized) return;
+                    // Only treat `stopReason === "cancelled"` as completed when it immediately
+                    // followed a single-command decline and no user interrupt occurred.
                     const status =
                       result.stopReason === "cancelled"
                         ? context.interrupted
                           ? "interrupted"
-                          : "cancelled"
+                          : context.lastActionWasPermissionDecline
+                            ? "completed"
+                            : "cancelled"
                         : "completed";
                     // Grok monitors (and async subagents) keep working after the root
                     // prompt RPC returns. Defer finalize so their later updates and

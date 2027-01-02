@@ -490,6 +490,9 @@ export const makeMemoryHubService = Effect.gen(function* () {
     consentGate.setPolicy({
       policy: input.policy,
       ...(input.trustedProviders !== undefined ? { trustedProviders: input.trustedProviders } : {}),
+      ...(input.editLearningEnabled !== undefined
+        ? { editLearningEnabled: input.editLearningEnabled }
+        : {}),
     });
 
   const checkOutboundPrompt: MemoryHubServiceShape["checkOutboundPrompt"] = (input) =>

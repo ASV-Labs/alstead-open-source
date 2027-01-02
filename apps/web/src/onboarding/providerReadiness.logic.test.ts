@@ -407,7 +407,7 @@ describe("resolveOnboardingProviderLoginCommand", () => {
 describe("resolveOnboardingProviderInstallCommand", () => {
   it("uses the PowerShell installer on Windows environments", () => {
     expect(resolveOnboardingProviderInstallCommand("codex", "windows")).toBe(
-      "irm https://chatgpt.com/codex/install.ps1 | iex",
+      "winget install --id 9PLM9XGG6VKS -s msstore",
     );
     expect(resolveOnboardingProviderInstallCommand("claudeAgent", "windows")).toBe(
       "irm https://claude.ai/install.ps1 | iex",

@@ -74,24 +74,48 @@ function resolveManagedServer(
     );
   }
   if (source.models.length === 0) return unmanaged(`Model server ${name} lists no models.`);
+  const engineLower = source.engine?.trim().toLowerCase() ?? "";
+  const isLocalServer =
+    source.onThisComputer === true ||
+    engineLower === "ollama" ||
+    engineLower === "lm studio" ||
+    engineLower === "llama.cpp" ||
+    engineLower === "mlx" ||
+    engineLower === "vllm" ||
+    engineLower === "sglang";
   return {
     managed: true,
     server: {
       serverId,
       displayName: snapshot?.displayName ?? name,
-      models: source.models.map((model) => ({
-        id: model.id,
-        ...(model.servedContextWindow === undefined
-          ? {}
-          : { contextWindow: model.servedContextWindow }),
-        ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }),
-        ...(model.reasoningEfforts === undefined
-          ? {}
-          : { reasoningEfforts: model.reasoningEfforts }),
-        ...(model.capabilities?.image === undefined
-          ? {}
-          : { images: model.capabilities.image.supported }),
-      })),
+      models: source.models.map((model) => {
+        const effectiveContextWindow =
+          model.servedContextWindow !== undefined
+            ? model.servedContextWindow
+            : isLocalServer
+              ? model.trainedContextWindow !== undefined && model.trainedContextWindow > 0
+                ? Math.min(
+                    model.trainedContextWindow,
+                    (model.sizeBytes ?? 0) >= 4_500_000_000 ? 16_384 : 32_768,
+                  )
+                : 16_384
+              : undefined;
+        return {
+          id: model.id,
+          ...(effectiveContextWindow === undefined
+            ? {}
+            : { contextWindow: effectiveContextWindow }),
+          ...(model.maxOutputTokens === undefined
+            ? {}
+            : { maxOutputTokens: model.maxOutputTokens }),
+          ...(model.reasoningEfforts === undefined
+            ? {}
+            : { reasoningEfforts: model.reasoningEfforts }),
+          ...(model.capabilities?.image === undefined
+            ? {}
+            : { images: model.capabilities.image.supported }),
+        };
+      }),
     },
   };
 }

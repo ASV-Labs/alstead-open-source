@@ -85,7 +85,7 @@ import { getRecentDecodeTokensPerSecond } from "./inferenceUsage.ts";
 import {
   AUTO_DISCOVERED_OLLAMA_SERVER_ID,
   DEFAULT_LOOPBACK_OLLAMA_URL,
-  discoverLoopbackOllamaServer,
+  discoverLoopbackInferenceServers,
   unloadLoopbackOllamaModel,
 } from "./loopbackOllama.ts";
 import {
@@ -98,7 +98,11 @@ import * as TaskModelRouter from "./TaskModelRouter.ts";
 const GIB = 1024 ** 3;
 const MIB_PER_GIB = 1024;
 const CMD_TIMEOUT = Duration.seconds(2);
-const NVIDIA_SMI_TIMEOUT = Duration.millis(1500);
+const NVIDIA_SMI_TIMEOUT = Duration.millis(4000);
+const WINDOWS_NVIDIA_SMI_FALLBACKS = [
+  "C:\\Windows\\System32\\nvidia-smi.exe",
+  "C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe",
+] as const;
 const NVIDIA_SMI_ARGS = [
   "--query-gpu=name,memory.used,memory.total,utilization.gpu",
   "--format=csv,noheader,nounits",
@@ -240,12 +244,15 @@ export function parseNvidiaSmiOutput(stdout: string): ParsedNvidiaSmi | undefine
     const parts = line.split(",").map((part) => part.trim());
     if (parts.length < 3) continue;
     const name = parts[0] ?? "";
-    const usedMiB = Number(parts[1]);
+    const rawUsedMiB = Number(parts[1]);
     const totalMiB = Number(parts[2]);
     const rawUtil = parts[3] !== undefined ? Number(parts[3]) : Number.NaN;
-    if (!name || !Number.isFinite(usedMiB) || !Number.isFinite(totalMiB) || totalMiB <= 0) {
+    if (!name || !Number.isFinite(totalMiB) || totalMiB <= 0) {
       continue;
     }
+    // Windows WDDM drivers sometimes emit `[N/A]` or `[Not Supported]` for `memory.used`;
+    // preserve the detected GPU VRAM capacity instead of dropping the GPU completely.
+    const usedMiB = Number.isFinite(rawUsedMiB) ? rawUsedMiB : 0;
     const clampedUsedMiB = Math.max(0, Math.min(totalMiB, usedMiB));
     const availableMiB = Math.max(0, totalMiB - clampedUsedMiB);
     const utilizationPercent =
@@ -1875,11 +1882,11 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
     >(new Map());
 
     const loopbackDiscoveryCacheRef = yield* Ref.make<{
-      readonly value: InferenceServerSnapshot | null;
+      readonly value: ReadonlyArray<InferenceServerSnapshot>;
       readonly expiresAtMs: number;
     } | null>(null);
     const loopbackInFlightRef = yield* Ref.make<Deferred.Deferred<
-      SingleFlightValue<InferenceServerSnapshot | null>
+      SingleFlightValue<ReadonlyArray<InferenceServerSnapshot>>
     > | null>(null);
 
     const snapshotInFlightRef = yield* Ref.make<Deferred.Deferred<
@@ -2013,11 +2020,17 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
         const availableGb = round1(freeBytes / GIB);
 
         if (platform === "win32" || platform === "linux") {
-          const nvidiaOut = yield* runQuickCommand(
-            "nvidia-smi",
-            NVIDIA_SMI_ARGS,
-            NVIDIA_SMI_TIMEOUT,
-          );
+          let nvidiaOut = yield* runQuickCommand("nvidia-smi", NVIDIA_SMI_ARGS, NVIDIA_SMI_TIMEOUT);
+          if (!nvidiaOut.trim() && platform === "win32") {
+            for (const candidatePath of WINDOWS_NVIDIA_SMI_FALLBACKS) {
+              nvidiaOut = yield* runQuickCommand(
+                candidatePath,
+                NVIDIA_SMI_ARGS,
+                NVIDIA_SMI_TIMEOUT,
+              );
+              if (nvidiaOut.trim()) break;
+            }
+          }
           const parsedNvidia = parseNvidiaSmiOutput(nvidiaOut);
           if (parsedNvidia !== undefined) {
             return {
@@ -2036,6 +2049,39 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
                 ? { gpuUtilizationPercent: parsedNvidia.utilizationPercent }
                 : {}),
               gpus: [...parsedNvidia.gpus],
+            };
+          }
+          // Fallback to cached hardware GPU probe (5s timeout in ComputerHardware) if live
+          // nvidia-smi timed out (e.g. Windows laptop dGPU waking from D3cold).
+          const cachedGpus = Option.isSome(hw) ? hw.value.gpus : [];
+          const nvidiaCachedGpus = cachedGpus.filter((gpu) => gpu.memoryBytes > 0);
+          if (nvidiaCachedGpus.length > 0) {
+            const vramTotalGb = round1(
+              nvidiaCachedGpus.reduce((sum, gpu) => sum + gpu.memoryBytes, 0) / GIB,
+            );
+            const primaryGpu = nvidiaCachedGpus[0]!;
+            const isNvidia = /nvidia|geforce|rtx|gtx|quadro|tesla/i.test(primaryGpu.name);
+            return {
+              totalGb,
+              usedGb,
+              availableGb,
+              unifiedMemory: false,
+              ...(chip !== undefined ? { chip } : {}),
+              pressure: pressureFromRatio(usedGb, totalGb),
+              platformKind: isNvidia ? "nvidia-cuda" : "cpu-only",
+              acceleratorLabel: isNvidia ? `${primaryGpu.name} (CUDA)` : primaryGpu.name,
+              memoryLabel: "VRAM",
+              vramUsedGb: 0,
+              vramTotalGb,
+              gpus: nvidiaCachedGpus.map((gpu) => {
+                const gpuVramGb = round1(gpu.memoryBytes / GIB);
+                return {
+                  name: gpu.name,
+                  vramUsedGb: 0,
+                  vramTotalGb: gpuVramGb,
+                  vramAvailableGb: gpuVramGb,
+                };
+              }),
             };
           }
         }
@@ -2295,9 +2341,9 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
         return p50 !== null && Number.isFinite(p50) && p50 > 0 ? round1(p50) : null;
       });
 
-    const discoverLoopbackCached = (): Effect.Effect<InferenceServerSnapshot | null> =>
+    const discoverLoopbackCached = (): Effect.Effect<ReadonlyArray<InferenceServerSnapshot>> =>
       Effect.gen(function* () {
-        if (defaultLoopbackOllamaUrl === null) return null;
+        if (defaultLoopbackOllamaUrl === null) return [];
         for (let attempt = 0; attempt < 2; attempt += 1) {
           const now = nowMs();
           const cached = yield* Ref.get(loopbackDiscoveryCacheRef);
@@ -2307,7 +2353,7 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           const singleFlightOutcome = yield* Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
               const created =
-                yield* Deferred.make<SingleFlightValue<InferenceServerSnapshot | null>>();
+                yield* Deferred.make<SingleFlightValue<ReadonlyArray<InferenceServerSnapshot>>>();
               const leaderOrExisting = yield* Ref.modify(
                 loopbackInFlightRef,
                 (
@@ -2316,10 +2362,12 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
                   {
                     readonly isLeader: boolean;
                     readonly deferred: Deferred.Deferred<
-                      SingleFlightValue<InferenceServerSnapshot | null>
+                      SingleFlightValue<ReadonlyArray<InferenceServerSnapshot>>
                     >;
                   },
-                  Deferred.Deferred<SingleFlightValue<InferenceServerSnapshot | null>> | null,
+                  Deferred.Deferred<
+                    SingleFlightValue<ReadonlyArray<InferenceServerSnapshot>>
+                  > | null,
                 ] =>
                   existing !== null
                     ? [{ isLeader: false, deferred: existing }, existing]
@@ -2330,8 +2378,8 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
               }
               return yield* restore(
                 Effect.promise((signal) =>
-                  discoverLoopbackOllamaServer({
-                    baseUrl: defaultLoopbackOllamaUrl,
+                  discoverLoopbackInferenceServers({
+                    ollamaBaseUrl: defaultLoopbackOllamaUrl,
                     fetchImpl,
                     nowIso,
                     signal,
@@ -2345,7 +2393,7 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
                     );
                     if (Exit.isSuccess(exit)) {
                       const ttl =
-                        exit.value === null ? loopbackNegativeCacheTtlMs : snapshotCacheTtlMs;
+                        exit.value.length === 0 ? loopbackNegativeCacheTtlMs : snapshotCacheTtlMs;
                       if (ttl > 0) {
                         yield* Ref.set(loopbackDiscoveryCacheRef, {
                           value: exit.value,
@@ -2369,8 +2417,8 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           continue;
         }
         return yield* Effect.promise((signal) =>
-          discoverLoopbackOllamaServer({
-            baseUrl: defaultLoopbackOllamaUrl,
+          discoverLoopbackInferenceServers({
+            ollamaBaseUrl: defaultLoopbackOllamaUrl,
             fetchImpl,
             nowIso,
             signal,
@@ -2389,10 +2437,22 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           return snapshots;
         }
         const discovered = yield* discoverLoopbackCached();
-        if (discovered === null) {
+        if (discovered.length === 0) {
           return snapshots;
         }
-        return [...snapshots, discovered];
+        const existingOrigins = new Set<string>();
+        for (const server of snapshots) {
+          const parsed = parseStrictLoopbackUrl(server.baseUrl);
+          if (parsed !== null) existingOrigins.add(parsed.origin);
+        }
+        const extra = discovered.filter((server) => {
+          const parsed = parseStrictLoopbackUrl(server.baseUrl);
+          return parsed === null || !existingOrigins.has(parsed.origin);
+        });
+        if (extra.length === 0) {
+          return snapshots;
+        }
+        return [...snapshots, ...extra];
       });
 
     const computeSnapshot = (): Effect.Effect<LocalComputeTelemetrySnapshot> =>
@@ -2635,15 +2695,16 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
         const isRegistered = rawSnapshots.some((candidate) => candidate.id === input.serverId);
         let result: UnloadLocalModelResult;
         if (!isRegistered && defaultLoopbackOllamaUrl !== null) {
-          const discovered = yield* Effect.promise((signal) =>
-            discoverLoopbackOllamaServer({
-              baseUrl: defaultLoopbackOllamaUrl,
+          const discoveredList = yield* Effect.promise((signal) =>
+            discoverLoopbackInferenceServers({
+              ollamaBaseUrl: defaultLoopbackOllamaUrl,
               fetchImpl,
               nowIso,
               signal,
             }),
           );
-          if (discovered !== null && discovered.id === input.serverId) {
+          const discovered = discoveredList.find((candidate) => candidate.id === input.serverId);
+          if (discovered !== undefined && discovered.engine === "Ollama") {
             const unloaded = yield* Effect.promise((signal) =>
               unloadLoopbackOllamaModel({
                 baseUrl: discovered.baseUrl,
@@ -2659,6 +2720,13 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
               message: unloaded
                 ? `Unloaded "${input.modelId}" from loopback Ollama.`
                 : `Failed to unload "${input.modelId}" from loopback Ollama.`,
+            };
+          } else if (discovered !== undefined) {
+            result = {
+              unloaded: false,
+              serverId: input.serverId,
+              modelId: input.modelId,
+              message: `${discovered.displayName} does not support remote model unloading.`,
             };
           } else {
             result = yield* registry.unloadModel(input.serverId, input.modelId);
@@ -2738,22 +2806,24 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           }
         }
 
-        // Fresh-install 1-click benchmark: when no registered servers are ready yet, auto-discover
-        // native Ollama listening on loopback (strictly loopback-only, redirect: "error").
+        // Fresh-install / loopback auto-discovery: when no registered servers have models yet
+        // (e.g. Ollama registered with 0 models while llama.cpp serves on :8080), auto-discover
+        // ready loopback Ollama, llama.cpp, LM Studio, vLLM, or SGLang servers.
         if (
           allCandidates.length === 0 &&
           input.serverId === undefined &&
           defaultLoopbackOllamaUrl !== null
         ) {
-          const discovered = yield* Effect.promise((signal) =>
-            discoverLoopbackOllamaServer({
-              baseUrl: defaultLoopbackOllamaUrl,
+          const discoveredList = yield* Effect.promise((signal) =>
+            discoverLoopbackInferenceServers({
+              ollamaBaseUrl: defaultLoopbackOllamaUrl,
+              existingBaseUrls: allCandidates.map((c) => c.effectiveBaseUrl),
               fetchImpl,
               nowIso,
               signal,
             }),
           );
-          if (discovered !== null) {
+          for (const discovered of discoveredList) {
             const chatCompletionsUrl = resolveBenchmarkChatCompletionsUrl(discovered.baseUrl);
             for (const model of discovered.models) {
               if (modelFilter !== null && !modelFilter.has(model.id)) continue;
@@ -2852,15 +2922,17 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
               }
             }
             if (candidate.autoDiscovered) {
-              const unloaded = yield* Effect.promise((signal) =>
-                unloadLoopbackOllamaModel({
-                  baseUrl: candidate.effectiveBaseUrl,
-                  modelId: model.id,
-                  fetchImpl,
-                  signal,
-                }),
-              ).pipe(Effect.catchCause(() => Effect.succeed(false)));
-              unloadedAfterRun = unloaded;
+              if (server.engine === "Ollama") {
+                const unloaded = yield* Effect.promise((signal) =>
+                  unloadLoopbackOllamaModel({
+                    baseUrl: candidate.effectiveBaseUrl,
+                    modelId: model.id,
+                    fetchImpl,
+                    signal,
+                  }),
+                ).pipe(Effect.catchCause(() => Effect.succeed(false)));
+                unloadedAfterRun = unloaded;
+              }
             } else {
               const unloadResult = yield* registry
                 .unloadModel(server.id, model.id)
@@ -3097,15 +3169,16 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
           input.serverId === undefined &&
           defaultLoopbackOllamaUrl !== null
         ) {
-          const discovered = yield* Effect.promise((signal) =>
-            discoverLoopbackOllamaServer({
-              baseUrl: defaultLoopbackOllamaUrl,
+          const discoveredList = yield* Effect.promise((signal) =>
+            discoverLoopbackInferenceServers({
+              ollamaBaseUrl: defaultLoopbackOllamaUrl,
+              existingBaseUrls: allCandidates.map((c) => c.effectiveBaseUrl),
               fetchImpl,
               nowIso,
               signal,
             }),
           );
-          if (discovered !== null) {
+          for (const discovered of discoveredList) {
             const chatCompletionsUrl = resolveBenchmarkChatCompletionsUrl(discovered.baseUrl);
             for (const model of discovered.models) {
               if (modelFilter !== null && !modelFilter.has(model.id)) continue;
@@ -3289,14 +3362,16 @@ export const makeWith = (options: LocalComputeTelemetryOptions = {}) =>
               if (stats !== null && stats.interactiveCount > 0) return;
             }
             if (candidate.autoDiscovered) {
-              unloadedAfterRun = yield* Effect.promise((sig) =>
-                unloadLoopbackOllamaModel({
-                  baseUrl: candidate.effectiveBaseUrl,
-                  modelId: model.id,
-                  fetchImpl,
-                  signal: sig,
-                }),
-              ).pipe(Effect.catchCause(() => Effect.succeed(false)));
+              if (server.engine === "Ollama") {
+                unloadedAfterRun = yield* Effect.promise((sig) =>
+                  unloadLoopbackOllamaModel({
+                    baseUrl: candidate.effectiveBaseUrl,
+                    modelId: model.id,
+                    fetchImpl,
+                    signal: sig,
+                  }),
+                ).pipe(Effect.catchCause(() => Effect.succeed(false)));
+              }
             } else {
               const res = yield* registry
                 .unloadModel(server.id, model.id)

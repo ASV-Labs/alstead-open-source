@@ -86,6 +86,7 @@ import Migration0069 from "./Migrations/069_PersistentModePhase1B.ts";
 import Migration0070 from "./Migrations/070_MemoryHubAndConsent.ts";
 import Migration0071 from "./Migrations/071_BenchmarkHistoryAndSwarms.ts";
 import Migration0072 from "./Migrations/072_AppStudioAndCompare.ts";
+import Migration0073 from "./Migrations/073_MemoryEditLearningToggle.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -172,6 +173,7 @@ export const migrationEntries = [
   [70, "MemoryHubAndConsent", Migration0070],
   [71, "BenchmarkHistoryAndSwarms", Migration0071],
   [72, "AppStudioAndCompare", Migration0072],
+  [73, "MemoryEditLearningToggle", Migration0073],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

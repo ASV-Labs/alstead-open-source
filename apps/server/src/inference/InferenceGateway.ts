@@ -1758,6 +1758,435 @@ function extractUpstreamError(
 }
 
 /**
+ * Resolves a safe `options.num_ctx` override for Ollama native `/api/chat` when a stock Ollama
+ * model omits `servedContextWindow` (without `options.num_ctx`, Ollama's `/v1/*` OpenAI endpoints
+ * default to 4,096 tokens on GPUs / Apple Silicon under 24 GiB VRAM, breaking Codex/agent turns).
+ */
+export function resolveOllamaTargetNumCtx(
+  model: InferenceServerModel | undefined,
+  server: InferenceServerSnapshot | undefined,
+): number | undefined {
+  if (server === undefined) return undefined;
+  if (server.engine?.trim().toLowerCase() !== "ollama") return undefined;
+  if (
+    model?.servedContextWindow !== undefined &&
+    Number.isFinite(model.servedContextWindow) &&
+    model.servedContextWindow > 0
+  ) {
+    return undefined;
+  }
+  const defaultTarget =
+    model?.sizeBytes !== undefined && model.sizeBytes >= 8_000_000_000
+      ? 8_192
+      : model?.sizeBytes !== undefined && model.sizeBytes >= 4_500_000_000
+        ? 16_384
+        : 32_768;
+  if (
+    model?.trainedContextWindow !== undefined &&
+    Number.isFinite(model.trainedContextWindow) &&
+    model.trainedContextWindow > 0
+  ) {
+    const capped = Math.min(Math.floor(model.trainedContextWindow), defaultTarget);
+    return capped > 4_096 ? capped : undefined;
+  }
+  return model?.sizeBytes !== undefined && model.sizeBytes >= 8_000_000_000 ? 8_192 : 16_384;
+}
+
+/**
+ * Translates an OpenAI `/v1/chat/completions` request body into Ollama's native `/api/chat` body
+ * with explicit `options.num_ctx` so Ollama allocates the target context window instead of 4,096.
+ */
+export function translateChatCompletionsToOllamaNativeChat(
+  chatBody: Record<string, unknown>,
+  numCtx: number,
+): Record<string, unknown> {
+  const rawMessages = Array.isArray(chatBody.messages) ? chatBody.messages : [];
+  const toolNameByCallId = new Map<string, string>();
+  const messages: Array<Record<string, unknown>> = [];
+
+  for (const raw of rawMessages) {
+    if (!isRecord(raw)) continue;
+    const roleRaw = typeof raw.role === "string" ? raw.role : "user";
+    const role = roleRaw === "developer" ? "system" : roleRaw;
+
+    const textParts: Array<string> = [];
+    const images: Array<string> = [];
+    if (typeof raw.content === "string") {
+      textParts.push(raw.content);
+    } else if (Array.isArray(raw.content)) {
+      for (const part of raw.content) {
+        if (typeof part === "string") {
+          textParts.push(part);
+          continue;
+        }
+        if (!isRecord(part)) continue;
+        if (typeof part.text === "string") {
+          textParts.push(part.text);
+          continue;
+        }
+        const imagePart = toChatImageUrlPart(part);
+        const imageUrl =
+          imagePart !== undefined &&
+          isRecord(imagePart.image_url) &&
+          typeof imagePart.image_url.url === "string"
+            ? imagePart.image_url.url
+            : undefined;
+        if (imageUrl !== undefined && imageUrl.startsWith("data:")) {
+          const commaIdx = imageUrl.indexOf(",");
+          if (commaIdx >= 0) {
+            const base64 = imageUrl.slice(commaIdx + 1).trim();
+            if (base64 !== "") images.push(base64);
+          }
+        }
+      }
+    }
+
+    const mapped: Record<string, unknown> = {
+      role,
+      content: textParts.join("\n"),
+    };
+    if (images.length > 0) {
+      mapped.images = images;
+    }
+
+    if (Array.isArray(raw.tool_calls) && raw.tool_calls.length > 0) {
+      const toolCalls: Array<Record<string, unknown>> = [];
+      for (const call of raw.tool_calls) {
+        if (!isRecord(call)) continue;
+        const fn = isRecord(call.function) ? call.function : undefined;
+        const name = typeof fn?.name === "string" ? fn.name : "";
+        const callId = typeof call.id === "string" ? call.id : "";
+        if (callId !== "" && name !== "") {
+          toolNameByCallId.set(callId, name);
+        }
+        let parsedArgs: unknown = {};
+        if (typeof fn?.arguments === "string") {
+          const trimmed = fn.arguments.trim();
+          if (trimmed !== "") {
+            try {
+              parsedArgs = JSON.parse(trimmed);
+            } catch {
+              parsedArgs = { raw: fn.arguments };
+            }
+          }
+        } else if (isRecord(fn?.arguments)) {
+          parsedArgs = fn.arguments;
+        }
+        toolCalls.push({
+          ...(callId !== "" ? { id: callId } : {}),
+          function: {
+            name,
+            arguments: isRecord(parsedArgs) ? parsedArgs : { value: parsedArgs },
+          },
+        });
+      }
+      if (toolCalls.length > 0) {
+        mapped.tool_calls = toolCalls;
+      }
+    }
+
+    if (role === "tool") {
+      const callId = typeof raw.tool_call_id === "string" ? raw.tool_call_id : "";
+      const resolvedName =
+        typeof raw.name === "string" && raw.name !== ""
+          ? raw.name
+          : callId !== ""
+            ? toolNameByCallId.get(callId)
+            : undefined;
+      if (resolvedName !== undefined) {
+        mapped.tool_name = resolvedName;
+      }
+    }
+
+    messages.push(mapped);
+  }
+
+  const options: Record<string, unknown> = { num_ctx: Math.max(4_096, Math.floor(numCtx)) };
+  if (typeof chatBody.temperature === "number" && Number.isFinite(chatBody.temperature)) {
+    options.temperature = chatBody.temperature;
+  }
+  if (typeof chatBody.top_p === "number" && Number.isFinite(chatBody.top_p)) {
+    options.top_p = chatBody.top_p;
+  }
+  if (typeof chatBody.max_tokens === "number" && Number.isFinite(chatBody.max_tokens)) {
+    options.num_predict = Math.max(1, Math.floor(chatBody.max_tokens));
+  }
+  if (chatBody.stop !== undefined) {
+    options.stop = chatBody.stop;
+  }
+
+  const nativeBody: Record<string, unknown> = {
+    model: chatBody.model,
+    messages,
+    stream: chatBody.stream === true,
+    options,
+  };
+  const toolsDisabled = chatBody.tool_choice === "none";
+  if (!toolsDisabled && Array.isArray(chatBody.tools) && chatBody.tools.length > 0) {
+    nativeBody.tools = chatBody.tools;
+  }
+  if (isRecord(chatBody.response_format)) {
+    if (chatBody.response_format.type === "json_object") {
+      nativeBody.format = "json";
+    } else if (
+      chatBody.response_format.type === "json_schema" &&
+      isRecord(chatBody.response_format.json_schema) &&
+      isRecord(chatBody.response_format.json_schema.schema)
+    ) {
+      nativeBody.format = chatBody.response_format.json_schema.schema;
+    }
+  }
+  return nativeBody;
+}
+
+function normalizeOllamaToolCalls(
+  rawToolCalls: unknown,
+  nextIndexRef: { current: number },
+  idPrefix: string,
+): Array<Record<string, unknown>> {
+  if (!Array.isArray(rawToolCalls) || rawToolCalls.length === 0) return [];
+  const mapped: Array<Record<string, unknown>> = [];
+  for (const raw of rawToolCalls) {
+    if (!isRecord(raw)) continue;
+    const fn = isRecord(raw.function) ? raw.function : undefined;
+    const name = typeof fn?.name === "string" ? fn.name.trim() : "";
+    if (name === "") continue;
+    const argsRaw = fn?.arguments;
+    const argsString = typeof argsRaw === "string" ? argsRaw : JSON.stringify(argsRaw ?? {});
+    const index = nextIndexRef.current;
+    nextIndexRef.current += 1;
+    const callId =
+      typeof raw.id === "string" && raw.id.trim() !== ""
+        ? raw.id.trim()
+        : `call_${idPrefix}_${index}`;
+    mapped.push({
+      index,
+      id: callId,
+      type: "function",
+      function: {
+        name,
+        arguments: argsString,
+      },
+    });
+  }
+  return mapped;
+}
+
+/**
+ * Translates a non-streaming Ollama `/api/chat` JSON response into an OpenAI `/v1/chat/completions`
+ * response object so downstream clients and Responses translation stay identical.
+ */
+export function translateOllamaNativeChatRawResponseToChatCompletions(
+  rawText: string,
+  fallbackModel: string,
+  responseId: string,
+  createdEpochSec = 0,
+): Record<string, unknown> | null {
+  let parsed: unknown;
+  try {
+    parsed = decodeJsonUnknown(rawText);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+  if (typeof parsed.error === "string" && parsed.error.trim() !== "") {
+    return {
+      error: {
+        message: parsed.error.trim(),
+        type: "server_error",
+        code: "upstream_error",
+      },
+    };
+  }
+  const model =
+    typeof parsed.model === "string" && parsed.model.trim() !== "" ? parsed.model : fallbackModel;
+  const message = isRecord(parsed.message) ? parsed.message : {};
+  const content = typeof message.content === "string" ? message.content : "";
+  const reasoning = typeof message.thinking === "string" ? message.thinking : undefined;
+  const indexRef = { current: 0 };
+  const toolCalls = normalizeOllamaToolCalls(message.tool_calls, indexRef, responseId.slice(-8));
+  const promptTokens =
+    typeof parsed.prompt_eval_count === "number" && Number.isFinite(parsed.prompt_eval_count)
+      ? Math.max(0, Math.floor(parsed.prompt_eval_count))
+      : 0;
+  const completionTokens =
+    typeof parsed.eval_count === "number" && Number.isFinite(parsed.eval_count)
+      ? Math.max(0, Math.floor(parsed.eval_count))
+      : 0;
+  const finishReason =
+    toolCalls.length > 0 ? "tool_calls" : parsed.done_reason === "length" ? "length" : "stop";
+  return {
+    id: `chatcmpl_${responseId.replace(/^resp_/, "")}`,
+    object: "chat.completion",
+    created: createdEpochSec,
+    model,
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: "assistant",
+          content,
+          ...(reasoning !== undefined && reasoning !== "" ? { reasoning_content: reasoning } : {}),
+          ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+        },
+        finish_reason: finishReason,
+      },
+    ],
+    usage: {
+      prompt_tokens: promptTokens,
+      completion_tokens: completionTokens,
+      total_tokens: promptTokens + completionTokens,
+    },
+  };
+}
+
+/**
+ * Translates an Ollama `/api/chat` NDJSON stream into standard OpenAI `/v1/chat/completions` SSE
+ * chunks so metering, watchdogs, Chat Completions callers, and Responses translation all work uniformly.
+ */
+export function makeOllamaNativeChatToChatCompletionsStreamTranslator(
+  responseId: string,
+  fallbackModel: string,
+  createdEpochSec = 0,
+): {
+  readonly push: (chunk: Uint8Array) => Uint8Array;
+  readonly flush: () => Uint8Array;
+} {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  const chatId = `chatcmpl_${responseId.replace(/^resp_/, "")}`;
+  const created = createdEpochSec;
+  const idSuffix = responseId.replace(/[^a-zA-Z0-9]/g, "").slice(-8) || "0";
+  const toolIndexRef = { current: 0 };
+  let buffer = "";
+  let emittedDone = false;
+  let emittedRole = false;
+  let sawToolCalls = false;
+  let resolvedModel = fallbackModel;
+
+  const formatSse = (payload: unknown): string => `data: ${JSON.stringify(payload)}\n\n`;
+
+  const processLine = (line: string, out: Array<string>) => {
+    if (emittedDone) return;
+    const trimmed = line.trim();
+    if (trimmed === "") return;
+    let parsed: unknown;
+    try {
+      parsed = decodeJsonUnknown(trimmed);
+    } catch {
+      return;
+    }
+    if (!isRecord(parsed)) return;
+    if (typeof parsed.error === "string" && parsed.error.trim() !== "") {
+      out.push(
+        formatSse({
+          error: {
+            message: parsed.error.trim(),
+            type: "server_error",
+            code: "upstream_error",
+          },
+        }),
+      );
+      emittedDone = true;
+      out.push("data: [DONE]\n\n");
+      return;
+    }
+    if (typeof parsed.model === "string" && parsed.model.trim() !== "") {
+      resolvedModel = parsed.model.trim();
+    }
+    const message = isRecord(parsed.message) ? parsed.message : undefined;
+    const content = typeof message?.content === "string" ? message.content : "";
+    const thinking = typeof message?.thinking === "string" ? message.thinking : "";
+    // Ollama's terminal `done: true` chunk can repeat accumulated `tool_calls` that were already
+    // emitted on an earlier chunk; suppress duplicate emission on `done: true`.
+    const toolCalls =
+      parsed.done === true && sawToolCalls
+        ? []
+        : normalizeOllamaToolCalls(message?.tool_calls, toolIndexRef, idSuffix);
+    if (toolCalls.length > 0) {
+      sawToolCalls = true;
+    }
+
+    if (content !== "" || thinking !== "" || toolCalls.length > 0) {
+      const delta: Record<string, unknown> = {};
+      if (!emittedRole) {
+        delta.role = "assistant";
+        emittedRole = true;
+      }
+      if (content !== "") delta.content = content;
+      if (thinking !== "") delta.reasoning_content = thinking;
+      if (toolCalls.length > 0) delta.tool_calls = toolCalls;
+      out.push(
+        formatSse({
+          id: chatId,
+          object: "chat.completion.chunk",
+          created,
+          model: resolvedModel,
+          choices: [{ index: 0, delta, finish_reason: null }],
+        }),
+      );
+    }
+
+    if (parsed.done === true && !emittedDone) {
+      emittedDone = true;
+      const promptTokens =
+        typeof parsed.prompt_eval_count === "number" && Number.isFinite(parsed.prompt_eval_count)
+          ? Math.max(0, Math.floor(parsed.prompt_eval_count))
+          : 0;
+      const completionTokens =
+        typeof parsed.eval_count === "number" && Number.isFinite(parsed.eval_count)
+          ? Math.max(0, Math.floor(parsed.eval_count))
+          : 0;
+      const finishReason = sawToolCalls
+        ? "tool_calls"
+        : parsed.done_reason === "length"
+          ? "length"
+          : "stop";
+      out.push(
+        formatSse({
+          id: chatId,
+          object: "chat.completion.chunk",
+          created,
+          model: resolvedModel,
+          choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+          usage: {
+            prompt_tokens: promptTokens,
+            completion_tokens: completionTokens,
+            total_tokens: promptTokens + completionTokens,
+          },
+        }),
+      );
+      out.push("data: [DONE]\n\n");
+    }
+  };
+
+  return {
+    push(chunk: Uint8Array): Uint8Array {
+      buffer += decoder.decode(chunk, { stream: true });
+      const out: Array<string> = [];
+      let nl = buffer.indexOf("\n");
+      while (nl !== -1) {
+        processLine(buffer.slice(0, nl), out);
+        buffer = buffer.slice(nl + 1);
+        nl = buffer.indexOf("\n");
+      }
+      return out.length > 0 ? encoder.encode(out.join("")) : new Uint8Array(0);
+    },
+    flush(): Uint8Array {
+      const out: Array<string> = [];
+      const tail = `${buffer}${decoder.decode()}`;
+      buffer = "";
+      if (!emittedDone && tail.trim() !== "") {
+        processLine(tail, out);
+      }
+      // Do NOT synthesize a successful `finish_reason` when upstream terminated before `done: true`,
+      // so truncated streams/tool calls are never mistaken for complete replies.
+      return out.length > 0 ? encoder.encode(out.join("")) : new Uint8Array(0);
+    },
+  };
+}
+
+/**
  * Translates a non-streaming OpenAI `/v1/chat/completions` JSON response into a `/v1/responses`
  * response object.
  */
@@ -3033,12 +3462,23 @@ const make = Effect.gen(function* () {
     }
 
     // Activate `/v1/responses` -> `/v1/chat/completions` translation bridge when the effective
-    // target server explicitly advertises `chat-completions` without `responses`.
+    // target server explicitly advertises `chat-completions` without `responses`, OR activate
+    // Ollama native `/api/chat` with explicit `options.num_ctx` when a stock Ollama model omits
+    // `servedContextWindow` (so Ollama allocates 16k-32k context instead of defaulting to 4,096).
     let effectiveRoute = route;
     let effectiveUpstreamProtocol: InferenceApiProtocol = protocol!;
     let upstreamBodyBytes = prepared.body;
     let translatedResponsesToChat = false;
+    let translatedOllamaNativeChat = false;
+    let ollamaNativeBodyBytes: Uint8Array | undefined;
     const effectiveTargetSnapshot = registrySnapshots.find((s) => s.id === effectiveServerId);
+    const effectiveTargetModel = effectiveTargetSnapshot?.models.find(
+      (m) => prepared.model === m.id || prepared.model.endsWith(`/${m.id}`),
+    );
+    const ollamaTargetNumCtx =
+      prepared.parsed !== undefined && prepared.previousResponseId === undefined
+        ? resolveOllamaTargetNumCtx(effectiveTargetModel, effectiveTargetSnapshot)
+        : undefined;
     if (
       protocol === "responses" &&
       prepared.parsed !== undefined &&
@@ -3055,6 +3495,22 @@ const make = Effect.gen(function* () {
         effectiveUpstreamProtocol = "chat-completions";
         translatedResponsesToChat = true;
         extraResponseHeaders["x-alstead-protocol-bridge"] = "responses-to-chat-completions";
+        if (ollamaTargetNumCtx !== undefined) {
+          ollamaNativeBodyBytes = encodeJsonUint8Array(
+            translateChatCompletionsToOllamaNativeChat(translatedChatBody, ollamaTargetNumCtx),
+          );
+          translatedOllamaNativeChat = true;
+          extraResponseHeaders["x-alstead-ollama-num-ctx"] = String(ollamaTargetNumCtx);
+        }
+      } else if (ollamaTargetNumCtx !== undefined) {
+        const translatedChatBody = translateResponsesRequestToChatCompletions(prepared.parsed);
+        ollamaNativeBodyBytes = encodeJsonUint8Array(
+          translateChatCompletionsToOllamaNativeChat(translatedChatBody, ollamaTargetNumCtx),
+        );
+        translatedOllamaNativeChat = true;
+        translatedResponsesToChat = true;
+        effectiveUpstreamProtocol = "chat-completions";
+        extraResponseHeaders["x-alstead-ollama-num-ctx"] = String(ollamaTargetNumCtx);
       }
     } else if (
       protocol === "chat-completions" &&
@@ -3062,8 +3518,16 @@ const make = Effect.gen(function* () {
       effectiveTargetSnapshot?.engine?.toLowerCase().includes("ollama") === true
     ) {
       const hoisted = hoistToolImagesForChatCompletions(prepared.parsed);
+      const effectiveChatBody = hoisted ?? prepared.parsed;
       if (hoisted !== undefined) {
         upstreamBodyBytes = encodeJsonUint8Array(hoisted);
+      }
+      if (ollamaTargetNumCtx !== undefined) {
+        ollamaNativeBodyBytes = encodeJsonUint8Array(
+          translateChatCompletionsToOllamaNativeChat(effectiveChatBody, ollamaTargetNumCtx),
+        );
+        translatedOllamaNativeChat = true;
+        extraResponseHeaders["x-alstead-ollama-num-ctx"] = String(ollamaTargetNumCtx);
       }
     }
 
@@ -3360,7 +3824,16 @@ const make = Effect.gen(function* () {
       let localUpstreamProtocol: InferenceApiProtocol = protocol!;
       let localBodyBytes = localPrepared.body;
       let localTranslatedResponsesToChat = false;
+      let localTranslatedOllamaNativeChat = false;
+      let localOllamaNativeBodyBytes: Uint8Array | undefined;
       const localTargetSnapshot = registrySnapshots.find((s) => s.id === targetServerId);
+      const localTargetModel = localTargetSnapshot?.models.find(
+        (m) => targetModel === m.id || targetModel.endsWith(`/${m.id}`),
+      );
+      const localOllamaNumCtx =
+        localPrepared.parsed !== undefined
+          ? resolveOllamaTargetNumCtx(localTargetModel, localTargetSnapshot)
+          : undefined;
       if (
         protocol === "responses" &&
         localPrepared.parsed !== undefined &&
@@ -3373,14 +3846,39 @@ const make = Effect.gen(function* () {
         localRoute = "chat/completions";
         localUpstreamProtocol = "chat-completions";
         localTranslatedResponsesToChat = true;
+        if (localOllamaNumCtx !== undefined) {
+          localOllamaNativeBodyBytes = encodeJsonUint8Array(
+            translateChatCompletionsToOllamaNativeChat(translatedChatBody, localOllamaNumCtx),
+          );
+          localTranslatedOllamaNativeChat = true;
+        }
+      } else if (
+        protocol === "responses" &&
+        localPrepared.parsed !== undefined &&
+        localOllamaNumCtx !== undefined
+      ) {
+        const translatedChatBody = translateResponsesRequestToChatCompletions(localPrepared.parsed);
+        localOllamaNativeBodyBytes = encodeJsonUint8Array(
+          translateChatCompletionsToOllamaNativeChat(translatedChatBody, localOllamaNumCtx),
+        );
+        localTranslatedOllamaNativeChat = true;
+        localTranslatedResponsesToChat = true;
+        localUpstreamProtocol = "chat-completions";
       } else if (
         protocol === "chat-completions" &&
         localPrepared.parsed !== undefined &&
         localTargetSnapshot?.engine?.toLowerCase().includes("ollama") === true
       ) {
         const hoisted = hoistToolImagesForChatCompletions(localPrepared.parsed);
+        const effectiveChatBody = hoisted ?? localPrepared.parsed;
         if (hoisted !== undefined) {
           localBodyBytes = encodeJsonUint8Array(hoisted);
+        }
+        if (localOllamaNumCtx !== undefined) {
+          localOllamaNativeBodyBytes = encodeJsonUint8Array(
+            translateChatCompletionsToOllamaNativeChat(effectiveChatBody, localOllamaNumCtx),
+          );
+          localTranslatedOllamaNativeChat = true;
         }
       }
 
@@ -3416,11 +3914,19 @@ const make = Effect.gen(function* () {
       const headerDeadlineMs = watchdogEnabled
         ? FIRST_CONTENT_TIMEOUT_MS
         : DEFAULT_RUN_MAX_DURATION_MS;
-      const localAnswered = yield* HttpClient.withScope(client)
+      const localAttemptUrl =
+        localTranslatedOllamaNativeChat && localOllamaNativeBodyBytes !== undefined
+          ? `${targetBase.base.replace(/\/v1\/?$/, "").replace(/\/+$/, "")}/api/chat`
+          : `${targetBase.base}/${localRoute}`;
+      const localAttemptBodyBytes =
+        localTranslatedOllamaNativeChat && localOllamaNativeBodyBytes !== undefined
+          ? localOllamaNativeBodyBytes
+          : localBodyBytes;
+      let localAnswered = yield* HttpClient.withScope(client)
         .execute(
-          HttpClientRequest.post(`${targetBase.base}/${localRoute}`).pipe(
+          HttpClientRequest.post(localAttemptUrl).pipe(
             HttpClientRequest.setHeaders(upstreamHeaders(request, targetApiKey)),
-            HttpClientRequest.bodyUint8Array(localBodyBytes, "application/json"),
+            HttpClientRequest.bodyUint8Array(localAttemptBodyBytes, "application/json"),
           ),
         )
         .pipe(
@@ -3429,6 +3935,40 @@ const make = Effect.gen(function* () {
           Scope.provide(localAttempt),
           Effect.result,
         );
+
+      if (
+        localTranslatedOllamaNativeChat &&
+        localAnswered._tag === "Success" &&
+        Option.isSome(localAnswered.success) &&
+        localAnswered.success.value.status === 404
+      ) {
+        yield* Stream.runDrain(localAnswered.success.value.stream).pipe(Effect.ignore);
+        localTranslatedOllamaNativeChat = false;
+        if (
+          protocol === "responses" &&
+          !(
+            localTargetSnapshot?.apiProtocols !== undefined &&
+            !localTargetSnapshot.apiProtocols.includes("responses") &&
+            localTargetSnapshot.apiProtocols.includes("chat-completions")
+          )
+        ) {
+          localTranslatedResponsesToChat = false;
+          localUpstreamProtocol = protocol;
+        }
+        localAnswered = yield* HttpClient.withScope(client)
+          .execute(
+            HttpClientRequest.post(`${targetBase.base}/${localRoute}`).pipe(
+              HttpClientRequest.setHeaders(upstreamHeaders(request, targetApiKey)),
+              HttpClientRequest.bodyUint8Array(localBodyBytes, "application/json"),
+            ),
+          )
+          .pipe(
+            untilRevoked,
+            Effect.timeoutOption(Duration.millis(headerDeadlineMs)),
+            Scope.provide(localAttempt),
+            Effect.result,
+          );
+      }
 
       if (localAnswered._tag === "Failure") {
         yield* Scope.close(localAttempt, Exit.void);
@@ -3454,6 +3994,12 @@ const make = Effect.gen(function* () {
       effectiveRoute = localRoute;
       effectiveUpstreamProtocol = localUpstreamProtocol;
       translatedResponsesToChat = localTranslatedResponsesToChat;
+      translatedOllamaNativeChat = localTranslatedOllamaNativeChat;
+      if (localTranslatedOllamaNativeChat && localOllamaNumCtx !== undefined) {
+        extraResponseHeaders["x-alstead-ollama-num-ctx"] = String(localOllamaNumCtx);
+      } else {
+        delete extraResponseHeaders["x-alstead-ollama-num-ctx"];
+      }
       if (localTranslatedResponsesToChat) {
         extraResponseHeaders["x-alstead-protocol-bridge"] = "responses-to-chat-completions";
       }
@@ -3534,10 +4080,52 @@ const make = Effect.gen(function* () {
             continue;
           }
           yield* finish("rejected");
-          return errorResponse(
-            503,
-            "circuit_open",
-            "The model server circuit breaker already has a recovery probe in flight; retry shortly.",
+          let breakerMessage =
+            "The model server circuit breaker already has a recovery probe in flight; retry shortly.";
+          const retryHeaders: Record<string, string> = {};
+          if (routing.circuitState !== undefined) {
+            const [srvState, mdlState] = yield* Effect.all([
+              routing.circuitState(target.serverId).pipe(Effect.orElseSucceed(() => undefined)),
+              routing
+                .circuitState(target.serverId, prepared.model)
+                .pipe(Effect.orElseSucceed(() => undefined)),
+            ]);
+            const openEntry =
+              srvState?.state === "open"
+                ? srvState
+                : mdlState?.state === "open"
+                  ? mdlState
+                  : undefined;
+            if (openEntry !== undefined) {
+              const nowMs = yield* Clock.currentTimeMillis;
+              const remainingSec =
+                openEntry.openedAtMs !== null
+                  ? Math.max(
+                      1,
+                      Math.ceil(
+                        (openEntry.openedAtMs +
+                          InferenceRouting.DEFAULT_CIRCUIT_COOLDOWN_MS -
+                          nowMs) /
+                          1000,
+                      ),
+                    )
+                  : Math.ceil(InferenceRouting.DEFAULT_CIRCUIT_COOLDOWN_MS / 1000);
+              const serverLabel =
+                registrySnapshots.find((s) => s.id === target.serverId)?.displayName ??
+                target.serverId;
+              breakerMessage = `Local model server "${serverLabel}" is unavailable after repeated connection failures (retrying in ${remainingSec}s). Make sure it is running or switch to another model.`;
+              retryHeaders["retry-after"] = String(remainingSec);
+            }
+          }
+          return HttpServerResponse.jsonUnsafe(
+            {
+              error: {
+                message: breakerMessage,
+                type: "server_error",
+                code: "circuit_open",
+              },
+            },
+            { status: 503, headers: retryHeaders },
           );
         }
       }
@@ -3552,24 +4140,84 @@ const make = Effect.gen(function* () {
       const dispatchedAt = yield* Clock.currentTimeMillis;
       yield* Ref.set(milestones, { admittedAt: dispatchedAt, dispatchedAt });
 
-      const execute = HttpClient.withScope(client)
-        .execute(
-          HttpClientRequest.post(`${target.base}/${effectiveRoute}`).pipe(
-            HttpClientRequest.setHeaders(upstreamHeaders(request, target.apiKey)),
-            HttpClientRequest.bodyUint8Array(upstreamBodyBytes, "application/json"),
-          ),
-        )
-        .pipe(untilRevoked);
+      const useOllamaNativeForAttempt =
+        translatedOllamaNativeChat &&
+        ollamaNativeBodyBytes !== undefined &&
+        target.serverId === effectiveServerId;
+      if (!useOllamaNativeForAttempt && translatedOllamaNativeChat) {
+        translatedOllamaNativeChat = false;
+        const fallbackSnap = registrySnapshots.find((s) => s.id === target.serverId);
+        if (
+          protocol === "responses" &&
+          !(
+            fallbackSnap?.apiProtocols !== undefined &&
+            !fallbackSnap.apiProtocols.includes("responses") &&
+            fallbackSnap.apiProtocols.includes("chat-completions")
+          )
+        ) {
+          translatedResponsesToChat = false;
+          effectiveUpstreamProtocol = protocol;
+        }
+        delete extraResponseHeaders["x-alstead-ollama-num-ctx"];
+      }
+      const attemptUrl = useOllamaNativeForAttempt
+        ? `${target.base.replace(/\/v1\/?$/, "").replace(/\/+$/, "")}/api/chat`
+        : `${target.base}/${effectiveRoute}`;
+      const attemptBodyBytes = useOllamaNativeForAttempt
+        ? ollamaNativeBodyBytes!
+        : upstreamBodyBytes;
+
+      const executeAttempt = (url: string, bodyBytes: Uint8Array) =>
+        HttpClient.withScope(client)
+          .execute(
+            HttpClientRequest.post(url).pipe(
+              HttpClientRequest.setHeaders(upstreamHeaders(request, target.apiKey)),
+              HttpClientRequest.bodyUint8Array(bodyBytes, "application/json"),
+            ),
+          )
+          .pipe(untilRevoked);
       // A server holding back its headers holds the slot too, so BOTH streaming and non-streaming
       // requests enforce a bounded deadline starting at dispatch so slots can never deadlock.
       const headerDeadlineMs = watchdogEnabled
         ? FIRST_CONTENT_TIMEOUT_MS
         : DEFAULT_RUN_MAX_DURATION_MS;
-      const answered = yield* execute.pipe(
+      let answered = yield* executeAttempt(attemptUrl, attemptBodyBytes).pipe(
         Effect.timeoutOption(Duration.millis(headerDeadlineMs)),
         Scope.provide(attempt),
         Effect.result,
       );
+
+      // If an OpenAI-compatible mock/proxy does not expose Ollama's native `/api/chat` (404),
+      // fall back seamlessly to the standard `/v1/*` route on the same server.
+      if (
+        useOllamaNativeForAttempt &&
+        answered._tag === "Success" &&
+        Option.isSome(answered.success) &&
+        answered.success.value.status === 404
+      ) {
+        yield* Stream.runDrain(answered.success.value.stream).pipe(Effect.ignore);
+        translatedOllamaNativeChat = false;
+        if (
+          protocol === "responses" &&
+          !(
+            effectiveTargetSnapshot?.apiProtocols !== undefined &&
+            !effectiveTargetSnapshot.apiProtocols.includes("responses") &&
+            effectiveTargetSnapshot.apiProtocols.includes("chat-completions")
+          )
+        ) {
+          translatedResponsesToChat = false;
+          effectiveUpstreamProtocol = protocol;
+        }
+        delete extraResponseHeaders["x-alstead-ollama-num-ctx"];
+        answered = yield* executeAttempt(
+          `${target.base}/${effectiveRoute}`,
+          upstreamBodyBytes,
+        ).pipe(
+          Effect.timeoutOption(Duration.millis(headerDeadlineMs)),
+          Scope.provide(attempt),
+          Effect.result,
+        );
+      }
 
       if (answered._tag === "Success") {
         if (Option.isSome(answered.success)) {
@@ -3712,16 +4360,22 @@ const make = Effect.gen(function* () {
     }
     const succeeded = upstream.status < 400;
 
-    // Non-streaming `/v1/responses` -> `/v1/chat/completions` bridge response translation.
-    if (translatedResponsesToChat && !prepared.streaming && succeeded) {
+    const bridgeResponseId = `resp_${requestId.replace(/-/g, "").slice(0, 16)}`;
+
+    // Non-streaming `/api/chat` or `/v1/responses` -> `/v1/chat/completions` bridge translation.
+    if (
+      (translatedOllamaNativeChat || translatedResponsesToChat) &&
+      !prepared.streaming &&
+      succeeded
+    ) {
       const readDeadlineMs = watchdogEnabled ? IDLE_TIMEOUT_MS : DEFAULT_RUN_MAX_DURATION_MS;
-      const rawChatTextOpt = yield* upstream.text.pipe(
+      const rawUpstreamTextOpt = yield* upstream.text.pipe(
         untilRevoked,
         Effect.timeoutOption(Duration.millis(readDeadlineMs)),
         Effect.result,
       );
-      if (rawChatTextOpt._tag === "Failure") {
-        if (rawChatTextOpt.failure === REVOKED) return yield* revokedResponse;
+      if (rawUpstreamTextOpt._tag === "Failure") {
+        if (rawUpstreamTextOpt.failure === REVOKED) return yield* revokedResponse;
         yield* finish("failed");
         return errorResponse(
           502,
@@ -3729,17 +4383,44 @@ const make = Effect.gen(function* () {
           "Failed to read upstream chat completion body.",
         );
       }
-      if (Option.isNone(rawChatTextOpt.success)) {
+      if (Option.isNone(rawUpstreamTextOpt.success)) {
         yield* recordStop("idle");
         yield* finish("failed", "idle");
         return errorResponse(504, "t3_watchdog_idle", STOP_MESSAGES.idle);
       }
-      const rawChatText = rawChatTextOpt.success.value;
+      let rawChatText = rawUpstreamTextOpt.success.value;
+      if (translatedOllamaNativeChat) {
+        const chatObj = translateOllamaNativeChatRawResponseToChatCompletions(
+          rawChatText,
+          prepared.model,
+          bridgeResponseId,
+          Math.floor(receivedAt / 1000),
+        );
+        if (chatObj === null) {
+          yield* finish("failed");
+          return errorResponse(
+            502,
+            "upstream_error",
+            "The model server returned malformed JSON for an Ollama chat completion.",
+          );
+        }
+        rawChatText = new TextDecoder().decode(encodeJsonUint8Array(chatObj));
+      }
       meter.push(new TextEncoder().encode(rawChatText));
-      const translatedResponse = translateChatCompletionsRawResponseToResponses(
-        rawChatText,
-        prepared.model,
-      );
+      let translatedResponse: Record<string, unknown> | null;
+      if (translatedResponsesToChat) {
+        translatedResponse = translateChatCompletionsRawResponseToResponses(
+          rawChatText,
+          prepared.model,
+        );
+      } else {
+        try {
+          const parsedChat = decodeJsonUnknown(rawChatText);
+          translatedResponse = isRecord(parsedChat) ? parsedChat : null;
+        } catch {
+          translatedResponse = null;
+        }
+      }
       if (translatedResponse === null) {
         yield* finish("failed");
         return errorResponse(
@@ -3748,7 +4429,10 @@ const make = Effect.gen(function* () {
           "The model server returned malformed JSON for a bridged chat completion.",
         );
       }
-      if (translatedResponse.status === "failed" && isRecord(translatedResponse.error)) {
+      if (
+        (translatedResponse.status === "failed" || !Array.isArray(translatedResponse.choices)) &&
+        isRecord(translatedResponse.error)
+      ) {
         const err = translatedResponse.error;
         const code = typeof err.code === "string" && err.code !== "" ? err.code : "upstream_error";
         const message =
@@ -3799,8 +4483,28 @@ const make = Effect.gen(function* () {
         }
       }).pipe(Effect.forkIn(lifetime));
     }
-    const bridgeResponseId = `resp_${requestId.replace(/-/g, "").slice(0, 16)}`;
     const body = upstream.stream.pipe(
+      (stream) => {
+        if (!translatedOllamaNativeChat || !prepared.streaming || !succeeded) return stream;
+        const ollamaTranslator = makeOllamaNativeChatToChatCompletionsStreamTranslator(
+          bridgeResponseId,
+          prepared.model,
+          Math.floor(receivedAt / 1000),
+        );
+        return stream.pipe(
+          Stream.map(ollamaTranslator.push),
+          Stream.concat(
+            Stream.unwrap(
+              Ref.get(stoppedFor).pipe(
+                Effect.map((stopped) =>
+                  stopped === undefined ? Stream.sync(ollamaTranslator.flush) : Stream.empty,
+                ),
+              ),
+            ),
+          ),
+          Stream.filter((chunk) => chunk.length > 0),
+        );
+      },
       // Untraced per chunk: the request span already covers the stream.
       Stream.tap((chunk) => {
         const first = meter.push(chunk);
@@ -3894,7 +4598,9 @@ const make = Effect.gen(function* () {
     return HttpServerResponse.stream(body, {
       status: upstream.status,
       headers: responseHeaders(upstream.headers, routingReceipt, extraResponseHeaders),
-      ...(translatedResponsesToChat && prepared.streaming && succeeded
+      ...((translatedResponsesToChat || translatedOllamaNativeChat) &&
+      prepared.streaming &&
+      succeeded
         ? { contentType: "text/event-stream" }
         : upstream.headers["content-type"] === undefined
           ? {}

@@ -543,31 +543,26 @@ const make = Effect.gen(function* () {
       } satisfies AppStudioVerifyAndPublishResult;
     }
 
-    if (input.appId !== undefined) {
-      const existing = yield* sql<{ readonly app_id: string }>`
-        SELECT app_id FROM saved_apps WHERE app_id = ${input.appId} LIMIT 1
-      `.pipe(Effect.mapError(mapSqlError("verifyAndPublish")));
-      if (existing[0]) {
-        const record = yield* insertNewVersion({
-          appId: input.appId,
-          threadId: input.threadId,
-          title: input.title,
-          html: input.html,
-          verification: report,
-          changeSummary:
-            report.status === "passed"
-              ? "Verified in headless browser"
-              : "Saved unverified (headless browser unavailable)",
-        });
-        const savedVersion = record.versions.find((v) => v.version === record.currentVersion);
-        return {
-          report,
-          ...(savedVersion === undefined ? {} : { savedVersion }),
-        } satisfies AppStudioVerifyAndPublishResult;
-      }
-    }
-
-    return { report } satisfies AppStudioVerifyAndPublishResult;
+    const targetAppId =
+      input.appId ??
+      `app_${(yield* crypto.randomUUIDv4.pipe(Effect.orDie)).replaceAll("-", "").slice(0, 16)}`;
+    const record = yield* insertNewVersion({
+      appId: targetAppId,
+      threadId: input.threadId,
+      title: input.title,
+      html: input.html,
+      verification: report,
+      changeSummary:
+        report.status === "passed"
+          ? "Verified in headless browser"
+          : "Saved unverified (headless browser unavailable)",
+    });
+    const savedVersion = record.versions.find((v) => v.version === record.currentVersion);
+    return {
+      report,
+      appId: record.appId,
+      ...(savedVersion === undefined ? {} : { savedVersion }),
+    } satisfies AppStudioVerifyAndPublishResult;
   });
 
   const listApps = Effect.fn("AppStudioStore.listApps")(function* (input: AppStudioListAppsInput) {
